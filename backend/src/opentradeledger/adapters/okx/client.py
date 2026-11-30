@@ -60,6 +60,31 @@ OKX_ALLOWED_GET_PATHS: tuple[str, ...] = (
 )
 
 
+CONTRACT_TYPES = ("SWAP", "FUTURES")
+
+
+def contract_type(row: dict, default: str) -> str:
+    if row.get("instType") in CONTRACT_TYPES:
+        return row["instType"]
+    suffix = str(row.get("instId") or "").rsplit("-", 1)[-1]
+    if suffix == "SWAP":
+        return "SWAP"
+    if suffix.isdigit():
+        return "FUTURES"
+    return default
+
+
+def fill_key(row: dict) -> str:
+    if row.get("billId"):
+        return str(row["billId"])
+    trade = row.get("tradeId") or (row.get("ordId"), row.get("ts"))
+    return str((row.get("instId"), trade))
+
+
+def bill_key(row: dict) -> str:
+    return str(row.get("billId") or (row.get("instId"), row.get("ts"), row.get("subType"), row.get("balChg")))
+
+
 valid_funding_balances = partial(wallet_rows, names=("ccy",), amounts=("bal",))
 
 def validate_snapshot_funding(snapshot: dict[str, Any]) -> None:
@@ -219,13 +244,14 @@ class OkxReadOnlyClient:
         ts_field: str = "",
         since_ms: int = 0,
         limit: Optional[int] = None,
+        exhaust: bool = False,
     ) -> list[dict[str, Any]]:
         eff_limit = limit or self.page_limit
         collected: dict[str, dict[str, Any]] = {}
         after_cursor: Optional[str] = None
         seen_cursors: set[str] = set()
 
-        for _ in range(self.max_pages):
+        while exhaust or len(seen_cursors) < self.max_pages:
             params = {**base_params, "limit": eff_limit}
             if after_cursor:
                 params["after"] = after_cursor
@@ -314,6 +340,7 @@ class OkxReadOnlyClient:
             ts_field="uTime",
             since_ms=since_ms,
             limit=limit,
+            exhaust=True,
         )
 
     async def get_fills_history(
@@ -323,46 +350,41 @@ class OkxReadOnlyClient:
             "/api/v5/trade/fills-history",
             {"instType": inst_type},
             cursor_fields=("billId",),
-            id_fn=lambda r: str(r.get("billId") or r.get("tradeId") or f"{r.get('ordId')}_{r.get('ts')}"),
+            id_fn=fill_key,
             ts_field="ts",
             since_ms=since_ms,
             limit=limit,
+            exhaust=True,
         )
 
     async def get_trade_fee(self, inst_type: str = "SWAP") -> list[dict[str, Any]]:
         return await self.request_readonly("GET", "/api/v5/account/trade-fee", {"instType": inst_type})
 
     async def get_bills(
-        self, inst_type: str = "SWAP", limit: Optional[int] = None, since_ms: int = 0
+        self, inst_type: str = "SWAP", limit: Optional[int] = None, since_ms: int = 0,
     ) -> list[dict[str, Any]]:
-        recent = await self._paginate_after(
-            "/api/v5/account/bills",
-            {"instType": inst_type},
-            cursor_fields=("billId",),
-            id_fn=lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('subType')}_{r.get('balChg')}"),
-            ts_field="ts",
-            since_ms=since_ms,
-            limit=limit,
-        )
+        recent = await self._get_bills(inst_type, limit=limit, since_ms=since_ms, archive=False)
         try:
-            archive = await self._paginate_after(
-                "/api/v5/account/bills-archive",
-                {"instType": inst_type},
-                cursor_fields=("billId",),
-                id_fn=lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('subType')}_{r.get('balChg')}"),
-                ts_field="ts",
-                since_ms=since_ms,
-                limit=limit,
-            )
+            older = await self._get_bills(inst_type, limit=limit, since_ms=since_ms, archive=True)
         except Exception as exc:
             if _is_fatal_okx_error(exc):
                 raise
-            archive = []
-        merged: dict[str, dict[str, Any]] = {}
-        for b in archive + recent:
-            bid = str(b.get("billId") or f"{b.get('ts')}_{b.get('subType')}_{b.get('balChg')}")
-            merged[bid] = b
-        return list(merged.values())
+            older = []
+        return list({bill_key(b): b for b in [*older, *recent]}.values())
+
+    async def _get_bills(
+        self, inst_type: str, *, archive: bool, since_ms: int, limit: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        return await self._paginate_after(
+            "/api/v5/account/bills-archive" if archive else "/api/v5/account/bills",
+            {"instType": inst_type},
+            cursor_fields=("billId",),
+            id_fn=bill_key,
+            ts_field="ts",
+            since_ms=since_ms,
+            limit=limit,
+            exhaust=True,
+        )
 
     async def get_asset_bills(self, limit: Optional[int] = None, since_ms: int = 0) -> list[dict[str, Any]]:
         return await self._paginate_after(
@@ -410,6 +432,9 @@ class OkxReadOnlyClient:
             since_ms=since_ms,
         )
 
+    async def get_instruments(self, inst_type: str) -> list[dict[str, Any]]:
+        return await self.request_readonly("GET", "/api/v5/public/instruments", {"instType": inst_type})
+
     async def get_spot_tickers(self) -> dict[str, float]:
         rows = await self.request_readonly("GET", "/api/v5/market/tickers", {"instType": "SPOT"})
         prices: dict[str, float] = {}
@@ -444,12 +469,22 @@ class OkxReadOnlyClient:
                 failed_fields.append(name)
                 return [] if default is None else default
 
+        async def contracts(name: str, fetch: Callable, **kwargs: Any) -> list[dict]:
+            rows = []
+            for product in CONTRACT_TYPES:
+                field = f"{name}_{product.lower()}"
+                group = await _opt(field, fetch(product, **kwargs))
+                rows.extend({**row, "instType": product} for row in group if contract_type(row, product) == product)
+            return rows
+
         funding = await _opt("funding", self.get_funding_balances())
-        positions = await _opt("positions", self.get_positions("SWAP"))
-        positions_history = await _opt("positions_history", self.get_positions_history("SWAP", since_ms=since_ms))
-        fills = await _opt("fills", self.get_fills_history("SWAP", since_ms=since_ms))
-        trade_fee = await _opt("trade_fee", self.get_trade_fee("SWAP"))
-        bills = await _opt("bills", self.get_bills("SWAP", since_ms=since_ms))
+        positions = await contracts("positions", self.get_positions)
+        positions_history = await contracts("positions_history", self.get_positions_history, since_ms=since_ms)
+        fills = await contracts("fills", self.get_fills_history, since_ms=since_ms)
+        trade_fee = await contracts("trade_fee", self.get_trade_fee)
+        recent = await contracts("bills", self._get_bills, since_ms=since_ms, archive=False)
+        archive = await contracts("bills_archive", self._get_bills, since_ms=since_ms, archive=True)
+        bills = list({bill_key(b): b for b in [*archive, *recent]}.values())
         asset_bills = await _opt("asset_bills", self.get_asset_bills(since_ms=since_ms))
         deposits = await _opt("deposits", self.get_deposit_history(since_ms=since_ms))
         withdrawals = await _opt("withdrawals", self.get_withdrawal_history(since_ms=since_ms))
@@ -457,8 +492,8 @@ class OkxReadOnlyClient:
         copy_history = await _opt("copy_history", self.get_copy_subpositions_history(since_ms=since_ms))
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
-        instruments = await _opt("instruments", self.request_readonly("GET", "/api/v5/public/instruments", {"instType": "SWAP"}))
-        instrument_fields = ("instId", "ctVal", "ctValCcy", "ctType", "settleCcy", "listTime")
+        instruments = await contracts("instruments", self.get_instruments)
+        instrument_fields = ("instType", "instId", "ctVal", "ctValCcy", "ctType", "settleCcy", "listTime")
         instruments = [
             {k: row[k] for k in instrument_fields if k in row}
             for row in instruments if row.get("instId") and positive_number(row.get("ctVal")) and row.get("ctValCcy")

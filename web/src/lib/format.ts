@@ -41,8 +41,13 @@ export function fmtSignedPct(value: number, decimals = 2): string {
   return `${sign}${Math.abs(safe).toFixed(decimals)}%`
 }
 
-export function fmtPrice(px: number): string {
-  if (!Number.isFinite(px) || px === 0) return '—'
+export function fmtPositionRoi(value: number | null): string {
+  if (value == null) return ' (—)'
+  return Math.abs(value) >= 0.01 ? ` (${fmtSignedPct(value)})` : ''
+}
+
+export function fmtPrice(px: number | null): string {
+  if (px == null || !Number.isFinite(px) || px === 0) return '—'
   if (px >= 1000) return px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   if (px >= 1) return px.toFixed(3)
   if (px > 0 && px < 0.0001) return px.toLocaleString('en-US', { maximumSignificantDigits: 5 })

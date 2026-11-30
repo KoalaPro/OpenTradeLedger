@@ -10,7 +10,7 @@ import { UnderlineTabs } from '../components/UnderlineTabs'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import { collectActiveWarnings, fmtContractQty, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
+import { collectActiveWarnings, fmtContractQty, fmtPositionRoi, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { DashboardData, DashboardWarningItem, ExtensionSubTab, NavPage, SpotHolding } from '../lib/types'
 
 type StockHoldingItem = DashboardData['extensions']['stocks']['holdings'][number]
@@ -707,14 +707,13 @@ export function OverviewPage({
                         </span>
                       </td>
                       <td className="text-right whitespace-nowrap sensitive">
-                        {pos.contract_count != null ? fmtContractQty(pos, locale) : pos.qty} ({cur.money(pos.notional_usd, 0)})
+                        {pos.contract_count != null ? fmtContractQty(pos, locale) : pos.qty} ({pos.notional_usd == null ? '—' : cur.money(pos.notional_usd, 0)})
                       </td>
                       <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
                         <span className="sensitive">{fmtPrice(pos.entry_price)}</span> → {fmtPrice(pos.mark_price)}
                       </td>
                       <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(pos.unrealized_pnl_usd)}`}>
-                        {cur.signedMoney(pos.unrealized_pnl_usd)}
-                        {Math.abs(pos.unrealized_roi_pct) >= 0.01 ? ` (${fmtSignedPct(pos.unrealized_roi_pct)})` : ''}
+                        {cur.signedMoney(pos.unrealized_pnl_usd)}{fmtPositionRoi(pos.unrealized_roi_pct)}
                       </td>
                     </tr>
                   ))}

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.kucoin.client import (
     KucoinApiError,
+    kucoin_fill_key,
     kucoin_futures_equity,
     kucoin_position_unique_key,
     kucoin_spot_balance,
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
 KUCOIN_MERGE_SPECS = {
     "history_positions": lambda r: kucoin_position_unique_key(r),
-    "fills": lambda r: str(r.get("tradeId") or f"{r.get('orderId')}_{r.get('createdAt')}"),
+    "fills": kucoin_fill_key,
     "tx_history": lambda r: str(r.get("offset") or f"{r.get('time')}_{r.get('type')}_{r.get('amount')}"),
     "deposits": lambda r: str(r.get("walletTxId") or f"{r.get('createdAt')}_{r.get('amount')}"),
     "withdrawals": lambda r: str(r.get("id") or r.get("walletTxId") or f"{r.get('createdAt')}_{r.get('amount')}"),
@@ -69,9 +70,14 @@ async def sync_kucoin_venue(
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
+    if existing_snap and not existing_snap.get("_fills_windows_v2"):
+        since_ms = 0  # Repair the available history of accounts synced with a start-only request.
     raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
+    raw_snap["_fills_windows_v2"] = "fills" not in failed_fields and not any(
+        w.startswith("KuCoin futures fills") for w in raw_warnings
+    )
     if not existing_snap:
         for w in raw_warnings:
             if "malformed" in w.lower():

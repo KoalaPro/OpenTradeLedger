@@ -567,16 +567,9 @@ class LedgerStore:
     def _default_snapshot_merge_specs(vid: str) -> dict[str, Any]:
         base_vid = parse_adapter_id(vid)
         if base_vid == "okx":
-            return {
-                "instruments": lambda r: (r.get("instId"), r.get("listTime")),
-                "positions_history": lambda r: f"{r.get('posId')}_{r.get('uTime')}_{r.get('instId')}",
-                "fills": lambda r: str(r.get("billId") or r.get("tradeId") or f"{r.get('ordId')}_{r.get('ts')}"),
-                "bills": lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('subType')}_{r.get('balChg')}"),
-                "asset_bills": lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('type')}_{r.get('balChg')}"),
-                "deposits": lambda r: str(r.get("depId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
-                "withdrawals": lambda r: str(r.get("wdId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
-                "copy_history": lambda r: str(r.get("subPosId") or f"{r.get('instId')}_{r.get('uTime')}"),
-            }
+            from opentradeledger.adapters.okx.sync import OKX_MERGE_SPECS
+
+            return OKX_MERGE_SPECS
         if base_vid == "bybit":
             return {
                 "closed_pnl": lambda r: f"{r.get('orderId')}_{r.get('updatedTime')}_{r.get('symbol')}",
@@ -587,18 +580,18 @@ class LedgerStore:
                 "withdrawals": lambda r: str(r.get("withdrawId") or r.get("txID") or f"{r.get('createTime')}_{r.get('amount')}"),
             }
         if base_vid == "hyperliquid":
-            return {
-                "fills": lambda r: str(r.get("tid") or r.get("hash") or f"{r.get('oid')}_{r.get('time')}_{r.get('coin')}"),
-                "funding_history": lambda r: str(r.get("hash") or f"{r.get('time')}_{(r.get('delta') or {}).get('coin')}_{(r.get('delta') or {}).get('usdc')}"),
-                "ledger_updates": lambda r: str(r.get("hash") or f"{r.get('time')}_{(r.get('delta') or {}).get('type')}"),
-            }
+            from opentradeledger.adapters.hyperliquid.sync import HYPERLIQUID_MERGE_SPECS
+
+            return HYPERLIQUID_MERGE_SPECS
         if base_vid == "kucoin":
+            from opentradeledger.adapters.kucoin.client import kucoin_fill_key
+
             return {
                 "history_positions": lambda r: str(
                     r.get("closeId")
                     or f"{r.get('positionId')}_{r.get('closeTime') or r.get('closeTimestamp') or r.get('updatedAt')}_{r.get('symbol')}"
                 ),
-                "fills": lambda r: str(r.get("tradeId") or f"{r.get('orderId')}_{r.get('createdAt')}"),
+                "fills": kucoin_fill_key,
                 "tx_history": lambda r: str(r.get("offset") or f"{r.get('time')}_{r.get('type')}_{r.get('amount')}"),
                 "deposits": lambda r: str(r.get("walletTxId") or f"{r.get('createdAt')}_{r.get('amount')}"),
                 "withdrawals": lambda r: str(r.get("id") or r.get("walletTxId") or f"{r.get('createdAt')}_{r.get('amount')}"),
@@ -611,16 +604,9 @@ class LedgerStore:
                 "withdrawals": lambda r: str(r.get("id") or r.get("txId") or f"{r.get('applyTime')}_{r.get('amount')}"),
             }
         if base_vid == "htx":
-            return {
-                "matches": lambda r: (
-                    f"{r.get('id') or r.get('query_id')}_{r.get('match_id')}"
-                    if (r.get("id") or r.get("query_id")) and r.get("match_id")
-                    else str(r.get("id") or r.get("query_id") or r.get("match_id") or f"{r.get('order_id')}_{r.get('create_date')}")
-                ),
-                "financials": lambda r: str(r.get("id") or f"{r.get('ts')}_{r.get('type')}_{r.get('amount')}"),
-                "deposits": lambda r: str(r.get("id") or r.get("tx-hash") or f"{r.get('created-at')}_{r.get('amount')}"),
-                "withdrawals": lambda r: str(r.get("id") or r.get("tx-hash") or f"{r.get('created-at')}_{r.get('amount')}"),
-            }
+            from opentradeledger.adapters.htx.sync import HTX_MERGE_SPECS
+
+            return HTX_MERGE_SPECS
         return {}
 
     def snapshot_sync_metadata(self) -> list[tuple[Any, ...]]:

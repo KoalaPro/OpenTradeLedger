@@ -343,8 +343,9 @@ def test_htx_from_id_pagination_48h_chunking_point_exclusion_and_withdraw_states
                     },
                 },
             )
-        if p == "/linear-swap-api/v1/swap_cross_matchresults_exact":
+        if p == "/linear-swap-api/v3/swap_cross_matchresults_exact":
             body = json.loads(req.content.decode("utf-8"))
+            assert body["contract"] == "BTC-USDT" and body["direct"] == "prev"
             s_t = body.get("start_time")
             e_t = body.get("end_time")
             # Enforce strict HTX <= 48h rule whenever start_time is supplied!
@@ -359,9 +360,10 @@ def test_htx_from_id_pagination_48h_chunking_point_exclusion_and_withdraw_states
                 rows = [r for r in rows if int(r["create_date"]) <= int(e_t)]
             if body.get("from_id") is not None:
                 rows = [r for r in rows if int(r["id"]) < int(body["from_id"])]
-            return httpx.Response(200, json={"status": "ok", "data": {"trades": rows[: int(body.get("size") or 50)]}})
-        if p == "/linear-swap-api/v1/swap_financial_record_exact":
+            return httpx.Response(200, json={"code": 200, "data": [dict(r, query_id=r["id"]) for r in rows[:50]]})
+        if p == "/linear-swap-api/v3/swap_financial_record_exact":
             body = json.loads(req.content.decode("utf-8"))
+            assert body["mar_acct"] == "USDT" and body["direct"] == "prev"
             s_t = body.get("start_time")
             e_t = body.get("end_time")
             if s_t is not None:
@@ -375,7 +377,7 @@ def test_htx_from_id_pagination_48h_chunking_point_exclusion_and_withdraw_states
                 rows = [r for r in rows if int(r["ts"]) <= int(e_t)]
             if body.get("from_id") is not None:
                 rows = [r for r in rows if int(r["id"]) < int(body["from_id"])]
-            return httpx.Response(200, json={"status": "ok", "data": {"financial_record": rows[: int(body.get("size") or 50)]}})
+            return httpx.Response(200, json={"code": 200, "data": [dict(r, query_id=r["id"]) for r in rows[:50]]})
         if p == "/v1/query/deposit-withdraw":
             tp = q.get("type")
             src = dep_db if tp == "deposit" else wd_db
@@ -390,7 +392,7 @@ def test_htx_from_id_pagination_48h_chunking_point_exclusion_and_withdraw_states
     reg = build_default_registry()
 
     # Seed an old snapshot whose _last_sync_ms was 90 hours ago to trigger >48h incremental sync!
-    store.venue_scope("htx").set_kv("snapshot", {"venue_id": "htx", "_last_sync_ms": now_ms - 90 * hour_ms})
+    store.venue_scope("htx").set_kv("snapshot", {"venue_id": "htx", "_htx_history_synced_ms": now_ms - 90 * hour_ms})
 
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(htx_handler)) as hc:
@@ -407,7 +409,7 @@ def test_htx_from_id_pagination_48h_chunking_point_exclusion_and_withdraw_states
 
             # Also verify truncation warning when max_pages is capped
             trunc_warns: list[str] = []
-            await client.get_swap_matches(since_ms=0, max_pages=2, warnings_out=trunc_warns)
+            await client.get_swap_matches(contract="BTC-USDT", since_ms=0, max_pages=2, warnings_out=trunc_warns)
             assert any("pagination cap" in w for w in trunc_warns)
 
     asyncio.run(_run())
@@ -765,6 +767,8 @@ def test_four_venues_malformed_http200_balance_payloads_rejected_and_never_shrin
             if state["htx_swap_bad"]:
                 return httpx.Response(200, json={"status": "ok", "data": bad_obj})
             return httpx.Response(200, json={"status": "ok", "data": [{"margin_balance": "100.0", "margin_available": "100.0"}]})
+        if p == "/linear-swap-api/v3/swap_financial_record_exact":
+            return httpx.Response(200, json={"code": 200, "data": []})
         if p == "/v1/account/accounts":
             if state["htx_spot_bad"]:
                 return httpx.Response(200, json={"status": "ok", "data": bad_obj})
@@ -1084,30 +1088,31 @@ def test_htx_90d_47h_windowed_matches_and_financials_fetch_today_and_20d_old_tra
     def htx_90d_handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
         if p == "/linear-swap-api/v1/swap_cross_account_info":
-            return httpx.Response(200, json={"status": "ok", "data": [{"margin_balance": "1066.75", "margin_available": "1066.75"}]})
+            return httpx.Response(200, json={"status": "ok", "data": [{"margin_balance": "1066.75", "margin_available": "1066.75", "contract_detail": [{"contract_code": "ETH-USDT", "margin_position": 1}]}]})
         if p == "/v1/account/accounts":
             return httpx.Response(200, json={"status": "ok", "data": []})
         if p == "/v1/query/deposit-withdraw":
             if req.url.params.get("type") == "deposit":
                 return httpx.Response(200, json={"status": "ok", "data": [{"id": 1, "currency": "usdt", "amount": "1000.0", "state": "safe", "created-at": now_ms - 30 * day_ms}]})
             return httpx.Response(200, json={"status": "ok", "data": []})
-        if p == "/linear-swap-api/v1/swap_cross_matchresults_exact":
+        if p == "/linear-swap-api/v3/swap_cross_matchresults_exact":
             body = json.loads(req.content.decode("utf-8"))
             # Real HTX defaults to last 10 days if start_time/end_time omitted, and enforces <= 48h when provided!
             s_t = int(body["start_time"]) if body.get("start_time") is not None else (now_ms - 10 * day_ms)
             e_t = int(body["end_time"]) if body.get("end_time") is not None else now_ms
             if body.get("start_time") is not None and (e_t - s_t > 48 * hour_ms):
                 return httpx.Response(200, json={"status": "error", "err_code": 1056, "err_msg": "exceeds 48h"})
-            rows = [r for r in matches_all if s_t <= int(r["create_date"]) <= e_t]
-            return httpx.Response(200, json={"status": "ok", "data": {"trades": rows}})
-        if p == "/linear-swap-api/v1/swap_financial_record_exact":
+            rows = [r for r in matches_all if r["contract_code"] == body["contract"] and s_t <= int(r["create_date"]) <= e_t]
+            return httpx.Response(200, json={"code": 200, "data": rows, "remain_size": 0})
+        if p == "/linear-swap-api/v3/swap_financial_record_exact":
             body = json.loads(req.content.decode("utf-8"))
+            assert body["mar_acct"] == "USDT" and body["direct"] == "prev"
             s_t = int(body["start_time"]) if body.get("start_time") is not None else (now_ms - 10 * day_ms)
             e_t = int(body["end_time"]) if body.get("end_time") is not None else now_ms
             if body.get("start_time") is not None and (e_t - s_t > 48 * hour_ms):
                 return httpx.Response(200, json={"status": "error", "err_code": 1056, "err_msg": "exceeds 48h"})
             rows = [r for r in fin_all if s_t <= int(r["ts"]) <= e_t]
-            return httpx.Response(200, json={"status": "ok", "data": {"financial_record": rows}})
+            return httpx.Response(200, json={"code": 200, "data": rows, "remain_size": 0})
         return httpx.Response(200, json={"status": "ok", "data": []})
 
     store = LedgerStore(tmp_path)

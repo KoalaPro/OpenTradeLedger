@@ -202,12 +202,12 @@ export interface OpenPosition {
   leverage: number
   qty: number | null
   contract_count?: number
-  notional_usd: number
+  notional_usd: number | null
   entry_price: number
-  mark_price: number
+  mark_price: number | null
   liq_price: number
   unrealized_pnl_usd: number
-  unrealized_roi_pct: number
+  unrealized_roi_pct: number | null
   has_stop_order: boolean
 }
 

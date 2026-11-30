@@ -14,6 +14,7 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.bingx.client import (
+    bingx_number,
     bingx_spot_quantity,
     normalize_bingx_closed_trades,
     normalize_bingx_symbol,
@@ -137,8 +138,13 @@ def build_bingx_venue_ledger(
         p_side = str(pos.get("positionSide") or "").upper()
         side = p_side if p_side in {"LONG", "SHORT"} else ("LONG" if raw_amt > 0 else "SHORT")
         sym = normalize_bingx_symbol(str(pos.get("symbol") or ""))
-        mark_px = float(pos.get("markPrice") or pos.get("avgPrice") or 0.0)
-        notional = abs(float(pos.get("positionValue") or (qty * mark_px)))
+        mark_px = bingx_number(pos.get("markPrice"))
+        if mark_px is not None and mark_px <= 0:
+            mark_px = None
+        notional = bingx_number(pos.get("positionValue"))
+        if notional is None and mark_px is not None:
+            notional = qty * mark_px
+        roi = bingx_number(pos.get("pnlRatio"))
         open_positions.append(
             {
                 "venue_id": "bingx",
@@ -148,12 +154,12 @@ def build_bingx_venue_ledger(
                 "side": side,
                 "leverage": float(pos.get("leverage") or 1.0),
                 "qty": qty,
-                "notional_usd": round(notional, 2),
+                "notional_usd": round(abs(notional), 2) if notional is not None else None,
                 "entry_price": float(pos.get("avgPrice") or 0.0),
                 "mark_price": mark_px,
                 "liq_price": float(pos.get("liquidationPrice") or 0.0),
                 "unrealized_pnl_usd": round(float(pos.get("unrealizedProfit") or 0.0), 2),
-                "unrealized_roi_pct": round(float(pos.get("pnlRatio") or 0.0) * 100.0, 2),
+                "unrealized_roi_pct": round(roi * 100.0, 2) if roi is not None else None,
                 "has_stop_order": False,
             }
         )
@@ -244,8 +250,8 @@ def build_bingx_venue_ledger(
         venue_name_zh=meta.display_name_zh,
     )
     comm = snap.get("commission") if isinstance(snap.get("commission"), dict) else {}
-    m_cfg = abs(float(comm.get("makerCommissionRate") or 0.0002)) * 10_000
-    t_cfg = abs(float(comm.get("takerCommissionRate") or 0.0005)) * 10_000
+    maker_rate = bingx_number(comm.get("makerCommissionRate"))
+    taker_rate = bingx_number(comm.get("takerCommissionRate"))
     tot_gross = sum(float(t["total_fee_usd"]) for t in trades)
     obs_reb_pct = round((closed_reb_sum / tot_gross) * 100.0, 1) if tot_gross > 0 else 0.0
 
@@ -277,10 +283,10 @@ def build_bingx_venue_ledger(
         copy_trading=VenueCopyBundle(),
         stocks=VenueStockBundle(perpetuals=stock_perps),
         fee_context={
-            "maker_bps": round(m_cfg, 2),
-            "taker_bps": round(t_cfg, 2),
-            "maker_bps_configured": bool(comm),
-            "taker_bps_configured": bool(comm),
+            "maker_bps": round(abs(maker_rate) * 10_000, 2) if maker_rate is not None else 2.0,
+            "taker_bps": round(abs(taker_rate) * 10_000, 2) if taker_rate is not None else 5.0,
+            "maker_bps_configured": maker_rate is not None,
+            "taker_bps_configured": taker_rate is not None,
         },
     )
 
@@ -289,7 +295,7 @@ def build_bingx_fee_matrix_row(
     bundle: VenueLedgerBundle,
     range_trades: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any] | None:
-    if not range_trades and not bundle.fee_context.get("maker_bps_configured"):
+    if not range_trades and not any(bundle.fee_context.get(key) for key in ("maker_bps_configured", "taker_bps_configured")):
         return None
     ex = bundle.exchange_card
     v_gross = round(sum(float(t["total_fee_usd"]) for t in range_trades), 2)
@@ -302,9 +308,9 @@ def build_bingx_fee_matrix_row(
     tot_not = sum(float(t[lk]["notional_usd"] or 0.0) for t in range_trades for lk in ("entry_leg", "exit_leg"))
     m_not = sum(float(l["notional_usd"] or 0.0) for l in m_legs)
     t_not = sum(float(l["notional_usd"] or 0.0) for l in t_legs)
-    m_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else float(bundle.fee_context.get("maker_bps") or 2.0)
+    m_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else float(bundle.fee_context["maker_bps"])
     m_net_bps = round((sum(float(l["net_fee_usd"]) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else None
-    t_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else float(bundle.fee_context.get("taker_bps") or 5.0)
+    t_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else float(bundle.fee_context["taker_bps"])
     t_net_bps = round((sum(float(l["net_fee_usd"]) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else None
     t_net_sum = sum(float(l["net_fee_usd"]) for l in t_legs)
     maker_sav = round(max(0.0, t_net_sum - t_not * ((m_net_bps or m_gross_bps) / 10_000.0)), 2) if t_not > 0 else 0.0

@@ -121,12 +121,12 @@ class OpenPosition(BaseModel):
     leverage: float = 1.0
     qty: float | None = 0.0
     contract_count: float | None = None
-    notional_usd: float = 0.0
+    notional_usd: float | None = None
     entry_price: float = 0.0
-    mark_price: float = 0.0
+    mark_price: float | None = None
     liq_price: float = 0.0
     unrealized_pnl_usd: float = 0.0
-    unrealized_roi_pct: float = 0.0
+    unrealized_roi_pct: float | None = None
     has_stop_order: bool = True
 
 

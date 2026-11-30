@@ -35,7 +35,7 @@ BINGX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/openApi/swap/v2/user/income",
     "/openApi/swap/v2/trade/fillHistory",
     "/openApi/swap/v2/trade/allFillOrders",
-    "/openApi/swap/v2/trade/commissionRate",
+    "/openApi/swap/v2/user/commissionRate",
     "/openApi/spot/v1/account/balance",
     "/openApi/spot/v1/ticker/price",
     "/openApi/wallets/v1/capital/deposit/hisrec",
@@ -49,20 +49,14 @@ class BingxApiError(RuntimeError):
     """Raised when BingX OpenAPI returns code != 0 or an HTTP error."""
 
 
-def _is_valid_bingx_num(val: Any) -> bool:
-    if val is None or isinstance(val, bool):
-        return False
-    if isinstance(val, (int, float)):
-        return math.isfinite(float(val))
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return False
-        try:
-            return math.isfinite(float(s))
-        except ValueError:
-            return False
-    return False
+def bingx_number(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+        return None
+    try:
+        number = float(val)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _validate_bingx_swap_item(row: Any) -> dict[str, Any]:
@@ -73,7 +67,7 @@ def _validate_bingx_swap_item(row: Any) -> dict[str, Any]:
     has_num = False
     for key in ("equity", "balance"):
         if key in row:
-            if not _is_valid_bingx_num(row.get(key)):
+            if bingx_number(row.get(key)) is None:
                 raise BingxApiError("Malformed BingX swap balance payload")
             has_num = True
     if not has_num:
@@ -93,7 +87,7 @@ def _validate_bingx_spot_item(row: Any) -> dict[str, Any]:
 
 def bingx_spot_quantity(row: dict[str, Any]) -> float:
     for key in ("free", "locked", "balance"):
-        if key in row and not _is_valid_bingx_num(row[key]):
+        if key in row and bingx_number(row[key]) is None:
             raise BingxApiError("Malformed BingX spot balance payload")
     if "balance" in row:
         return float(row["balance"])
@@ -523,7 +517,7 @@ class BingxReadOnlyClient:
         )
 
     async def get_commission_rate(self) -> dict[str, Any]:
-        res = await self.request_readonly("GET", "/openApi/swap/v2/trade/commissionRate")
+        res = await self.request_readonly("GET", "/openApi/swap/v2/user/commissionRate")
         if isinstance(res, dict) and isinstance(res.get("commission"), dict):
             return res["commission"]
         return res if isinstance(res, dict) else {}
@@ -678,7 +672,6 @@ def normalize_bingx_closed_trades(
         en_credit: float = 0.0,
         ex_credit: float = 0.0,
         ex_known: bool = True,
-        net_known: bool = True,
         exit_batches: list[dict[str, Any]] | None = None,
         journal_keys: list[str] | None = None,
         position_events: list[dict[str, Any]] | None = None,
@@ -706,7 +699,8 @@ def normalize_bingx_closed_trades(
         en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
         ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_makers else "MARKET_TAKER")
 
-        if not net_known:
+        fees_known = en_known and ex_known
+        if not fees_known:
             book_pnl = net_pnl = 0.0
         records.append(
             {
@@ -724,8 +718,8 @@ def normalize_bingx_closed_trades(
                 "funding_pnl_usd": round(funding_pnl, 4),
                 "funding_by_day": dated_cash(funding_receipts),
                 "book_pnl_usd": round(book_pnl, 4),
-                "total_fee_known": net_known,
-                "net_pnl_known": net_known,
+                "total_fee_known": fees_known,
+                "net_pnl_known": fees_known,
                 "total_fee_usd": total_fee,
                 "total_rebate_usd": total_rebate,
                 "total_discount_saved_usd": 0.0,
@@ -849,7 +843,6 @@ def normalize_bingx_closed_trades(
             en_credit=lot["credit"] * ratio,
             ex_credit=sum_fees(x["credit"] for x in exits),
             en_known=lot["fee_known"],
-            net_known=lot["fee_known"] and all(x["fee_known"] for x in exits),
             ex_known=all(x["fee_known"] for x in exits),
             en_makers=bool(lot["maker_notional"] > 0),
             en_takers=bool(lot["taker_notional"] > 0),
@@ -1008,7 +1001,6 @@ def normalize_bingx_closed_trades(
                 en_fee=0.0,
                 ex_credit=credit,
                 ex_known=charged is not None,
-                net_known=charged is not None,
                 ex_fee=fee,
                 en_known=False,
                 en_makers=False,

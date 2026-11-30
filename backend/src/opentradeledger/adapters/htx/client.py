@@ -8,6 +8,7 @@ Signature specification (HTX SignatureVersion=2):
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -39,15 +40,9 @@ HTX_ALLOWED_SWAP_POST_PATHS: tuple[str, ...] = (
     "/linear-swap-api/v1/swap_account_info",
     "/linear-swap-api/v1/swap_cross_position_info",
     "/linear-swap-api/v1/swap_position_info",
-    "/linear-swap-api/v1/swap_financial_record_exact",
-    "/linear-swap-api/v1/swap_financial_record",
     "/linear-swap-api/v3/swap_financial_record_exact",
-    "/linear-swap-api/v3/swap_financial_record",
-    "/linear-swap-api/v1/swap_cross_matchresults_exact",
-    "/linear-swap-api/v1/swap_cross_matchresults",
-    "/linear-swap-api/v3/swap_cross_matchresults",
-    "/linear-swap-api/v1/swap_matchresults_exact",
-    "/linear-swap-api/v1/swap_matchresults",
+    "/linear-swap-api/v3/swap_cross_matchresults_exact",
+    "/linear-swap-api/v3/swap_matchresults_exact",
     "/linear-swap-api/v1/swap_fee",
 )
 
@@ -201,6 +196,9 @@ class HtxReadOnlyClient:
         return payload.get("data")
 
     async def swap_query(self, path: str, body: Optional[dict[str, Any]] = None) -> Any:
+        return (await self._swap_payload(path, body)).get("data")
+
+    async def _swap_payload(self, path: str, body: Optional[dict[str, Any]]) -> dict[str, Any]:
         payload_body = dict(body or {})
         assert_readonly_request(
             "POST",
@@ -220,11 +218,15 @@ class HtxReadOnlyClient:
         payload = resp.json()
         if not isinstance(payload, dict):
             raise HtxApiError(f"HTX POST {path} unexpected payload type: {type(payload).__name__}")
-        if str(payload.get("status") or "").lower() != "ok":
+        if "/v3/" in path:
+            if str(payload.get("code")) != "200":
+                message = payload.get("msg") or payload.get("message") or "request rejected"
+                raise HtxApiError(f"HTX POST {path} err={payload.get('code')}: {message}")
+        elif str(payload.get("status") or "").lower() != "ok":
             raise HtxApiError(
                 f"HTX POST {path} err={payload.get('err_code')}: {payload.get('err_msg', '')}"
             )
-        return payload.get("data")
+        return payload
 
     async def get_identity(self) -> dict[str, str]:
         uid_val = await self.spot_get("/v2/user/uid")
@@ -294,19 +296,17 @@ class HtxReadOnlyClient:
 
     async def get_swap_positions(self) -> list[dict[str, Any]]:
         res = await self.swap_query("/linear-swap-api/v1/swap_cross_position_info", {})
-        return [r for r in res if isinstance(r, dict)] if isinstance(res, list) else []
+        if not isinstance(res, list) or any(not isinstance(row, dict) for row in res):
+            raise HtxApiError("Malformed HTX swap position payload")
+        return res
 
     @staticmethod
-    def _build_htx_47h_windows(since_ms: int, now_ms: int) -> list[tuple[Optional[int], Optional[int]]]:
+    def _build_htx_47h_windows(since_ms: int, now_ms: int) -> list[tuple[int, int]]:
         chunk_ms = 47 * 3600 * 1000
         ninety_days_ms = 90 * 86_400_000 - 60_000
-        if since_ms <= 0:
-            eff_now = max(0, int(now_ms))
-            lower_bound = max(0, eff_now - ninety_days_ms)
-        else:
-            eff_now = max(int(since_ms), int(now_ms))
-            lower_bound = int(since_ms)
-        windows: list[tuple[Optional[int], Optional[int]]] = []
+        eff_now = max(0, int(now_ms))
+        lower_bound = max(0, min(since_ms, eff_now), eff_now - ninety_days_ms)
+        windows: list[tuple[int, int]] = []
         w_end = eff_now
         while w_end >= lower_bound:
             w_start = max(lower_bound, w_end - chunk_ms)
@@ -328,202 +328,80 @@ class HtxReadOnlyClient:
                 continue
         return None
 
+    async def _swap_history(
+        self,
+        path: str,
+        scope: dict[str, Any],
+        key_fn: Callable[[dict[str, Any]], str],
+        since_ms: int,
+        max_pages: int,
+        warnings_out: Optional[list[str]],
+    ) -> list[dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+        limit = max(1, int(max_pages))
+        for start, end in self._build_htx_47h_windows(since_ms, self._clock_ms()):
+            body = {**scope, "start_time": start, "end_time": end, "direct": "prev"}
+            for _ in range(limit):
+                payload = await self._swap_payload(path, body)
+                rows = payload.get("data")
+                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                    raise HtxApiError(f"Malformed HTX {path} history page")
+                if not rows:
+                    if payload.get("next_id") is not None or payload.get("remain_size"):
+                        raise HtxApiError(f"Malformed HTX {path} empty page with remaining history")
+                    break
+                for row in rows:
+                    merged[key_fn(row)] = row
+
+                # HTX exact endpoints have a server-selected page size. With no explicit
+                # continuation metadata even a one-row page may have more history.
+                next_id = payload.get("next_id")
+                if next_id is None and payload.get("remain_size") == 0:
+                    break
+                try:
+                    cursor = int(next_id) if next_id is not None else min(int(row["query_id"]) for row in rows)
+                except (KeyError, ValueError, TypeError) as exc:
+                    raise HtxApiError(f"Malformed HTX {path} history cursor") from exc
+                previous = body.get("from_id")
+                if previous is not None and cursor >= previous:
+                    if len(rows) == 1 and cursor == previous and next_id is None and not payload.get("remain_size"):
+                        break  # An inclusive cursor may echo the last record once.
+                    raise HtxApiError(f"HTX {path} history cursor did not advance for {scope}")
+                body["from_id"] = cursor
+            else:
+                message = f"HTX {path} reached {limit}-page pagination cap for {scope}; history may be truncated."
+                if warnings_out is None:
+                    raise HtxApiError(message)
+                if message not in warnings_out:
+                    warnings_out.append(message)
+        return list(merged.values())
+
     async def get_swap_matches(
         self,
         *,
+        contract: str,
+        isolated: bool = False,
         since_ms: int = 0,
         max_pages: int = 40,
         warnings_out: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
-        merged: dict[str, dict[str, Any]] = {}
-        windows = self._build_htx_47h_windows(since_ms, self._clock_ms())
-        use_legacy_fallback = False
-        truncated = False
-        abort_windows = False
-
-        for win_idx, (w_start, w_end) in enumerate(windows):
-            if use_legacy_fallback or abort_windows:
-                break
-            from_id: Optional[int] = None
-            saw_older_than_win0 = False
-            for page_idx in range(max(1, int(max_pages))):
-                body: dict[str, Any] = {"trade_type": 0, "size": 50}
-                if w_start is not None:
-                    body["start_time"] = w_start
-                if w_end is not None:
-                    body["end_time"] = w_end
-                if from_id is not None:
-                    body["from_id"] = from_id
-
-                try:
-                    res = await self.swap_query("/linear-swap-api/v1/swap_cross_matchresults_exact", body)
-                except HtxApiError as exc:
-                    msg_low = str(exc).lower()
-                    if page_idx == 0 and ("http 404" in msg_low or "not found" in msg_low or "unsupported" in msg_low):
-                        use_legacy_fallback = True
-                        for leg_page in range(1, max(1, int(max_pages)) + 1):
-                            leg_res = await self.swap_query(
-                                "/linear-swap-api/v1/swap_cross_matchresults",
-                                {"trade_type": 0, "create_date": 90, "page_index": leg_page, "page_size": 50},
-                            )
-                            leg_trades = leg_res.get("trades") if isinstance(leg_res, dict) else (leg_res if isinstance(leg_res, list) else [])
-                            leg_valid = [r for r in leg_trades if isinstance(r, dict)] if isinstance(leg_trades, list) else []
-                            if not leg_valid:
-                                break
-                            leg_new = 0
-                            for idx_l, r in enumerate(leg_valid):
-                                mk = htx_match_unique_key(r, fallback_idx=idx_l)
-                                if mk not in merged:
-                                    merged[mk] = r
-                                    leg_new += 1
-                            tot_pg = int(leg_res.get("total_page") or 0) if isinstance(leg_res, dict) else 0
-                            if leg_new == 0 or len(leg_valid) < 50 or (tot_pg > 0 and leg_page >= tot_pg):
-                                break
-                        break
-                    raise
-
-                trades = res.get("trades") if isinstance(res, dict) else (res if isinstance(res, list) else [])
-                valid_rows = [r for r in trades if isinstance(r, dict)] if isinstance(trades, list) else []
-                if not valid_rows:
-                    break
-
-                new_cnt = 0
-                cids: list[int] = []
-                ts_list: list[int] = []
-                for idx_r, r in enumerate(valid_rows):
-                    mk = htx_match_unique_key(r, fallback_idx=idx_r)
-                    if mk not in merged:
-                        merged[mk] = r
-                        new_cnt += 1
-                    cid = self._extract_htx_cursor_id(r)
-                    if cid is not None:
-                        cids.append(cid)
-                    rts = int(r.get("create_date") or r.get("ts") or 0)
-                    if rts > 0:
-                        ts_list.append(rts)
-
-                if win_idx == 0 and w_start is not None and any(0 < rts < w_start - 60_000 for rts in ts_list):
-                    saw_older_than_win0 = True
-                if (
-                    win_idx >= 1
-                    and page_idx == 0
-                    and new_cnt == 0
-                    and w_start is not None
-                    and w_end is not None
-                    and (not ts_list or all(rts < w_start - 60_000 or rts > w_end + 60_000 for rts in ts_list))
-                ):
-                    abort_windows = True
-                    break
-
-                min_ts = min(ts_list) if ts_list else 0
-                if new_cnt == 0 or len(valid_rows) < 50:
-                    break
-                if w_start is not None and min_ts > 0 and min_ts < w_start and win_idx > 0:
-                    break
-                if since_ms > 0 and min_ts > 0 and min_ts < since_ms:
-                    break
-                if not cids:
-                    break
-                if page_idx == max(1, int(max_pages)) - 1:
-                    truncated = True
-                    break
-
-                min_cid = min(cids)
-                from_id = min_cid if (from_id is None or min_cid < from_id) else (from_id - 1)
-
-            if saw_older_than_win0:
-                break
-
-        if truncated and warnings_out is not None:
-            warnings_out.append(
-                f"HTX swap_cross_matchresults_exact reached {max_pages}-page pagination cap; older trades may be truncated."
-            )
-        return list(merged.values())
+        path = "/linear-swap-api/v3/swap_matchresults_exact" if isolated else "/linear-swap-api/v3/swap_cross_matchresults_exact"
+        return await self._swap_history(
+            path, {"contract": contract, "trade_type": 0}, htx_match_unique_key, since_ms, max_pages, warnings_out,
+        )
 
     async def get_swap_financial_records(
         self,
         *,
+        margin_account: str = "USDT",
         since_ms: int = 0,
         max_pages: int = 40,
         warnings_out: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
-        merged: dict[str, dict[str, Any]] = {}
-        windows = self._build_htx_47h_windows(since_ms, self._clock_ms())
-        truncated = False
-        abort_windows = False
-
-        for win_idx, (w_start, w_end) in enumerate(windows):
-            if abort_windows:
-                break
-            from_id: Optional[int] = None
-            saw_older_than_win0 = False
-            for page_idx in range(max(1, int(max_pages))):
-                body: dict[str, Any] = {"margin_account": "USDT", "size": 50}
-                if w_start is not None:
-                    body["start_time"] = w_start
-                if w_end is not None:
-                    body["end_time"] = w_end
-                if from_id is not None:
-                    body["from_id"] = from_id
-
-                res = await self.swap_query("/linear-swap-api/v1/swap_financial_record_exact", body)
-                rows = res.get("financial_record") if isinstance(res, dict) else (res if isinstance(res, list) else [])
-                valid_rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-                if not valid_rows:
-                    break
-
-                new_cnt = 0
-                cids: list[int] = []
-                ts_list: list[int] = []
-                for r in valid_rows:
-                    fk = str(r.get("id") or r.get("query_id") or f"{r.get('ts')}_{r.get('type')}_{r.get('amount')}_{r.get('contract_code')}")
-                    if fk not in merged:
-                        merged[fk] = r
-                        new_cnt += 1
-                    cid = self._extract_htx_cursor_id(r)
-                    if cid is not None:
-                        cids.append(cid)
-                    rts = int(r.get("ts") or r.get("create_date") or 0)
-                    if rts > 0:
-                        ts_list.append(rts)
-
-                if win_idx == 0 and w_start is not None and any(0 < rts < w_start - 60_000 for rts in ts_list):
-                    saw_older_than_win0 = True
-                if (
-                    win_idx >= 1
-                    and page_idx == 0
-                    and new_cnt == 0
-                    and w_start is not None
-                    and w_end is not None
-                    and (not ts_list or all(rts < w_start - 60_000 or rts > w_end + 60_000 for rts in ts_list))
-                ):
-                    abort_windows = True
-                    break
-
-                min_ts = min(ts_list) if ts_list else 0
-                if new_cnt == 0 or len(valid_rows) < 50:
-                    break
-                if w_start is not None and min_ts > 0 and min_ts < w_start and win_idx > 0:
-                    break
-                if since_ms > 0 and min_ts > 0 and min_ts < since_ms:
-                    break
-                if not cids:
-                    break
-                if page_idx == max(1, int(max_pages)) - 1:
-                    truncated = True
-                    break
-
-                min_cid = min(cids)
-                from_id = min_cid if (from_id is None or min_cid < from_id) else (from_id - 1)
-
-            if saw_older_than_win0:
-                break
-
-        if truncated and warnings_out is not None:
-            warnings_out.append(
-                f"HTX swap_financial_record_exact reached {max_pages}-page pagination cap; older financial records may be truncated."
-            )
-        return list(merged.values())
+        return await self._swap_history(
+            "/linear-swap-api/v3/swap_financial_record_exact", {"mar_acct": margin_account},
+            htx_financial_key, since_ms, max_pages, warnings_out,
+        )
 
     async def get_deposit_withdraw(
         self,
@@ -597,7 +475,9 @@ class HtxReadOnlyClient:
                     break
         return prices
 
-    async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
+    async def fetch_full_snapshot(
+        self, *, since_ms: int = 0, previous_snapshot: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         warnings: list[str] = []
         failed_fields: list[str] = []
 
@@ -649,18 +529,78 @@ class HtxReadOnlyClient:
                 return default
 
         positions = await _opt("positions", self.get_swap_positions(), [])
-        matches = await _opt("matches", self.get_swap_matches(since_ms=since_ms, warnings_out=warnings), [])
-        financials = await _opt(
-            "financials",
-            self.get_swap_financial_records(since_ms=since_ms, warnings_out=warnings),
-            [],
-        )
+        history_start = self._clock_ms()
+        warning_count = len(warnings)
+        previous = previous_snapshot or {}
+        contracts: dict[str, set[str]] = {"cross": set(), "isolated": set()}
+
+        def discover(row: dict[str, Any], default_mode: str = "cross") -> None:
+            code = str(row.get("contract_code") or "").strip().upper()
+            account = str(row.get("margin_account") or "").strip().upper()
+            mode = str(row.get("margin_mode") or ("isolated" if "-" in account else default_mode)).lower()
+            if mode in contracts and "-" in code:
+                contracts[mode].add(code)
+            for field in ("margin_account", "face_margin_account"):
+                isolated_account = str(row.get(field) or "").strip().upper()
+                if "-" in isolated_account:
+                    contracts["isolated"].add(isolated_account)
+
+        for field in ("positions", "matches", "financials"):
+            for row in previous.get(field) or []:
+                discover(row)
+        for row in positions:
+            discover(row)
+        for acc in swap_accounts:
+            for field in ("contract_detail", "futures_contract_detail"):
+                # Cross-account details also list market-wide idle instruments.
+                for row in acc.get(field) or []:
+                    if any(float(row.get(k) or 0) for k in ("margin_position", "margin_frozen", "profit_unreal")):
+                        discover(row)
+
+        async def isolated_accounts() -> list[dict[str, Any]]:
+            rows = await self.swap_query("/linear-swap-api/v1/swap_account_info", {})
+            if not isinstance(rows, list) or any(not isinstance(r, dict) or not r.get("contract_code") for r in rows):
+                raise HtxApiError("Malformed HTX isolated account discovery")
+            return rows
+
+        for row in await _opt("isolated_accounts", isolated_accounts(), []):
+            discover(row, "isolated")
+
+        # A settled or delisted contract may be absent from both current positions
+        # and account metadata. Its account-wide fees, settlements or transfers still identify it.
+        financials: list[dict[str, Any]] = []
+        queried: set[str] = set()
+        pending = {"USDT", *contracts["isolated"]}
+        while pending:
+            account = "USDT" if "USDT" in pending else min(pending)
+            queried.add(account)
+            rows = await _opt(f"financials[{account}]", self.get_swap_financial_records(
+                margin_account=account, since_ms=since_ms, warnings_out=warnings), [])
+            for row in rows:
+                row.setdefault("margin_account", account)
+                discover(row, "cross" if account == "USDT" else "isolated")
+            financials.extend(rows)
+            pending = contracts["isolated"] - queried
+
+        matches = []
+        for mode, codes in contracts.items():
+            for code in sorted(codes):
+                rows = await _opt(f"matches[{mode} {code}]", self.get_swap_matches(
+                    contract=code, isolated=mode == "isolated", since_ms=since_ms, warnings_out=warnings), [])
+                for row in rows:
+                    row.setdefault("margin_mode", mode)
+                matches.extend(rows)
+        history_ok = len(warnings) == warning_count and "positions" not in failed_fields and "swap_accounts" not in failed_fields
+        if since_ms == 0:
+            warnings.append("HTX v3 history covers contracts identified from margin accounts, positions, financial records "
+                            "and cached history within 90 days. Inactive contracts without this evidence may be missing.")
         deposits = await _opt("deposits", self.get_deposit_withdraw("deposit", warnings_out=warnings), [])
         withdrawals = await _opt("withdrawals", self.get_deposit_withdraw("withdraw", warnings_out=warnings), [])
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
         out_snap: dict[str, Any] = {
             "venue_id": "htx",
+            "_htx_history_synced_ms": history_start if history_ok else int(previous.get("_htx_history_synced_ms") or 0),
             "swap_accounts": swap_accounts,
             "spot_balances": spot_balances,
             "positions": positions,
@@ -676,7 +616,25 @@ class HtxReadOnlyClient:
         return out_snap
 
 
-def htx_match_unique_key(r: dict[str, Any], *, fallback_idx: int = 0) -> str:
+def _margin_account(row: dict[str, Any]) -> str:
+    # Pre-v3 snapshots only fetched cross-margin history.
+    account = row.get("margin_account")
+    if not account and row.get("margin_mode") == "isolated":
+        account = row.get("contract_code")
+    return str(account or "USDT").upper()
+
+
+def _scoped_record_key(row: dict[str, Any], native_id: str) -> str:
+    contract = normalize_htx_symbol(str(row.get("contract_code") or row.get("symbol") or ""))
+    return f"{_margin_account(row)}:{contract}:{native_id}"
+
+
+def htx_financial_key(row: dict[str, Any]) -> str:
+    record_id = row.get("id") or f"{row.get('ts')}_{row.get('type')}_{row.get('amount')}"
+    return _scoped_record_key(row, str(record_id))
+
+
+def _native_match_id(r: dict[str, Any], fallback_idx: int = 0) -> str:
     rid = r.get("id") or r.get("query_id")
     mid = r.get("match_id")
     if rid not in (None, "") and mid not in (None, ""):
@@ -692,6 +650,10 @@ def htx_match_unique_key(r: dict[str, Any], *, fallback_idx: int = 0) -> str:
     return f"m_{fallback_idx}"
 
 
+def htx_match_unique_key(row: dict[str, Any], *, fallback_idx: int = 0) -> str:
+    return _scoped_record_key(row, _native_match_id(row, fallback_idx))
+
+
 def htx_match_realized_pnl(m: dict[str, Any]) -> float:
     if m.get("real_profit") not in (None, ""):
         return float(m["real_profit"])
@@ -705,10 +667,10 @@ def normalize_htx_closed_trades(
     financials: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Reconstructs closed USDT-M swap trades on HTX from `swap_cross_matchresults` & `swap_financial_record`."""
-    funding_by_sym: dict[str, list[dict[str, Any]]] = {}
-    rebate_sum = 0.0
+    funding_by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    rebates_by_account: dict[str, float] = {}
     consumed_fund: set[str] = set()
-    for idx, rec in enumerate(financials or []):
+    for rec in financials or []:
         if not isinstance(rec, dict):
             continue
         tp = int(rec.get("type") or 0)
@@ -717,10 +679,11 @@ def normalize_htx_closed_trades(
         sym = normalize_htx_symbol(str(rec.get("contract_code") or ""))
         # Official HTX financial_record types: 30/31 = funding fee; 29 = fee rebate (9/10 are delivery settlement, NOT rebates!)
         if tp in {30, 31} and sym:
-            fid = str(rec.get("id") or f"hf_{sym}_{ts}_{idx}")
-            funding_by_sym.setdefault(sym, []).append({"_id": fid, "ts": ts, "amt": amt})
+            fid = htx_financial_key(rec)
+            funding_by_sym.setdefault((sym, _margin_account(rec)), []).append({"_id": fid, "ts": ts, "amt": amt})
         elif tp == 29 and amt > 0:
-            rebate_sum += amt
+            account = _margin_account(rec)
+            rebates_by_account[account] = sum_fees((rebates_by_account.get(account, 0.0), amt))
 
     dedup_matches: dict[str, dict[str, Any]] = {}
     for idx_m, m_row in enumerate(matches):
@@ -728,21 +691,34 @@ def normalize_htx_closed_trades(
             dedup_matches[htx_match_unique_key(m_row, fallback_idx=idx_m)] = m_row
     unique_matches = list(dedup_matches.values())
 
-    total_fees_raw = sum_fees(max(0.0, -(usd_fee(m.get("trade_fee"), m.get("fee_asset") or "USDT") or 0.0))
-                         for m in unique_matches)
-    rebate_ratio = min(0.95, rebate_sum / total_fees_raw) if total_fees_raw > 0 and rebate_sum > 0 else 0.0
+    # Preserve existing cross-margin journal IDs when they identify a single
+    # receipt. The two match endpoints do not share a documented ID namespace.
+    cross_key_counts = Counter(
+        (_native_match_id(row), int(row.get("create_date") or row.get("ts") or 0))
+        for row in unique_matches if _margin_account(row) == "USDT"
+    )
+    paid_by_account: dict[str, list[float]] = {}
+    for row in unique_matches:
+        paid = max(0.0, -(usd_fee(row.get("trade_fee"), row.get("fee_asset") or "USDT") or 0.0))
+        paid_by_account.setdefault(_margin_account(row), []).append(paid)
+    rebate_ratios = {}
+    for account, rebate in rebates_by_account.items():
+        paid = sum_fees(paid_by_account.get(account, []))
+        if paid > 0:
+            rebate_ratios[account] = min(0.95, rebate / paid)
 
     sorted_matches = sorted(
         unique_matches,
         key=lambda r: (int(r.get("create_date") or r.get("ts") or 0), htx_match_unique_key(r)),
     )
 
-    open_lots: dict[tuple[str, str], dict[str, Any]] = {}
+    open_lots: dict[tuple[str, str, str], dict[str, Any]] = {}
     records: list[dict[str, Any]] = []
 
     def _emit_htx_record(
         *,
         sym: str,
+        account: str,
         trade_side: str,
         qty: float,
         contract_count: float | None,
@@ -758,7 +734,6 @@ def normalize_htx_closed_trades(
         ex_reb: float,
         en_known: bool,
         ex_known: bool,
-        net_known: bool,
         en_makers: bool,
         en_takers: bool,
         ex_makers: bool,
@@ -772,7 +747,7 @@ def normalize_htx_closed_trades(
     ) -> None:
         funding_pnl = 0.0
         funding_receipts = []
-        for fl in funding_by_sym.get(sym, []):
+        for fl in funding_by_sym.get((sym, account), []):
             if fl["_id"] in consumed_fund:
                 continue
             if open_ms - 5_000 <= fl["ts"] <= close_ms + 5_000:
@@ -790,6 +765,7 @@ def normalize_htx_closed_trades(
         en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
         ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_makers else "MARKET_TAKER")
 
+        net_known = en_known and ex_known
         if not net_known:
             book_pnl = net_pnl = 0.0
         records.append(
@@ -856,7 +832,7 @@ def normalize_htx_closed_trades(
             }
         )
 
-    def _flush_htx_lot(sym: str, trade_side: str, lot: dict[str, Any], *, full_close: bool) -> None:
+    def _flush_htx_lot(sym: str, account: str, trade_side: str, lot: dict[str, Any], *, full_close: bool) -> None:
         exits = lot.get("exits") or []
         if not exits:
             return
@@ -868,6 +844,7 @@ def normalize_htx_closed_trades(
         en_notional = float(lot["notional"]) * ratio
         en_px = (float(lot["notional"]) / open_q) if open_q > 0 else float(exits[0]["px"])
         en_fee = float(lot["fee"]) * ratio
+        rebate_ratio = rebate_ratios.get(account, 0.0)
         en_reb = float(lot["rebate"]) * ratio + (en_fee * rebate_ratio)
         ex_notional = sum(float(x["notional"]) for x in exits)
         ex_px = (ex_notional / closed_q) if closed_q > 0 else float(exits[-1]["px"])
@@ -930,6 +907,7 @@ def normalize_htx_closed_trades(
                 )
         _emit_htx_record(
             sym=sym,
+            account=account,
             trade_side=trade_side,
             qty=closed_q,
             contract_count=c_cnt,
@@ -945,7 +923,6 @@ def normalize_htx_closed_trades(
             ex_reb=ex_reb,
             en_known=lot["entry_fees_known"],
             ex_known=all(x["fee_known"] for x in exits),
-            net_known=lot["entry_fees_known"] and all(x["fee_known"] for x in exits),
             en_makers=bool(lot["maker_notional"] > 0),
             en_takers=bool(lot["taker_notional"] > 0),
             ex_makers=any(bool(x["is_maker"]) for x in exits),
@@ -962,6 +939,7 @@ def normalize_htx_closed_trades(
         sym = normalize_htx_symbol(str(m.get("contract_code") or m.get("symbol") or ""))
         if not sym:
             continue
+        account = _margin_account(m)
         ts = int(m.get("create_date") or m.get("ts") or 0)
         px = float(m.get("trade_price") or m.get("price") or 0.0)
         turnover = abs(float(m.get("trade_turnover") or 0.0))
@@ -980,7 +958,9 @@ def normalize_htx_closed_trades(
         direction = str(m.get("direction") or "").lower()
         offset_pl = htx_match_realized_pnl(m)
         oid_str = str(m.get("order_id") or m.get("order_id_str") or "").strip()
-        mid_id = htx_match_unique_key(m, fallback_idx=idx)
+        mid_id = _native_match_id(m, idx)
+        if account != "USDT" or cross_key_counts[(mid_id, ts)] > 1:
+            mid_id = _scoped_record_key(m, mid_id)
 
         unit = "base" if turnover > 0 else "contracts"
 
@@ -988,7 +968,7 @@ def normalize_htx_closed_trades(
         if is_open:
             trade_side = "LONG" if direction == "buy" else "SHORT"
             lot = open_lots.setdefault(
-                (sym, trade_side),
+                (sym, account, trade_side),
                 {
                     "qty": 0.0,
                     "closed_qty": 0.0,
@@ -1020,7 +1000,7 @@ def normalize_htx_closed_trades(
 
         # Closing leg: closing a LONG sells ("sell"), closing a SHORT buys ("buy")
         trade_side = "LONG" if direction == "sell" else "SHORT"
-        lot = open_lots.get((sym, trade_side))
+        lot = open_lots.get((sym, account, trade_side))
         rem_open_q = (float(lot["qty"]) - float(lot["closed_qty"])) if lot else 0.0
         ex_notional = turnover if turnover > 0 else (px * qty)
         if lot and rem_open_q > 1e-12:
@@ -1050,14 +1030,15 @@ def normalize_htx_closed_trades(
             )
             lot["closed_qty"] += min(qty, rem_open_q)
             if float(lot["qty"]) - float(lot["closed_qty"]) <= 1e-9:
-                _flush_htx_lot(sym, trade_side, lot, full_close=True)
-                open_lots.pop((sym, trade_side), None)
+                _flush_htx_lot(sym, account, trade_side, lot, full_close=True)
+                open_lots.pop((sym, account, trade_side), None)
         else:
             en_px = (px - offset_pl / qty) if trade_side == "LONG" else (px + offset_pl / qty)
             if en_px <= 0:
                 en_px = px
             _emit_htx_record(
                 sym=sym,
+                account=account,
                 trade_side=trade_side,
                 qty=qty,
                 contract_count=vol if turnover > 0 else None,
@@ -1070,10 +1051,9 @@ def normalize_htx_closed_trades(
                 en_fee=0.0,
                 ex_fee=fee_paid,
                 en_reb=0.0,
-                ex_reb=maker_rebate + (fee_paid * rebate_ratio),
+                ex_reb=maker_rebate + (fee_paid * rebate_ratios.get(account, 0.0)),
                 en_known=False,
                 ex_known=charged is not None,
-                net_known=charged is not None,
                 en_makers=False,
                 en_takers=False,
                 ex_makers=is_maker,
@@ -1083,9 +1063,9 @@ def normalize_htx_closed_trades(
                 is_partial=False,
             )
 
-    for (sym_rem, side_rem), lot_rem in list(open_lots.items()):
+    for (sym_rem, account_rem, side_rem), lot_rem in list(open_lots.items()):
         if lot_rem.get("exits"):
-            _flush_htx_lot(sym_rem, side_rem, lot_rem, full_close=False)
+            _flush_htx_lot(sym_rem, account_rem, side_rem, lot_rem, full_close=False)
 
     records.sort(key=lambda r: (r["close_time_ms"], r["open_time_ms"]), reverse=True)
     return records

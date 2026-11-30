@@ -330,6 +330,29 @@ afterEach(() => {
 })
 
 describe('Privacy Masking, Number Precision, FX Conversion & Calendar Formatting', () => {
+  it('keeps an unreported mark, notional and return distinct from a reported zero return', () => {
+    const position = {
+      venue_id: 'bingx', venue_name: 'BingX', color_token: 'bingx', symbol: 'BNB_USDT',
+      side: 'SHORT' as const, leverage: 5, qty: 0.2, entry_price: 246.43, mark_price: null,
+      notional_usd: null, unrealized_pnl_usd: -0.07, unrealized_roi_pct: null,
+      liq_price: 294.17, has_stop_order: false,
+    }
+    const overview = (roi: number | null) => (
+      <I18nProvider locale="en">
+        <OverviewPage data={makeDash({ open_positions: [{ ...position, unrealized_roi_pct: roi }] })} onNavigate={() => {}} />
+      </I18nProvider>
+    )
+    const { rerender } = render(overview(null))
+    const row = screen.getByRole('row', { name: /BNB_USDT/ })
+    expect(row.textContent).toContain('246.430 → —')
+    expect(row.textContent).toContain('0.2 (—)')
+    expect(row.textContent).toContain('-0.07 U (—)')
+    rerender(overview(0))
+    expect(row.lastElementChild?.textContent).toBe('-0.07 U')
+    rerender(overview(-0.67))
+    expect(row.lastElementChild?.textContent).toBe('-0.07 U (-0.67%)')
+  })
+
   it('4. masks all newly audited .sensitive elements, eliminates -0.00/+0.00%/-JP¥0, rounds 80.35%->80.4%, converts $1,250.00, resets Nov 31, and validates Analytics goal', async () => {
     // 1) Precision & negative-zero elimination
     expect(fmtUsd(-0.004, 2)).toBe('0.00')

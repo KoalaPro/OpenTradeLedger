@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
-from opentradeledger.adapters.okx.client import valid_funding_balances, validate_snapshot_funding
+from opentradeledger.adapters.okx.client import (
+    CONTRACT_TYPES, bill_key, contract_type, fill_key, valid_funding_balances, validate_snapshot_funding,
+)
 from opentradeledger.core.venue_primitives import STABLECOINS
 
 if TYPE_CHECKING:
@@ -15,8 +17,8 @@ if TYPE_CHECKING:
 OKX_MERGE_SPECS = {
     "instruments": lambda r: (r.get("instId"), r.get("listTime")),
     "positions_history": lambda r: f"{r.get('posId')}_{r.get('uTime')}_{r.get('instId')}",
-    "fills": lambda r: str(r.get("billId") or r.get("tradeId") or f"{r.get('ordId')}_{r.get('ts')}"),
-    "bills": lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('subType')}_{r.get('balChg')}"),
+    "fills": fill_key,
+    "bills": bill_key,
     "asset_bills": lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('type')}_{r.get('balChg')}"),
     "deposits": lambda r: str(r.get("depId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
     "withdrawals": lambda r: str(r.get("wdId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
@@ -67,7 +69,10 @@ async def sync_okx_venue(
     # are needed here; a healthy response must always be able to replace that wallet.
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
-    since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
+    # Pre-upgrade snapshots never fetched delivery contracts. Retry the full
+    # contract history after a failed stream, even if other streams advanced.
+    backfilled = existing_snap.get("_contract_history_backfilled")
+    since_ms = max(0, last_sync_ms - 2 * 86_400_000) if backfilled and not force_full else 0
     try:
         raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
     except TypeError:
@@ -77,7 +82,24 @@ async def sync_okx_venue(
             raw_snap, existing_snap,
             {"funding": valid_funding_balances},
         )
-    # One public instrument list covers both current rows and trades retained
+    failed = raw_snap.get("_failed_fields") or []
+    raw_snap["_contract_history_backfilled"] = not any(
+        name.startswith(("positions_history_", "fills_", "bills_")) for name in failed
+    )
+    for field in ("positions", "trade_fee"):
+        for product in CONTRACT_TYPES:
+            failed_key = f"{field}_{product.lower()}"
+            if failed_key in failed:
+                # Older snapshots could only contain SWAP rows, including fee
+                # quotes with neither an instrument id nor a product tag.
+                cached = [row for row in existing_snap.get(field) or [] if contract_type(row, "SWAP") == product]
+                if cached:
+                    raw_snap[field].extend({**row, "instType": product} for row in cached)
+                    raw_snap["warnings"] = [
+                        f"{w} (using stale cached {product} {field})" if w.startswith(f"{failed_key}:") else w
+                        for w in raw_snap["warnings"]
+                    ]
+    # Public instrument lists cover both current rows and trades retained
     # outside the API history window. Keep only relevant specifications on disk.
     used_instruments = {row.get("instId") for snapshot in (existing_snap, raw_snap)
                         for field in ("positions", "positions_history", "fills")

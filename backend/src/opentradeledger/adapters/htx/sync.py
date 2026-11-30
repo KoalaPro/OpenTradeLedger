@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.htx.client import (
     HtxApiError,
+    htx_financial_key,
     htx_match_realized_pnl,
     htx_match_unique_key,
     htx_swap_equity,
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
 HTX_MERGE_SPECS = {
     "matches": lambda r: htx_match_unique_key(r),
-    "financials": lambda r: str(r.get("id") or f"{r.get('ts')}_{r.get('type')}_{r.get('amount')}"),
+    "financials": htx_financial_key,
     "deposits": lambda r: str(r.get("id") or r.get("tx-hash") or f"{r.get('created-at')}_{r.get('amount')}"),
     "withdrawals": lambda r: str(r.get("id") or r.get("tx-hash") or f"{r.get('created-at')}_{r.get('amount')}"),
 }
@@ -80,9 +81,9 @@ async def sync_htx_venue(
     _ = now_s
     existing_snap = store.venue_scope("htx").get_kv("snapshot") or {}
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
-    last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
+    last_sync_ms = int(existing_snap.get("_htx_history_synced_ms") or 0)
     since_ms = max(0, last_sync_ms - 36 * 3600 * 1000) if (last_sync_ms > 0 and not force_full) else 0
-    raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    raw_snap = await client.fetch_full_snapshot(since_ms=since_ms, previous_snapshot=existing_snap)
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
     if not existing_snap:

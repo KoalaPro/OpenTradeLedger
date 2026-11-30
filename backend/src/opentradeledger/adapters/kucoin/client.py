@@ -10,6 +10,7 @@ Signature specification (KuCoin API Key v2):
 from __future__ import annotations
 
 import base64
+import calendar
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -355,41 +356,52 @@ class KucoinReadOnlyClient:
         max_pages: int = 20,
         warnings_out: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
+        now = self._clock_ms()
+        current = datetime.fromtimestamp(now / 1000, timezone.utc)
+        month_index = current.year * 12 + current.month - 1 - 3
+        year, month_zero = divmod(month_index, 12)
+        month = month_zero + 1
+        retained_from = current.replace(year=year, month=month, day=min(current.day, calendar.monthrange(year, month)[1]))
+        earliest = max(int(retained_from.timestamp() * 1000), int(since_ms), 0)
+        week = 7 * 86_400_000
+        # Newest first. Both endpoints are inclusive, and a lone startAt selects only 24 hours.
+        windows = [(max(earliest, end - week + 1), end) for end in range(now, earliest - 1, -week)]
+        windows.reverse()
         dedup: dict[str, dict[str, Any]] = {}
-        max_p = max(1, int(max_pages))
-        truncated = False
-        for page in range(1, max_p + 1):
-            params: dict[str, Any] = {"pageSize": 100, "currentPage": page}
-            if since_ms > 0:
-                params["startAt"] = since_ms
-            res = await self.request_readonly("GET", "/api/v1/fills", params, futures=True)
-            items = res.get("items") if isinstance(res, dict) else (res if isinstance(res, list) else [])
-            valid_rows = [r for r in items if isinstance(r, dict)] if isinstance(items, list) else []
-            if not valid_rows:
-                break
-
-            new_cnt = 0
-            for idx, r in enumerate(valid_rows):
-                fk = str(r.get("tradeId") or r.get("id") or f"{r.get('orderId')}_{r.get('createdAt') or r.get('tradeTime')}_{idx}")
-                if fk not in dedup:
-                    dedup[fk] = r
-                    new_cnt += 1
-
-            if new_cnt == 0:
-                break
-            if isinstance(res, dict) and res.get("totalPage") is not None:
-                if page >= int(res.get("totalPage") or 1):
+        page_cap = max(1, int(max_pages))
+        while windows:
+            start, end = windows.pop()
+            seen_on_window: set[str] = set()
+            for page in range(1, page_cap + 1):
+                params = {"startAt": start, "endAt": end, "pageSize": 100, "currentPage": page}
+                res = await self.request_readonly("GET", "/api/v1/fills", params, futures=True)
+                items = res.get("items") if isinstance(res, dict) else res
+                if not isinstance(items, list) or any(not isinstance(row, dict) for row in items):
+                    raise KucoinApiError("Malformed KuCoin futures fills payload")
+                total_pages = res.get("totalPage") if isinstance(res, dict) else None
+                if not items:
+                    if total_pages is not None and page < int(total_pages) and warnings_out is not None:
+                        warnings_out.append(f"KuCoin futures fills returned an empty page before the last page in [{start}, {end}].")
                     break
-            elif len(valid_rows) < 100:
-                break
-
-            if page == max_p:
-                truncated = True
-
-        if truncated and warnings_out is not None:
-            warnings_out.append(
-                f"KuCoin futures fills reached {max_p}-page pagination cap; older fills may be truncated."
-            )
+                indexed = {kucoin_fill_key(row): row for row in items}
+                dedup.update(indexed)
+                if not indexed.keys() - seen_on_window:
+                    if warnings_out is not None:
+                        warnings_out.append(f"KuCoin futures fills repeated a page in [{start}, {end}]; coverage is incomplete.")
+                    break
+                has_more = page < int(total_pages) if total_pages is not None else len(items) >= 100
+                if not has_more:
+                    break
+                seen_on_window.update(indexed)
+                if page == page_cap or (total_pages is not None and int(total_pages) > page_cap):
+                    if start < end and all(start <= _kucoin_ts_ms(r.get("createdAt") or r.get("tradeTime")) <= end for r in items):
+                        middle = (start + end) // 2
+                        windows.extend(((start, middle), (middle + 1, end)))
+                    elif page < page_cap:
+                        continue
+                    elif warnings_out is not None:
+                        warnings_out.append(f"KuCoin futures fills reached {page_cap}-page limit in [{start}, {end}].")
+                    break
         return list(dedup.values())
 
     async def get_futures_transactions(
@@ -618,6 +630,13 @@ class KucoinReadOnlyClient:
         if failed_fields:
             out_snap["_failed_fields"] = failed_fields
         return out_snap
+
+
+def kucoin_fill_key(row: dict[str, Any]) -> str:
+    trade_id = row.get("tradeId") or row.get("id")
+    if trade_id:
+        return str(trade_id)
+    return str((row.get("orderId"), row.get("createdAt") or row.get("tradeTime"), row.get("price"), row.get("size")))
 
 
 def _kucoin_ts_ms(raw: Any) -> int:

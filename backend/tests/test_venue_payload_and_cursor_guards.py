@@ -71,6 +71,8 @@ def test_partial_spot_503_never_wipes_cached_balances_across_four_new_venues(tmp
 
     def htx_handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
+        if p == "/linear-swap-api/v3/swap_financial_record_exact":
+            return httpx.Response(200, json={"code": 200, "data": []})
         if p == "/v1/account/accounts":
             if spot_fail["on"]:
                 return httpx.Response(503, json={"msg": "spot unavailable"})
@@ -339,39 +341,37 @@ def test_kucoin_bingx_htx_strict_contracts_pagination_status_and_rebates(tmp_pat
             return httpx.Response(200, json={"status": "ok", "data": [{"margin_balance": "120.0", "margin_available": "120.0"}]})
         if p == "/v1/account/accounts":
             return httpx.Response(200, json={"status": "ok", "data": []})
-        if p == "/linear-swap-api/v1/swap_matchresults_exact":
-            return httpx.Response(200, json={"status": "error", "err_code": 1010, "err_msg": "isolated endpoint rejected"})
-        if p == "/linear-swap-api/v1/swap_cross_matchresults_exact":
+        if p == "/linear-swap-api/v3/swap_matchresults_exact":
+            return httpx.Response(200, json={"code": 1010, "msg": "isolated endpoint rejected"})
+        if p == "/linear-swap-api/v3/swap_cross_matchresults_exact":
             body = json.loads(req.content.decode("utf-8"))
-            if body.get("contract") == "ALL" or int(body.get("size") or 0) > 50:
-                return httpx.Response(200, json={"status": "error", "err_code": 1010, "err_msg": "invalid request parameters"})
+            if body.get("contract") != "BTC-USDT" or "size" in body:
+                return httpx.Response(200, json={"code": 1010, "msg": "invalid request parameters"})
             return httpx.Response(
                 200,
                 json={
-                    "status": "ok",
-                    "data": {
-                        "trades": [
-                            {"id": 10, "match_id": 1, "contract_code": "BTC-USDT", "direction": "buy", "offset": "open", "trade_price": "100", "trade_turnover": "200", "trade_volume": "200", "trade_fee": "0.1", "offset_profitloss": "0", "real_profit": "0", "role": "maker", "create_date": now_ms - 600_000},
-                            {"id": 11, "match_id": 2, "contract_code": "BTC-USDT", "direction": "sell", "offset": "close", "trade_price": "110", "trade_turnover": "110", "trade_volume": "100", "trade_fee": "-0.25", "offset_profitloss": "3.5", "real_profit": "5.0", "role": "taker", "create_date": now_ms - 300_000},
-                            {"id": 12, "match_id": 2, "contract_code": "BTC-USDT", "direction": "sell", "offset": "close", "trade_price": "110", "trade_turnover": "110", "trade_volume": "100", "trade_fee": "-0.25", "offset_profitloss": "3.5", "real_profit": "5.0", "role": "taker", "create_date": now_ms - 300_000},
-                        ]
-                    },
+                    "code": 200,
+                    "remain_size": 0,
+                    "data": [
+                        {"id": 10, "match_id": 1, "contract_code": "BTC-USDT", "direction": "buy", "offset": "open", "trade_price": "100", "trade_turnover": "200", "trade_volume": "200", "trade_fee": "0.1", "offset_profitloss": "0", "real_profit": "0", "role": "maker", "create_date": now_ms - 600_000},
+                        {"id": 11, "match_id": 2, "contract_code": "BTC-USDT", "direction": "sell", "offset": "close", "trade_price": "110", "trade_turnover": "110", "trade_volume": "100", "trade_fee": "-0.25", "offset_profitloss": "3.5", "real_profit": "5.0", "role": "taker", "create_date": now_ms - 300_000},
+                        {"id": 12, "match_id": 2, "contract_code": "BTC-USDT", "direction": "sell", "offset": "close", "trade_price": "110", "trade_turnover": "110", "trade_volume": "100", "trade_fee": "-0.25", "offset_profitloss": "3.5", "real_profit": "5.0", "role": "taker", "create_date": now_ms - 300_000},
+                    ],
                 },
             )
-        if p == "/linear-swap-api/v1/swap_financial_record_exact":
+        if p == "/linear-swap-api/v3/swap_financial_record_exact":
             body = json.loads(req.content.decode("utf-8"))
-            if int(body.get("size") or 0) > 50:
-                return httpx.Response(200, json={"status": "error", "err_code": 1010, "err_msg": "size > 50"})
+            if body.get("mar_acct") != "USDT" or "size" in body:
+                return httpx.Response(200, json={"code": 1010, "msg": "invalid account or field"})
             return httpx.Response(
                 200,
                 json={
-                    "status": "ok",
-                    "data": {
-                        "financial_record": [
-                            {"id": "fr29", "type": 29, "amount": "0.2", "contract_code": "BTC-USDT", "ts": now_ms - 290_000},
-                            {"id": "fr9", "type": 9, "amount": "0.5", "contract_code": "BTC-USDT", "ts": now_ms - 280_000},
-                        ]
-                    },
+                    "code": 200,
+                    "remain_size": 0,
+                    "data": [
+                        {"id": "fr29", "type": 29, "amount": "0.2", "contract_code": "BTC-USDT", "ts": now_ms - 290_000},
+                        {"id": "fr9", "type": 9, "amount": "0.5", "contract_code": "BTC-USDT", "ts": now_ms - 280_000},
+                    ],
                 },
             )
         if p == "/v1/query/deposit-withdraw":

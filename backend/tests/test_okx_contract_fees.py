@@ -110,10 +110,10 @@ async def test_incremental_sync_backfills_historical_contract_and_retains_cached
     metadata = [SPEC]
 
     def handler(request):
-        rows = metadata if request.url.path == "/api/v5/public/instruments" else []
-        if rows:
-            assert request.url.params["instType"] == "SWAP"
+        rows = []
+        if request.url.path == "/api/v5/public/instruments":
             assert "OK-ACCESS-KEY" not in request.headers
+            rows = [spec for spec in metadata if spec["instType"] == request.url.params["instType"]]
         return httpx.Response(200, json={"code": "0", "data": rows})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -252,3 +252,21 @@ def test_estimated_cash_rebate_has_no_settlement_timestamp(tmp_path):
     [tr] = dashboard(tmp_path, snap)["trades"]
     assert tr["entry_leg"]["rebate_status"] == "PENDING"
     assert tr["entry_leg"]["settled_at"] == ""
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_account_fee_matrix_only_advertises_rates_common_to_derivative_quotes(tmp_path, grouped):
+    snap = snapshot()
+    snap["fills"] = []
+    snap["trade_fee"] = []
+    for product, maker in [("SWAP", "-0.0002"), ("FUTURES", "-0.0003")]:
+        quote = {"instType": product}
+        if grouped:
+            quote["feeGroup"] = [{"groupId": "5", "maker": maker, "taker": "-0.0005"}]
+        else:
+            quote.update(makerU=maker, takerU="-0.0005")
+        snap["trade_fee"].append(quote)
+    [row] = dashboard(tmp_path, snap)["fee_matrix"]
+    assert row["maker_rate_source"] == "unknown"
+    assert row["taker_rate_source"] == "configured"
+    assert row["taker_gross_bps"] == 5

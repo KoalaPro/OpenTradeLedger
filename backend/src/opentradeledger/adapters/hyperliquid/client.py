@@ -68,6 +68,14 @@ def _fmt_bj_ms(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz=TZ_UTC8).strftime("%m-%d %H:%M")
 
 
+def funding_record_key(row: dict[str, Any]) -> tuple[int, str, str]:
+    # Funding on different markets and hours can share the all-zero transaction hash.
+    delta = row.get("delta") if isinstance(row.get("delta"), dict) else row
+    timestamp = int(row.get("time") or delta.get("time") or 0)
+    coin = str(delta.get("coin") or row.get("coin") or "").upper()
+    return timestamp, coin, str(row.get("hash") or "")
+
+
 class HyperliquidReadOnlyClient:
     """Zero-secret read-only client querying Hyperliquid L1 public `/info` state by `0x` address."""
 
@@ -383,49 +391,38 @@ class HyperliquidReadOnlyClient:
         since_ms: int = 0,
         max_pages: int = 40,
         warnings_out: Optional[list[str]] = None,
+        continuation_out: Optional[list[int]] = None,
     ) -> list[dict[str, Any]]:
-        collected: dict[str, dict[str, Any]] = {}
-        cursor_start = max(0, int(since_ms)) if since_ms > 0 else 0
-        truncated = False
-
-        for page_idx in range(max(1, int(max_pages))):
-            res = await self.request_info(
-                {"type": "userFunding", "user": self.wallet_address, "startTime": cursor_start}
+        collected: dict[tuple[int, str, str], dict[str, Any]] = {}
+        cursor = max(0, int(since_ms))
+        for _ in range(max(1, max_pages)):
+            rows = await self.request_info(
+                {"type": "userFunding", "user": self.wallet_address, "startTime": cursor}
             )
-            valid_rows = [r for r in res if isinstance(r, dict)] if isinstance(res, list) else []
-            if not valid_rows:
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise HyperliquidApiError("Malformed userFunding response")
+            for row in rows:
+                collected[funding_record_key(row)] = row
+            if len(rows) < 500:
                 break
 
-            new_cnt = 0
-            page_ts_list: list[int] = []
-            for r in valid_rows:
-                delta = r.get("delta") if isinstance(r.get("delta"), dict) else r
-                ts = int(r.get("time") or delta.get("time") or 0)
-                coin = str(delta.get("coin") or r.get("coin") or "").strip().upper()
-                usdc = str(delta.get("usdc") or r.get("usdc") or "")
-                fk = str(r.get("hash") or f"{ts}_{coin}_{usdc}")
-                if fk not in collected:
-                    collected[fk] = r
-                    new_cnt += 1
-                page_ts_list.append(ts)
-
-            if len(valid_rows) < 500 or new_cnt == 0 or not page_ts_list:
-                break
-            if page_idx == max(1, int(max_pages)) - 1:
-                truncated = True
-                break
-
-            max_ts = max(page_ts_list)
-            min_ts = min(page_ts_list)
-            if max_ts > cursor_start and min_ts < max_ts:
-                cursor_start = max_ts
+            times = [funding_record_key(row)[0] for row in rows]
+            latest = max(times)
+            if latest < cursor:
+                raise HyperliquidApiError("userFunding page did not respect startTime")
+            if min(times) == latest:
+                # The API has no second cursor for a full page at a single millisecond.
+                if warnings_out is not None:
+                    warnings_out.append(f"Hyperliquid userFunding: 500 rows at {latest}; coverage at this time is uncertain.")
+                cursor = latest + 1
             else:
-                cursor_start = max(cursor_start, max_ts) + 1
-
-        if truncated and warnings_out is not None:
-            warnings_out.append(
-                f"Hyperliquid userFunding reached {max_pages}-page (500/page) pagination cap; older funding fees may be truncated."
-            )
+                # Repeat the last timestamp to include the rest of its markets on the next page.
+                cursor = latest
+        else:
+            if warnings_out is not None:
+                warnings_out.append(f"Hyperliquid userFunding reached the {max_pages}-page limit; history continues on the next sync.")
+            if continuation_out is not None:
+                continuation_out.append(cursor)
         return list(collected.values())
 
     async def get_ledger_updates(
@@ -479,7 +476,7 @@ class HyperliquidReadOnlyClient:
             )
         return list(collected.values())
 
-    async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
+    async def fetch_full_snapshot(self, *, since_ms: int = 0, funding_since_ms: int | None = None) -> dict[str, Any]:
         warnings: list[str] = []
         failed_fields: list[str] = []
         clearinghouse = await self.get_clearinghouse_state()
@@ -498,7 +495,16 @@ class HyperliquidReadOnlyClient:
         spot = await _opt_aux("spot", self.get_spot_state(), {"balances": []})
         raw_mids = await self.get_raw_all_mids()
         fills = await self.get_user_fills(since_ms=since_ms, warnings_out=warnings)
-        funding = await self.get_user_funding(since_ms=since_ms, warnings_out=warnings)
+        resume: list[int] = []
+        funding = await self.get_user_funding(
+            since_ms=since_ms if funding_since_ms is None else funding_since_ms,
+            warnings_out=warnings, continuation_out=resume,
+        )
+        recent_start = max(0, self._clock_ms() - 2 * 86_400_000)
+        if resume and resume[0] < recent_start:
+            # Keep current settlements visible while a high-volume wallet is catching up.
+            recent = await self.get_user_funding(since_ms=recent_start, warnings_out=warnings)
+            funding = list({funding_record_key(r): r for r in (*funding, *recent)}.values())
         ledger_updates = await self.get_ledger_updates(since_ms=since_ms, warnings_out=warnings)
 
         spot_meta, spot_contexts = await _opt_aux("spot_meta", self.get_spot_markets(), ({}, []))
@@ -527,6 +533,7 @@ class HyperliquidReadOnlyClient:
             "has_at_mids": has_at_mids,
             "fills": fills,
             "funding_history": funding,
+            "_funding_resume_ms": resume[0] if resume else None,
             "ledger_updates": ledger_updates,
             "subaccounts": subaccounts,
             "warnings": warnings,
@@ -693,8 +700,8 @@ def normalize_hyperliquid_closed_trades(
     )
 
     funding_by_coin: dict[str, list[dict[str, Any]]] = {}
-    consumed_funding: set[str] = set()
-    for idx, fr in enumerate(funding_rows or []):
+    consumed_funding: set[tuple[int, str, str]] = set()
+    for fr in funding_rows or []:
         if not isinstance(fr, dict):
             continue
         delta = fr.get("delta") if isinstance(fr.get("delta"), dict) else fr
@@ -703,7 +710,7 @@ def normalize_hyperliquid_closed_trades(
             continue
         ts = int(fr.get("time") or delta.get("time") or 0)
         usdc = float(delta.get("usdc") or fr.get("usdc") or 0.0)
-        fid = str(fr.get("hash") or f"fund_{coin}_{ts}_{idx}")
+        fid = funding_record_key(fr)
         funding_by_coin.setdefault(coin, []).append({"_id": fid, "time": ts, "usdc": usdc})
 
     open_lots: dict[str, dict[str, Any]] = {}

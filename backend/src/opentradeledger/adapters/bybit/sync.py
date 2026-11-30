@@ -81,8 +81,17 @@ async def sync_bybit_venue(
             raw_snap, existing_snap,
             {"funding": valid_funding_balance},
         )
-    # Older releases stopped after empty weeks and still recorded a successful sync.
     failed_fields = raw_snap.get("_failed_fields") or []
+    for row in existing_snap.get("positions") or []:
+        # Legacy snapshots contain only the two linear settlement groups. USDT
+        # instruments carry the suffix before any expiry, e.g. BTCUSDT-26JUN26.
+        coin = row.get("settleCoin")
+        if not coin:
+            symbol = str(row.get("symbol") or "").upper().split("-")[0]
+            coin = "USDT" if symbol.endswith("USDT") else "USDC"
+        if f"positions_{coin.lower()}" in failed_fields:
+            raw_snap.setdefault("positions", []).append({**row, "settleCoin": coin})
+    # Older releases stopped after empty weeks and still recorded a successful sync.
     raw_snap["_closed_pnl_backfilled_v2"] = "closed_pnl" not in failed_fields
     if "closed_pnl" in failed_fields and raw_snap.get("closed_pnl"):
         # Keep the retry marker, but let the history merger persist the pages already read.

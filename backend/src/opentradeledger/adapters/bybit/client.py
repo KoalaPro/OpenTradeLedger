@@ -248,6 +248,7 @@ class BybitReadOnlyClient:
         base_params: dict[str, Any],
         *,
         list_key: str = "list",
+        positions: bool = False,
         closed_pnl_rows: dict[str, dict[str, Any]] | None = None,
         id_fn: Callable[[dict[str, Any]], str],
         limit: Optional[int] = None,
@@ -257,7 +258,7 @@ class BybitReadOnlyClient:
         cursor = ""
         seen_cursors: set[str] = set()
 
-        exhaust_cursor = closed_pnl_rows is not None
+        exhaust_cursor = positions or closed_pnl_rows is not None
         while exhaust_cursor or len(seen_cursors) < self.max_pages:
             params = {**base_params, "limit": eff_limit}
             if cursor:
@@ -266,12 +267,14 @@ class BybitReadOnlyClient:
             batch = res.get(list_key)
             next_cursor = str(res.get("nextPageCursor") or "").strip()
             if exhaust_cursor and (not isinstance(batch, list) or (next_cursor and not batch)):
-                raise BybitApiError(f"{path}: incomplete page for history cursor")
+                raise BybitApiError(f"{path}: incomplete page for cursor")
             if not isinstance(batch, list) or not batch:
                 break
 
             new_count = 0
             for row in batch:
+                if positions and (not isinstance(row, dict) or not row.get("symbol")):
+                    raise BybitApiError(f"{path}: invalid position row")
                 if isinstance(row, dict):
                     rid = id_fn(row)
                     if rid not in collected:
@@ -282,9 +285,9 @@ class BybitReadOnlyClient:
 
             if not next_cursor:
                 break
-            if next_cursor in seen_cursors or new_count == 0:
+            if next_cursor in seen_cursors or (new_count == 0 and not positions):
                 if exhaust_cursor:
-                    raise BybitApiError(f"{path}: history cursor did not advance")
+                    raise BybitApiError(f"{path}: cursor did not advance")
                 break
             seen_cursors.add(next_cursor)
             cursor = next_cursor
@@ -470,10 +473,11 @@ class BybitReadOnlyClient:
         return res
 
     async def get_positions(self, category: str = "linear", settle_coin: str = "USDT") -> list[dict[str, Any]]:
-        res = await self.request_readonly(
-            "GET", "/v5/position/list", {"category": category, "settleCoin": settle_coin}
+        return await self._paginate_cursor(
+            "/v5/position/list", {"category": category, "settleCoin": settle_coin},
+            id_fn=lambda r: f"{r['symbol']}_{r.get('positionIdx', r.get('side'))}",
+            positions=True,
         )
-        return res.get("list") or []
 
     async def get_closed_pnl(
         self, category: str = "linear", limit: Optional[int] = None, since_ms: int = 0,
@@ -589,14 +593,16 @@ class BybitReadOnlyClient:
                     raise
                 if isinstance(exc, BybitApiError) and exc.ret_code == "INVALID_WALLET":
                     invalid_wallet_fields.append(name)
-                warnings.append(f"{name}: {exc}")
+                stale = " (cached positions, if available, are stale)" if name.startswith("positions_") else ""
+                warnings.append(f"{name}: {exc}{stale}")
                 failed_fields.append(name)
                 return default
 
         funding = await _opt("funding", self.get_funding_balance(), {})
-        positions_usdt = await _opt("positions_usdt", self.get_positions("linear", "USDT"), [])
-        positions_usdc = await _opt("positions_usdc", self.get_positions("linear", "USDC"), [])
-        positions = list(positions_usdt) + list(positions_usdc)
+        positions = []
+        for coin in ("USDT", "USDC"):
+            rows = await _opt(f"positions_{coin.lower()}", self.get_positions("linear", coin), [])
+            positions.extend({**row, "settleCoin": coin} for row in rows)
         received_pnl: dict[str, dict[str, Any]] = {}
         closed_pnl = await _opt("closed_pnl", self.get_closed_pnl("linear", since_ms=since_ms, received=received_pnl), None)
         if closed_pnl is None:
@@ -624,8 +630,6 @@ class BybitReadOnlyClient:
             min(0.95, rebate_sum / gross_fee_sum) if gross_fee_sum > 0 and rebate_sum > 0 else 0.0
         )
 
-        if "positions_usdt" in failed_fields and "positions_usdc" in failed_fields:
-            failed_fields.append("positions")
         out_snap: dict[str, Any] = {
             "venue_id": "bybit",
             "wallet": wallet,

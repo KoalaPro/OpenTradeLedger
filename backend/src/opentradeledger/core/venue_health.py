@@ -16,7 +16,7 @@ import httpx
 
 from opentradeledger.adapters.easicoin.identity import EasiCoinIdentityError
 from opentradeledger.adapters.gate.client import is_unopened_gate_copy_probe
-from opentradeledger.core.account_partition import AccountIdentityError
+from opentradeledger.core.account_partition import AccountIdentityError, parse_adapter_id
 from opentradeledger.core.store import LedgerStore
 
 VENUE_HEALTH_META_KEY = "venue_health"
@@ -206,7 +206,7 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
         }
 
     # 5. Invalid API Key / Secret / HMAC Signature
-    if any(
+    if (parse_adapter_id(venue_id) == "bingx" and re.search(r"\b100413\b", low)) or any(
         k in low
         for k in (
             "invalid key",

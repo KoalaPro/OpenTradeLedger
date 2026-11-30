@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
-from opentradeledger.adapters.hyperliquid.client import HyperliquidApiError, resolve_hyperliquid_spot_price
+from opentradeledger.adapters.hyperliquid.client import HyperliquidApiError, funding_record_key, resolve_hyperliquid_spot_price
 from opentradeledger.core.venue_primitives import STABLECOINS, dec
 
 if TYPE_CHECKING:
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 HYPERLIQUID_MERGE_SPECS = {
     "fills": lambda r: str(r.get("tid") or r.get("hash") or f"{r.get('oid')}_{r.get('time')}_{r.get('coin')}"),
-    "funding_history": lambda r: str(r.get("hash") or f"{r.get('time')}_{(r.get('delta') or {}).get('coin')}_{(r.get('delta') or {}).get('usdc')}"),
+    "funding_history": funding_record_key,
     "ledger_updates": lambda r: str(r.get("hash") or f"{r.get('time')}_{(r.get('delta') or {}).get('type')}"),
 }
 
@@ -76,7 +76,14 @@ async def sync_hyperliquid_venue(
     _, _, fp_before = extract_hyperliquid_snapshot_activity(existing_snap) if existing_snap else (0.0, False, ())
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
-    raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    if existing_snap and not existing_snap.get("_funding_identity_v2"):
+        since_ms = 0  # Re-read available history once to repair collapsed settlements.
+    resume = existing_snap.get("_funding_resume_ms")
+    if resume and not force_full:
+        raw_snap = await client.fetch_full_snapshot(since_ms=since_ms, funding_since_ms=int(resume))
+    else:
+        raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    raw_snap["_funding_identity_v2"] = True
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
     if not existing_snap:

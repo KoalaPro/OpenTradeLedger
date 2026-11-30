@@ -7,7 +7,7 @@ import type { MessageKey } from '../i18n/zh-CN'
 import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { formatExecutionFee } from '../lib/executionFee'
-import { fmtContractQty, fmtLegRate, fmtDuration, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
+import { fmtContractQty, fmtLegRate, fmtDuration, fmtPositionRoi, fmtPrice, pnlTone } from '../lib/format'
 import type { ClosedTrade, OpenPosition, TradeLegFee } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
@@ -296,13 +296,10 @@ export function TradeDrilldownDrawer({
               <div className="flex items-center gap-3">
                 <span className="text-[var(--fg-3)] sensitive">
                   {(livePos.contract_count != null || livePos.qty != null) && `${fmtContractQty(livePos, locale)} · `}
-                  {cur.money(livePos.notional_usd, 0)}
+                  {livePos.notional_usd == null ? '—' : cur.money(livePos.notional_usd, 0)}
                 </span>
                 <span className={`font-semibold sensitive ${pnlTone(livePos.unrealized_pnl_usd)}`}>
-                  {cur.signedMoney(livePos.unrealized_pnl_usd)}
-                  {Math.abs(livePos.unrealized_roi_pct) >= 0.01
-                    ? ` (${fmtSignedPct(livePos.unrealized_roi_pct)})`
-                    : ''}
+                  {cur.signedMoney(livePos.unrealized_pnl_usd)}{fmtPositionRoi(livePos.unrealized_roi_pct)}
                 </span>
               </div>
             </div>

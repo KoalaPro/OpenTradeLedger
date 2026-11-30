@@ -13,7 +13,7 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
-from opentradeledger.adapters.okx.contracts import contract_quantity, instrument_at
+from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
 from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids
 from opentradeledger.adapters.okx.client import validate_snapshot_funding
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
@@ -45,6 +45,25 @@ def extract_okx_spot_prices(store: "LedgerStore") -> dict[str, float]:
             except (TypeError, ValueError):
                 continue
     return out
+
+
+def _account_fee_bps(quotes: list[dict], role: str) -> float | None:
+    # The matrix has one configured rate per venue; product-specific quotes
+    # may differ even when their group IDs are identical.
+    rates = set()
+    for quote in quotes:
+        groups = quote.get("feeGroup")
+        if groups:
+            values = [group.get(role) for group in groups if isinstance(group, dict)]
+        else:
+            # Older responses reported separate fields for each settlement currency.
+            values = [quote[key] for key in (role, role + "U", role + "USDC") if quote.get(key) not in ("", None)]
+        if not values:
+            return None
+        rates.update(finite_number(value) for value in values)
+    if len(rates) != 1 or None in rates:
+        return None
+    return round(-rates.pop() * 10_000, 2)
 
 
 def build_okx_venue_ledger(
@@ -193,11 +212,9 @@ def build_okx_venue_ledger(
             "rebate_count": 0,
         }
 
-    quote = (snap.get("trade_fee") or [{}])[0]
-    maker_quote = quote.get("makerU") if quote.get("makerU") not in (None, "") else quote.get("maker")
-    taker_quote = quote.get("takerU") if quote.get("takerU") not in (None, "") else quote.get("taker")
-    maker_bps = -float(maker_quote or 0.0) * 10_000
-    taker_bps = -float(taker_quote or 0.0) * 10_000
+    quotes = snap.get("trade_fee") or []
+    maker_bps = _account_fee_bps(quotes, "maker")
+    taker_bps = _account_fee_bps(quotes, "taker")
 
     instruments = snap.get("instruments") or []
     open_positions: list[dict[str, Any]] = []
@@ -423,10 +440,10 @@ def build_okx_venue_ledger(
             perpetuals=stock_perps,
         ),
         fee_context={
-            "maker_bps": round(maker_bps, 2),
-            "taker_bps": round(taker_bps, 2),
-            "maker_bps_configured": maker_quote not in (None, ""),
-            "taker_bps_configured": taker_quote not in (None, ""),
+            "maker_bps": maker_bps,
+            "taker_bps": taker_bps,
+            "maker_bps_configured": maker_bps is not None,
+            "taker_bps_configured": taker_bps is not None,
         },
     )
 

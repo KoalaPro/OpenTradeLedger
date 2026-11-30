@@ -1059,7 +1059,7 @@ class LedgerService:
                 v_locked = sum(
                     max(0.0, float(p["notional_usd"]) / max(1.0, float(p["leverage"])) + float(p["unrealized_pnl_usd"]))
                     for p in all_open_positions
-                    if str(p.get("venue_id") or "").lower() == ex_vid
+                    if str(p.get("venue_id") or "").lower() == ex_vid and p.get("notional_usd") is not None
                 )
                 raw_futures_eq_sum += max(0.0, float(ex.get("available_margin_usd") or 0.0)) + v_locked
 
