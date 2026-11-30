@@ -18,6 +18,9 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.bingx.fill_history import (
+    FillHistory, IncompleteFills, fill_sort_key, fill_time, parse_bingx_ts_ms,
+)
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
@@ -35,6 +38,7 @@ BINGX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/openApi/swap/v2/user/income",
     "/openApi/swap/v2/trade/fillHistory",
     "/openApi/swap/v2/trade/allFillOrders",
+    "/openApi/swap/v2/trade/allOrders",
     "/openApi/swap/v2/user/commissionRate",
     "/openApi/spot/v1/account/balance",
     "/openApi/spot/v1/ticker/price",
@@ -94,34 +98,6 @@ def bingx_spot_quantity(row: dict[str, Any]) -> float:
     if "free" in row and "locked" in row:
         return float(row["free"]) + float(row["locked"])
     raise BingxApiError("Malformed BingX spot balance payload: missing total or its components")
-
-
-def parse_bingx_ts_ms(raw: Any) -> int:
-    if raw in (None, ""):
-        return 0
-    if isinstance(raw, (int, float)):
-        val = float(raw)
-        if val <= 0:
-            return 0
-        return int(val) if val > 1e10 else int(round(val * 1000.0))
-    s = str(raw).strip()
-    if not s:
-        return 0
-    try:
-        val = float(s)
-        if val <= 0:
-            return 0
-        return int(val) if val > 1e10 else int(round(val * 1000.0))
-    except ValueError:
-        pass
-    iso_s = f"{s[:-1]}+00:00" if s.endswith(("Z", "z")) else s
-    try:
-        dt = datetime.fromisoformat(iso_s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return max(0, int(round(dt.timestamp() * 1000.0)))
-    except ValueError:
-        return 0
 
 
 def _fmt_bj_ms(ms: int) -> str:
@@ -292,86 +268,12 @@ class BingxReadOnlyClient:
         max_empty_windows: int = 8,
         earliest_hint_ms: int = 0,
     ) -> list[dict[str, Any]]:
-        now_ms = self._clock_ms()
-        seven_days_ms = 7 * 86_400_000 - 60_000
-        merged: dict[str, dict[str, Any]] = {}
-        w_end = now_ms
-        if since_ms > 0:
-            span = max(0, now_ms - since_ms)
-            needed = max(1, int(span // seven_days_ms) + 1)
-            win_cap = min(max(1, int(max_windows)), needed)
-        else:
-            win_cap = max(1, int(max_windows))
-
-        empty_streak = 0
-        abort_all = False
-        for _ in range(win_cap):
-            if since_ms > 0 and w_end < since_ms:
-                break
-            w_start = max(since_ms, w_end - seven_days_ms) if since_ms > 0 else max(0, w_end - seven_days_ms)
-            sub_end = w_end
-            win_had_rows = False
-
-            for _sub_idx in range(10):
-                params: dict[str, Any] = {
-                    "tradingUnit": "COIN",
-                    "startTs": w_start,
-                    "endTs": sub_end,
-                    "limit": 500,
-                }
-                res = await self.request_readonly("GET", "/openApi/swap/v2/trade/allFillOrders", params)
-                rows = (
-                    res.get("fill_orders")
-                    if isinstance(res, dict) and isinstance(res.get("fill_orders"), list)
-                    else (res if isinstance(res, list) else [])
-                )
-                valid_rows = [r for r in rows if isinstance(r, dict)]
-                if not valid_rows:
-                    break
-
-                win_had_rows = True
-                empty_streak = 0
-                sub_new = 0
-                in_bounds = False
-                sub_ts_list: list[int] = []
-                for r in valid_rows:
-                    fk = str(r.get("tradeId") or f"{r.get('orderId')}_{r.get('filledTm') or r.get('time')}")
-                    if fk not in merged:
-                        merged[fk] = r
-                        sub_new += 1
-                    rts = parse_bingx_ts_ms(r.get("filledTm") or r.get("time") or r.get("updateTime"))
-                    if rts > 0:
-                        sub_ts_list.append(rts)
-                    if w_start - 86_400_000 <= rts <= sub_end + 86_400_000:
-                        in_bounds = True
-
-                if sub_new == 0 and not in_bounds:
-                    abort_all = True
-                    break
-                if len(valid_rows) < 500 or sub_new == 0 or not sub_ts_list:
-                    break
-
-                min_rts = min(sub_ts_list)
-                max_rts = max(sub_ts_list)
-                next_sub_end = min_rts if (min_rts < sub_end and min_rts < max_rts) else (min_rts - 1)
-                if next_sub_end <= w_start:
-                    break
-                sub_end = next_sub_end
-
-            if abort_all or w_start <= 0 or (since_ms > 0 and w_start <= since_ms):
-                break
-
-            if not win_had_rows and since_ms <= 0:
-                if earliest_hint_ms > 0 and w_start > earliest_hint_ms:
-                    pass
-                else:
-                    empty_streak += 1
-                    if max_empty_windows > 0 and empty_streak >= max_empty_windows:
-                        break
-
-            w_end = w_start - 1
-
-        return list(merged.values())
+        history = FillHistory(self.request_readonly, self._clock_ms())
+        await history.scan(since_ms, max_windows, max_empty_windows, earliest_hint_ms)
+        rows = history.result()
+        if history.gaps:
+            raise IncompleteFills(rows, history.gaps)
+        return rows
 
     async def get_spot_balances(self) -> list[dict[str, Any]]:
         res = await self.request_readonly("GET", "/openApi/spot/v1/account/balance")
@@ -581,12 +483,13 @@ class BingxReadOnlyClient:
                     hint_candidates.append(ts_w)
         earliest_hint_ms = min(hint_candidates) if hint_candidates else 0
 
-        fills = await _opt(
-            "fills",
-            self.get_fills(since_ms=since_ms, earliest_hint_ms=earliest_hint_ms),
-            [],
-        )
         commission = await _opt("commission", self.get_commission_rate(), {})
+        fill_gaps = []
+        try:
+            fills = await self.get_fills(since_ms=since_ms, earliest_hint_ms=earliest_hint_ms, max_empty_windows=14)
+        except IncompleteFills as exc:
+            fills, fill_gaps = exc.rows, exc.gaps
+            warnings.extend(gap["warning"] for gap in fill_gaps)
 
         out_snap: dict[str, Any] = {
             "venue_id": "bingx",
@@ -594,6 +497,8 @@ class BingxReadOnlyClient:
             "positions": positions,
             "income": income,
             "fills": fills,
+            "_fills_scan_version": 1,
+            "_fills_gaps": fill_gaps,
             "spot_balances": spot_balances,
             "tickers": tickers,
             "deposits": deposits,
@@ -642,7 +547,7 @@ def normalize_bingx_closed_trades(
 
     sorted_fills = sorted(
         (f for f in fills if isinstance(f, dict)),
-        key=lambda r: parse_bingx_ts_ms(r.get("filledTm") or r.get("time") or r.get("updateTime")),
+        key=fill_sort_key,
     )
 
     open_lots: dict[tuple[str, str], dict[str, Any]] = {}
@@ -860,7 +765,7 @@ def normalize_bingx_closed_trades(
         sym = normalize_bingx_symbol(str(f.get("symbol") or ""))
         if not sym:
             continue
-        ts = parse_bingx_ts_ms(f.get("filledTm") or f.get("time") or f.get("updateTime"))
+        ts = fill_time(f)
         px = float(f.get("price") or f.get("avgPrice") or 0.0)
         qty = abs(float(f.get("qty") or f.get("executedQty") or f.get("volume") or 0.0))
         if px <= 0 or qty <= 0:

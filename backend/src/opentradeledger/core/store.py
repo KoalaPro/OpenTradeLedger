@@ -597,12 +597,9 @@ class LedgerStore:
                 "withdrawals": lambda r: str(r.get("id") or r.get("walletTxId") or f"{r.get('createdAt')}_{r.get('amount')}"),
             }
         if base_vid == "bingx":
-            return {
-                "fills": lambda r: str(r.get("tradeId") or f"{r.get('orderId')}_{r.get('filledTm') or r.get('time')}"),
-                "income": lambda r: str(r.get("tranId") or f"{r.get('time')}_{r.get('incomeType')}_{r.get('income')}"),
-                "deposits": lambda r: str(r.get("txId") or r.get("id") or f"{r.get('insertTime')}_{r.get('amount')}"),
-                "withdrawals": lambda r: str(r.get("id") or r.get("txId") or f"{r.get('applyTime')}_{r.get('amount')}"),
-            }
+            from opentradeledger.adapters.bingx.sync import BINGX_MERGE_SPECS
+
+            return BINGX_MERGE_SPECS
         if base_vid == "htx":
             from opentradeledger.adapters.htx.sync import HTX_MERGE_SPECS
 

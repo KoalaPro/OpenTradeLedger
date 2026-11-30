@@ -6,13 +6,14 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.bingx.client import BingxApiError, bingx_spot_quantity
+from opentradeledger.adapters.bingx.fill_history import DAY, fill_key, fill_time, reconcile_fills
 from opentradeledger.core.venue_primitives import STABLECOINS
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 BINGX_MERGE_SPECS = {
-    "fills": lambda r: str(r.get("tradeId") or f"{r.get('orderId')}_{r.get('filledTm') or r.get('time')}"),
+    "fills": fill_key,
     "income": lambda r: str(r.get("tranId") or f"{r.get('time')}_{r.get('incomeType')}_{r.get('income')}"),
     "deposits": lambda r: str(r.get("txId") or r.get("id") or f"{r.get('insertTime')}_{r.get('amount')}"),
     "withdrawals": lambda r: str(r.get("id") or r.get("txId") or f"{r.get('applyTime')}_{r.get('amount')}"),
@@ -60,12 +61,28 @@ async def sync_bingx_venue(
     now_s: int,
     force_full: bool = False,
 ) -> VenueSyncOutcome:
-    _ = now_s
     existing_snap = store.venue_scope("bingx").get_kv("snapshot") or {}
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
+    old_gaps = existing_snap.get("_fills_gaps") or []
+    if existing_snap.get("_fills_scan_version") != 1:
+        since_ms = 0
+    elif since_ms and old_gaps:
+        since_ms = min(since_ms, *(g["start"] for g in old_gaps))
     raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    for gap in old_gaps:
+        lo, hi = gap["start"], gap["end"]
+        same_range = next((g for g in raw_snap.get("_fills_gaps", [])
+                           if g["start"] == lo and g["end"] == hi), None)
+        if same_range is not None:
+            same_range["known"] = max(same_range.get("known", 0), gap.get("known", 0))
+            continue
+        # An aged-out empty response cannot repair a gap or contradict cached executions.
+        observed = sum(lo <= fill_time(r) <= hi for r in raw_snap.get("fills", []))
+        if observed < gap.get("known", 0) or (not observed and lo < now_s * 1000 - 90 * DAY):
+            raw_snap.setdefault("_fills_gaps", []).append(gap)
+            raw_snap.setdefault("warnings", []).append(gap["warning"])
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
     if not existing_snap:
@@ -83,7 +100,12 @@ async def sync_bingx_venue(
     if existing_snap and "spot_balances" in failed_fields:
         # Only carry forward cached balances that are safe to value.
         extract_bingx_snapshot_activity(raw_snap)
-    snap = store.upsert_plugin_snapshot("bingx", raw_snap, merge_specs=BINGX_MERGE_SPECS)
+
+    def reconcile_snapshot(payload: dict[str, Any]) -> None:
+        if isinstance(payload.get("fills"), list):
+            payload["fills"] = reconcile_fills(payload["fills"])
+
+    snap = store.upsert_plugin_snapshot("bingx", raw_snap, merge_specs=BINGX_MERGE_SPECS, validate=reconcile_snapshot)
     eq_usd, has_open, fp_after = extract_bingx_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,

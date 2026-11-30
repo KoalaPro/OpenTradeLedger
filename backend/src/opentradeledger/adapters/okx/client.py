@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import hmac
+from math import ulp
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode
 
@@ -585,6 +586,26 @@ def _match_position_fills(positions: list[dict], fills: list[dict]) -> list[list
     return matched
 
 
+def _fill_contracts(fills: list[dict]) -> Decimal | None:
+    total = Decimal(0)
+    for fill in fills:
+        size = reported_amount(fill.get("fillSz"))
+        if size is None or size <= 0:
+            return None
+        total += size
+    return total
+
+
+def _covers_contracts(count: Decimal | None, raw_expected: Any) -> bool:
+    expected = reported_amount(raw_expected)
+    if count is None or expected is None or expected <= 0:
+        return False
+    # OKX wire quantities are decimal strings. Legacy snapshots may contain
+    # a cumulative size calculated as a binary float (e.g. 3.0000000000000004).
+    tolerance = Decimal(str(ulp(raw_expected))) if isinstance(raw_expected, float) else Decimal(0)
+    return abs(count - expected) <= tolerance
+
+
 def _fill_order(f: dict) -> tuple:
     return (
         int(f.get("fillTime") or f.get("ts") or 0),
@@ -701,6 +722,12 @@ def normalize_okx_closed_trades(
     live_positions: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Builds normalized closed trades with per-leg fees, matched rebates, OKB discounts, and partial-close flags."""
+    # Older snapshot archives and direct callers can contain repeated pages.
+    # Without a native execution ID, separate fills at one timestamp may be real.
+    fills = list({
+        fill_key(f) if f.get("tradeId") or f.get("billId") else index: f
+        for index, f in enumerate(fills)
+    }.values())
     rebate_bills_by_inst: dict[str, list[dict[str, Any]]] = {}
     consumed_bill_ids = okx_fill_credit_ids(fills)
     for idx, b in enumerate(bills or []):
@@ -738,7 +765,7 @@ def normalize_okx_closed_trades(
             p_grp,
             key=lambda p: (
                 int(p.get("uTime") or 0),
-                abs(float(p.get("closeTotalPos") or p.get("openMaxPos") or 0.0)),
+                positive_number(p.get("closeTotalPos") or p.get("openMaxPos")),
             ),
         )
         latest_p = dict(p_grp_sorted[-1])
@@ -762,9 +789,10 @@ def normalize_okx_closed_trades(
             continue
         open_ms = int(pos.get("cTime") or 0)
         close_ms = int(pos.get("_last_exit_ms") or pos.get("uTime") or open_ms)
-        open_px = float(pos.get("openAvgPx") or 0.0)
-        close_px = float(pos.get("closeAvgPx") or 0.0)
-        contracts = abs(float(pos.get("closeTotalPos") or pos.get("openMaxPos") or 0.0))
+        open_px = positive_number(pos.get("openAvgPx"))
+        close_px = positive_number(pos.get("closeAvgPx"))
+        closed_count = reported_amount(pos.get("closeTotalPos"))
+        contracts = positive_number(pos.get("closeTotalPos") or pos.get("openMaxPos"))
         spec = instrument_at(instruments or [], inst, open_ms)
         qty = contract_quantity(spec, contracts, close_px)
         direction = str(pos.get("direction") or pos.get("posSide") or "long").upper()
@@ -779,34 +807,43 @@ def normalize_okx_closed_trades(
             for f in exit_fills
             if str(f.get("ordId") or f.get("clOrdId") or "").strip()
         }
-        is_partial = (
-            str(pos.get("type") or "") in {"1", "4", "5"}
-            or (sum(positive_number(f.get("fillSz")) for f in entry_fills) > contracts and contracts > 0)
-            or bool(pos.get("_had_partial"))
-            or len(distinct_exit_oids) > 1
+        entry_count = _fill_contracts(entry_fills)
+        exit_count = _fill_contracts(exit_fills)
+        peak_count = reported_amount(pos.get("openMaxPos"))
+        live_cycle = bool(pos.get("_live_key"))
+        partial_report = str(pos.get("type") or "") in {"1", "4", "5"}
+        # A historical peak is a lower bound on cumulative entries; it cannot
+        # replace cumulative closed volume when cycles contain reductions and adds.
+        partial_inventory = live_cycle or partial_report or bool(closed_count and peak_count and peak_count > closed_count)
+        is_partial = partial_inventory or bool(pos.get("_had_partial")) or len(distinct_exit_oids) > 1
+        exit_covered = _covers_contracts(exit_count, pos.get("closeTotalPos"))
+        # _live_reduction_positions verifies all entries against the live balance.
+        entry_covered = live_cycle or (
+            not partial_inventory and _covers_contracts(entry_count, pos.get("closeTotalPos"))
         )
-
-        entry_contracts = sum(positive_number(f.get("fillSz")) for f in entry_fills)
-        entry_scale = (
-            (contracts / entry_contracts)
-            if (not pos.get("_live_key") and contracts > 0 and entry_contracts > contracts + 1e-9)
-            else 1.0
-        )
+        entry_scale = 1.0
+        if partial_inventory and not live_cycle and closed_count and entry_count and 0 < closed_count < entry_count:
+            entry_scale = float(closed_count / entry_count)
 
         entry = build_fill_leg(entry_fills, spec, inst, open_ms, open_px, okb_usd_price, scale=entry_scale)
         exit_leg = build_fill_leg(exit_fills, spec, inst, close_ms, close_px, okb_usd_price)
+        # Keep observed fees and their matched rate denominators as evidence. A
+        # leg total also needs every contract reported by the position statement.
+        entry["fee_known"] &= entry_covered
+        exit_leg["fee_known"] &= exit_covered
         legs = (entry, exit_leg)
         total_fee = sum_fees(leg["gross_fee_usd"] for leg in legs)
         embedded_rebate = sum_fees(leg["fill_rebate_usd"] for leg in legs)
         settlement = str(pos.get("ccy") or spec.get("settleCcy") or inst.split("-")[1]).upper()
 
-        def pos_usd(key: str) -> float:
-            return amount_usd(finite_number(pos.get(key)) or 0.0, settlement, inst, close_px, okb_usd_price) or 0.0
+        def pos_usd(key: str) -> float | None:
+            value = finite_number(pos.get(key))
+            return amount_usd(value, settlement, inst, close_px, okb_usd_price) if value is not None else None
 
         # A position fee is signed and already includes maker credits. Reconcile the
         # unobserved remainder when the history contains only part of the fills.
-        if finite_number(pos.get("fee")) is not None:
-            position_fee = pos_usd("fee")
+        position_fee = pos_usd("fee")
+        if position_fee is not None:
             if settlement == inst.split("-")[0]:
                 # Compare the same currency at the same price before valuing any
                 # missing fees. Known base-currency fills use their execution prices.
@@ -834,7 +871,10 @@ def normalize_okx_closed_trades(
                 matched_reb_amt = sum_fees((matched_reb_amt, float(rb["_amt"])))
                 settled_ts = max(settled_ts, bts)
 
-        external_rebate = matched_reb_amt or total_fee * max(0.0, min(1.0, rebate_ratio))
+        leg_fees_known = all(leg["fee_known"] for leg in legs)
+        total_fee_known = position_fee is not None or leg_fees_known
+        estimated_rebate = total_fee * max(0.0, min(1.0, rebate_ratio)) if total_fee_known else 0.0
+        external_rebate = matched_reb_amt or estimated_rebate
         ratio = external_rebate / total_fee if total_fee else 0.0
         for leg in legs:
             paid = leg["gross_fee_usd"]
@@ -851,21 +891,31 @@ def normalize_okx_closed_trades(
 
         gross_pnl = pos_usd("pnl")
         funding_pnl = pos_usd("fundingFee")
-        realized = (pos_usd("realizedPnl") if finite_number(pos.get("realizedPnl")) is not None else
-                    gross_pnl - total_fee + embedded_rebate + funding_pnl + pos_usd("liqPenalty") + pos_usd("settledPnl"))
+        realized = pos_usd("realizedPnl")
+        other_pnl = [pos_usd(key) for key in ("fundingFee", "liqPenalty", "settledPnl") if pos.get(key) not in (None, "")]
+        if realized is None and total_fee_known and gross_pnl is not None and None not in other_pnl:
+            realized = gross_pnl - total_fee + embedded_rebate + sum(other_pnl)
+        net_pnl_known = realized is not None
         total_rebate = sum_fees((embedded_rebate, external_rebate))
         # The UI's pre-rebate book amount plus all rebates must bridge to net.
-        book_pnl = realized - embedded_rebate
-        net_pnl = realized + external_rebate
+        book_pnl = realized - embedded_rebate if net_pnl_known else 0.0
+        net_pnl = realized + external_rebate if net_pnl_known else 0.0
         rebate_status = ("PENDING" if external_rebate and not matched_reb_amt
                          else "SETTLED" if total_rebate else "NONE")
 
         fill_inputs, multiplier, linear = _okx_fill_inputs(inst_fills, inst, side, spec, settlement, okb_usd_price)
-        events, order_pnl = position_fill_accounting(
-            fill_inputs, side=side, closed_qty=Decimal(str(contracts)) * multiplier,
-            gross_pnl=gross_pnl if settlement in USD_CASH_ASSETS and finite_number(pos.get("pnl")) is not None else None,
-            linear=linear, still_open=is_partial,
+        partial_replay = bool(
+            (partial_report or live_cycle) and entry_count and closed_count and entry_count > closed_count
+            and (not peak_count or entry_count >= peak_count)
         )
+        replay_covered = exit_covered and (partial_replay or entry_covered)
+        events, order_pnl = position_fill_accounting(
+            fill_inputs, side=side, closed_qty=(closed_count or Decimal(0)) * multiplier,
+            gross_pnl=gross_pnl if settlement in USD_CASH_ASSETS else None,
+            linear=linear and replay_covered, still_open=partial_replay,
+        )
+        if not replay_covered:
+            events = []
         okx_exit_batches: list[dict[str, Any]] = []
         if len(distinct_exit_oids) > 1 and all(f.get("ordId") or f.get("clOrdId") for f in exit_fills):
             ex_by_oid: dict[str, list[dict[str, Any]]] = {}
@@ -883,13 +933,15 @@ def normalize_okx_closed_trades(
                 b_px = (b_px_w / b_c) if b_c > 0 else close_px
                 b_q = contract_quantity(spec, b_c, b_px)
                 b_leg = build_fill_leg(g_fills, spec, inst, b_ts, b_px, okb_usd_price)
+                b_leg["fee_known"] &= exit_covered
                 b_paid = float(b_leg["gross_fee_usd"])
                 b_reb = float(b_leg["fill_rebate_usd"]) + b_paid * ratio
                 b_net_f = sum_fees((b_paid, -b_reb))
-                b_gpnl = order_pnl.get(str(g_fills[0].get("ordId") or g_fills[0].get("clOrdId") or ""))
+                order_id = str(g_fills[0].get("ordId") or g_fills[0].get("clOrdId") or "")
+                b_gpnl = order_pnl.get(order_id) if exit_covered else None
                 okx_exit_batches.append(
                     {
-                        "order_id": str(g_fills[0].get("ordId") or g_fills[0].get("clOrdId") or ""),
+                        "order_id": order_id,
                         "batch_index": b_i + 1,
                         "qty": round(b_q, 8) if b_q is not None else None,
                         "contract_count": b_c if b_c > 0 else None,
@@ -930,11 +982,16 @@ def normalize_okx_closed_trades(
                 "side": side,
                 "qty": qty,
                 "contract_count": contracts,
-                "realized_pnl_usd": round(realized, 4),
+                "realized_pnl_usd": round(realized or 0.0, 4),
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
-                "gross_pnl_usd": round(gross_pnl, 4),
-                "funding_pnl_usd": round(funding_pnl, 4),
+                "gross_pnl_usd": round(gross_pnl or 0.0, 4),
+                "funding_pnl_usd": round(funding_pnl or 0.0, 4),
+                "total_fee_known": total_fee_known,
+                "net_pnl_known": net_pnl_known,
+                # Only the position's settlement date is evidenced when retained
+                # fills cannot allocate its native fee/net across days.
+                **({"statement_net_by_day": {}} if net_pnl_known and not leg_fees_known else {}),
                 "book_pnl_usd": round(book_pnl, 4),
                 "total_fee_usd": total_fee,
                 "total_rebate_usd": total_rebate,

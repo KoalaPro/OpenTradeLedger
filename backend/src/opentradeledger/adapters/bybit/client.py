@@ -28,8 +28,8 @@ from opentradeledger.security.readonly_guard import ReadOnlyGuardError, assert_r
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 SEVEN_DAYS_MS = 7 * 86_400 * 1000
-CLOSED_PNL_RETENTION_MS = 730 * 86_400_000
-CLOSED_PNL_CLOCK_MARGIN_MS = 15 * 60_000
+TRADE_HISTORY_RETENTION_MS = 730 * 86_400_000
+TRADE_HISTORY_CLOCK_MARGIN_MS = 15 * 60_000
 THIRTY_DAYS_MS = 30 * 86_400 * 1000 - 1000
 
 BYBIT_ALLOWED_GET_PATHS: tuple[str, ...] = (
@@ -186,7 +186,7 @@ class BybitReadOnlyClient:
         self.page_limit = max(1, min(100, int(page_limit)))
         self.max_pages = max(1, int(max_pages))
         self.max_windows = 52 if max_windows is None else max(1, int(max_windows))
-        self.closed_pnl_windows = 105 if max_windows is None else self.max_windows
+        self.trade_history_windows = 105 if max_windows is None else self.max_windows
 
     async def aclose(self) -> None:
         if self._owns_client and self._client is not None:
@@ -249,7 +249,7 @@ class BybitReadOnlyClient:
         *,
         list_key: str = "list",
         positions: bool = False,
-        closed_pnl_rows: dict[str, dict[str, Any]] | None = None,
+        history_rows: dict[str, dict[str, Any]] | None = None,
         id_fn: Callable[[dict[str, Any]], str],
         limit: Optional[int] = None,
     ) -> list[dict[str, Any]]:
@@ -258,7 +258,7 @@ class BybitReadOnlyClient:
         cursor = ""
         seen_cursors: set[str] = set()
 
-        exhaust_cursor = positions or closed_pnl_rows is not None
+        exhaust_cursor = positions or history_rows is not None
         while exhaust_cursor or len(seen_cursors) < self.max_pages:
             params = {**base_params, "limit": eff_limit}
             if cursor:
@@ -275,17 +275,19 @@ class BybitReadOnlyClient:
             for row in batch:
                 if positions and (not isinstance(row, dict) or not row.get("symbol")):
                     raise BybitApiError(f"{path}: invalid position row")
+                if history_rows is not None and not isinstance(row, dict):
+                    raise BybitApiError(f"{path}: invalid history row")
                 if isinstance(row, dict):
                     rid = id_fn(row)
                     if rid not in collected:
                         collected[rid] = row
-                        if closed_pnl_rows is not None:
-                            closed_pnl_rows[rid] = row
+                        if history_rows is not None:
+                            history_rows[rid] = row
                         new_count += 1
 
             if not next_cursor:
                 break
-            if next_cursor in seen_cursors or (new_count == 0 and not positions):
+            if next_cursor in seen_cursors or (new_count == 0 and not exhaust_cursor):
                 if exhaust_cursor:
                     raise BybitApiError(f"{path}: cursor did not advance")
                 break
@@ -300,76 +302,28 @@ class BybitReadOnlyClient:
         base_params: dict[str, Any],
         *,
         id_fn: Callable[[dict[str, Any]], str],
-        ts_field: str,
-        closed_pnl_rows: dict[str, dict[str, Any]] | None = None,
+        received: dict[str, dict[str, Any]] | None = None,
         since_ms: int = 0,
         limit: Optional[int] = None,
     ) -> list[dict[str, Any]]:
-        """Fetches recent default window first, then steps backwards in 7-day chunks up to max_windows."""
-        scan_sparse_history = closed_pnl_rows is not None
-        first_rows = await self._paginate_cursor(path, base_params, id_fn=id_fn, limit=limit, closed_pnl_rows=closed_pnl_rows)
-        merged = closed_pnl_rows if closed_pnl_rows is not None else {id_fn(r): r for r in first_rows}
-
-        windows = self.closed_pnl_windows if scan_sparse_history else self.max_windows
-        if windows <= 1:
-            return list(merged.values())
-
-        now_ms = self._clock_ms()
-        if since_ms > 0 and now_ms - since_ms <= SEVEN_DAYS_MS - 60_000:
-            return list(merged.values())
-
-        # An empty week says nothing about an older closed position. Bound full
-        # closed-PnL scans by the supported history horizon, including the last partial week.
-        w_end = now_ms - SEVEN_DAYS_MS + 60_000
-        empty_streak = 0
-        min_windows_before_early_stop = 26 if since_ms <= 0 else 8
-        for win_idx in range(1, windows):
-            if scan_sparse_history:
-                # The exchange checks retention at arrival, including time spent on earlier pages.
-                since_ms = max(since_ms, self._clock_ms() - CLOSED_PNL_RETENTION_MS + CLOSED_PNL_CLOCK_MARGIN_MS)
-            if since_ms > 0 and w_end < since_ms:
+        """Exhaust each week, including empty periods and the oldest partial week."""
+        history = received if received is not None else {}
+        end = self._clock_ms()
+        # Keep a recent overlap if local and exchange clocks disagree.
+        if since_ms > end:
+            since_ms = end - SEVEN_DAYS_MS + 1
+        for _ in range(self.trade_history_windows):
+            # Retention is checked when each request arrives, including time spent paging.
+            floor = max(since_ms, self._clock_ms() - TRADE_HISTORY_RETENTION_MS + TRADE_HISTORY_CLOCK_MARGIN_MS)
+            if end < floor:
                 break
-            w_start = max(since_ms, w_end - SEVEN_DAYS_MS) if since_ms > 0 else (w_end - SEVEN_DAYS_MS)
-            win_rows = await self._paginate_cursor(
-                path,
-                {**base_params, "startTime": w_start, "endTime": w_end},
-                id_fn=id_fn,
-                limit=limit,
-                closed_pnl_rows=closed_pnl_rows,
+            start = max(floor, end - SEVEN_DAYS_MS + 1)
+            await self._paginate_cursor(
+                path, {**base_params, "startTime": start, "endTime": end},
+                id_fn=id_fn, limit=limit, history_rows=history,
             )
-            if scan_sparse_history:
-                w_end = w_start - 1
-                continue
-            if win_rows:
-                # Guard against static test mocks that ignore startTime/endTime and return out-of-window rows
-                new_in_win = 0
-                in_bounds = False
-                for r in win_rows:
-                    rid = id_fn(r)
-                    if rid not in merged:
-                        merged[rid] = r
-                        new_in_win += 1
-                    try:
-                        rts = int(r.get(ts_field) or 0)
-                        if w_start - 86_400_000 <= rts <= w_end + 86_400_000:
-                            in_bounds = True
-                    except (TypeError, ValueError):
-                        pass
-                if new_in_win == 0 and not in_bounds:
-                    break
-                if new_in_win == 0:
-                    empty_streak += 1
-                    if win_idx >= min_windows_before_early_stop and empty_streak >= 8:
-                        break
-                else:
-                    empty_streak = 0
-            else:
-                empty_streak += 1
-                if win_idx >= min_windows_before_early_stop and empty_streak >= 8:
-                    break
-            w_end = w_start - 1
-
-        return list(merged.values())
+            end = start - 1
+        return list(history.values())
 
     async def _paginate_30d_windows(
         self,
@@ -487,20 +441,20 @@ class BybitReadOnlyClient:
             "/v5/position/closed-pnl",
             {"category": category},
             id_fn=lambda r: f"{r.get('orderId')}_{r.get('updatedTime')}_{r.get('symbol')}",
-            ts_field="updatedTime",
-            closed_pnl_rows=received if received is not None else {},
+            received=received,
             since_ms=since_ms,
             limit=limit,
         )
 
     async def get_executions(
-        self, category: str = "linear", limit: Optional[int] = None, since_ms: int = 0
+        self, category: str = "linear", limit: Optional[int] = None, since_ms: int = 0,
+        *, received: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         return await self._paginate_7d_windows(
             "/v5/execution/list",
             {"category": category},
             id_fn=lambda r: str(r.get("execId") or f"{r.get('orderId')}_{r.get('execTime')}"),
-            ts_field="execTime",
+            received=received,
             since_ms=since_ms,
             limit=limit,
         )
@@ -510,13 +464,14 @@ class BybitReadOnlyClient:
         return res.get("list") or []
 
     async def get_transaction_log(
-        self, account_type: str = "UNIFIED", limit: int = 50, since_ms: int = 0
+        self, account_type: str = "UNIFIED", limit: int = 50, since_ms: int = 0,
+        *, received: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         return await self._paginate_7d_windows(
             "/v5/account/transaction-log",
             {"accountType": account_type},
             id_fn=lambda r: str(r.get("id") or f"{r.get('transactionTime')}_{r.get('type')}_{r.get('symbol')}_{r.get('cashFlow')}"),
-            ts_field="transactionTime",
+            received=received,
             since_ms=since_ms,
             limit=min(50, limit),
         )
@@ -565,7 +520,9 @@ class BybitReadOnlyClient:
                     break
         return prices
 
-    async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
+    async def fetch_full_snapshot(
+        self, *, since_ms: int = 0, backfill_fields: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         """Collects read-only Unified/Contract account snapshot with multi-page history and graceful degradation."""
         warnings: list[str] = []
         failed_fields: list[str] = []
@@ -603,13 +560,17 @@ class BybitReadOnlyClient:
         for coin in ("USDT", "USDC"):
             rows = await _opt(f"positions_{coin.lower()}", self.get_positions("linear", coin), [])
             positions.extend({**row, "settleCoin": coin} for row in rows)
-        received_pnl: dict[str, dict[str, Any]] = {}
-        closed_pnl = await _opt("closed_pnl", self.get_closed_pnl("linear", since_ms=since_ms, received=received_pnl), None)
-        if closed_pnl is None:
-            closed_pnl = list(received_pnl.values())
-        executions = await _opt("executions", self.get_executions("linear", since_ms=since_ms), [])
+
+        async def history(name: str, fetch: Callable[..., Any]) -> list[dict[str, Any]]:
+            received: dict[str, dict[str, Any]] = {}
+            start = 0 if name in backfill_fields else since_ms
+            rows = await _opt(name, fetch(since_ms=start, received=received), None)
+            return list(received.values()) if rows is None else rows
+
+        closed_pnl = await history("closed_pnl", self.get_closed_pnl)
+        executions = await history("executions", self.get_executions)
         fee_rates = await _opt("fee_rates", self.get_fee_rate("linear"), [])
-        tx_logs = await _opt("tx_logs", self.get_transaction_log("UNIFIED", since_ms=since_ms), [])
+        tx_logs = await history("tx_logs", self.get_transaction_log)
         deposits = await _opt("deposits", self.get_deposits(since_ms=since_ms), [])
         internal_deposits = await _opt("internal_deposits", self.get_internal_deposits(since_ms=since_ms), [])
         withdrawals = await _opt("withdrawals", self.get_withdrawals(since_ms=since_ms), [])
@@ -668,6 +629,20 @@ def _normalize_bybit_symbol(raw: str) -> str:
     return s
 
 
+def _exec_sizes(ex: dict[str, Any], is_close_order: bool) -> tuple[Decimal, Decimal]:
+    qty = abs(Decimal(str(ex.get("execQty") or ex.get("qty") or 0)))
+    value = ex.get("closedSize")
+    if value in (None, ""):
+        return qty, qty if is_close_order else Decimal(0)
+    return qty, abs(Decimal(str(value)))
+
+
+def _fee_share(fee: float | None, part: Decimal, whole: Decimal) -> float | None:
+    if fee is None or whole <= 0 or part > whole:
+        return None
+    return float(Decimal(str(fee)) * part / whole)
+
+
 def normalize_bybit_closed_trades(
     closed_pnl_rows: list[dict[str, Any]],
     executions: list[dict[str, Any]],
@@ -677,63 +652,76 @@ def normalize_bybit_closed_trades(
     positions: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Builds normalized closed trades with per-leg fees, SETTLEMENT funding, REBATE logs, and MNT discounts."""
-    execs_by_order: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    closed_orders = {(str(r.get("symbol") or "").upper(), str(r.get("orderId") or "")) for r in closed_pnl_rows}
+    exit_fills: dict[tuple[str, str], list[tuple[dict[str, Any], float | None]]] = {}
+    closed_orders = {
+        (str(r.get("symbol") or "").upper(), str(r["orderId"])): str(r.get("side") or "Sell").lower()
+        for r in closed_pnl_rows if r.get("orderId")
+    }
     open_pool_by_bucket: dict[tuple[str, str], list[dict[str, Any]]] = {}
     active: dict[tuple[str, str], dict[str, Any]] = {}
     cycle_by_exit: dict[tuple[str, str], dict[str, Any] | None] = {}
-    reported_qty: dict[tuple[str, str], float] = {}
+    reported_qty: dict[tuple[str, str], Decimal] = {}
+    unique_execs = []
+    seen_exec_ids = set()
     for ex in executions:
+        exec_id = ex.get("execId")
+        if exec_id not in (None, ""):
+            key = (str(ex.get("symbol") or "").upper(), str(exec_id))
+            if key in seen_exec_ids:
+                continue
+            seen_exec_ids.add(key)
+        unique_execs.append(ex)
         key = (str(ex.get("symbol") or "").upper(), str(ex.get("orderId") or ""))
-        if key in closed_orders:
-            amount = ex.get("closedSize") if ex.get("closedSize") not in (None, "") else ex.get("execQty")
-            reported_qty[key] = reported_qty.get(key, 0.0) + abs(float(amount or 0))
+        if closed_orders.get(key) == str(ex.get("side") or "").lower() and ex.get("execType") not in {"Funding", "Settle"}:
+            _, closed = _exec_sizes(ex, True)
+            reported_qty[key] = reported_qty.get(key, Decimal(0)) + closed
     boundaries = []
     for row in closed_pnl_rows:
         key = (str(row.get("symbol") or "").upper(), str(row.get("orderId") or ""))
-        gap = abs(float(row.get("closedSize") or row.get("qty") or 0)) - reported_qty.get(key, 0)
-        if gap > 1e-9:
+        gap = abs(Decimal(str(row.get("closedSize") or row.get("qty") or 0))) - reported_qty.get(key, 0)
+        if gap > 0:
             boundaries.append({
                 "symbol": key[0], "orderId": key[1], "side": row.get("side"),
                 "execTime": row.get("updatedTime") or row.get("createdTime"),
                 "closedSize": gap, "execQty": gap, "_missing_fill": True,
+                "statement_exit_price": row.get("avgExitPrice"),
             })
     sorted_execs = sorted(
-        [*executions, *boundaries],
-        key=lambda x: (int(x.get("execTime") or 0), str(x.get("execId") or "")),
+        [*unique_execs, *boundaries],
+        key=lambda x: (int(x.get("execTime") or 0), bool(x.get("_missing_fill")), str(x.get("execId") or "")),
     )
     for idx, ex in enumerate(sorted_execs):
         oid = str(ex.get("orderId") or "")
         sym = str(ex.get("symbol") or "").upper()
         order_key = (sym, oid)
-        if oid and not ex.get("_missing_fill"):
-            execs_by_order.setdefault(order_key, []).append(ex)
         side_token = str(ex.get("side") or "").lower()
         if not sym or side_token not in {"buy", "sell"} or ex.get("execType") in {"Funding", "Settle"}:
             continue
         entry_side = "LONG" if side_token == "buy" else "SHORT"
         close_side = "SHORT" if entry_side == "LONG" else "LONG"
-        qty = abs(float(ex.get("execQty") or ex.get("qty") or 0.0))
-        closed = abs(float(ex.get("closedSize") or 0.0)) if ex.get("closedSize") not in (None, "") else (
-            qty if order_key in closed_orders else 0.0
-        )
+        is_close_order = closed_orders.get(order_key) == side_token
+        qty, closed = _exec_sizes(ex, is_close_order)
         ts = int(ex.get("execTime") or 0)
         px = ex.get("execPrice")
         fee = usd_fee(ex.get("execFee"), ex.get("feeCurrency") or "USDT")
         role = ("maker" if ex["isMaker"] else "taker") if "isMaker" in ex else ""
+        close_fee = _fee_share(fee, closed, qty)
+        if is_close_order and not ex.get("_missing_fill") and (closed > 0 or not qty):
+            exit_fills.setdefault(order_key, []).append((ex, close_fee))
         if closed > 0:
             bucket = (sym, close_side)
             cycle = active.get(bucket)
-            if cycle and qty > 0 and closed <= min(qty, cycle["remaining"]) + 1e-9:
-                close_fee = fee * closed / qty if fee is not None else None
-                cycle["fills"].append(event_fill(ts, closed, px, False, close_fee, oid,
-                                                role=role, gross=ex.get("execPnl")))
+            if cycle and qty > 0 and closed <= min(qty, cycle["remaining"]):
+                fill = event_fill(ts, closed, px, False, close_fee, oid, role=role, gross=ex.get("execPnl"))
+                if ex.get("_missing_fill"):
+                    fill["statement_exit_price"] = ex["statement_exit_price"]
+                cycle["fills"].append(fill)
                 if order_key not in cycle_by_exit or cycle_by_exit[order_key] is cycle:
                     cycle_by_exit[order_key] = cycle
                 else:
                     cycle_by_exit[order_key] = None
                 cycle["remaining"] -= closed
-            if cycle and (cycle["remaining"] <= 1e-9 or closed > qty + 1e-9):
+            if cycle and (cycle["remaining"] <= 0 or closed > qty):
                 active.pop(bucket, None)
             elif cycle and cycle_by_exit.get(order_key) is not cycle:
                 active.pop(bucket, None)
@@ -741,17 +729,17 @@ def normalize_bybit_closed_trades(
             bucket = (sym, entry_side)
             opened = qty - closed
             slot = {
-                "ex": ex, "orig_qty": qty, "rem_share": opened / qty if qty else 1.0,
+                "ex": ex, "orig_qty": qty, "available": opened,
                 "ts": ts, "anchor": oid or str(ex.get("execId") or f"open_{idx}"),
             }
             open_pool_by_bucket.setdefault(bucket, []).append(slot)
             if opened > 0:
                 cycle = active.setdefault(bucket, {
-                    "anchor": f"cycle_{idx}", "slots": [], "fills": [], "remaining": 0.0,
+                    "anchor": f"cycle_{idx}", "slots": [], "fills": [], "remaining": Decimal(0),
                 })
                 cycle["slots"].append(slot)
                 cycle["fills"].append(event_fill(ts, opened, px, True,
-                                                fee * opened / qty if fee is not None else None, oid, role=role))
+                                                _fee_share(fee, opened, qty), oid, role=role))
                 cycle["remaining"] += opened
 
     funding_by_sym: dict[str, list[dict[str, Any]]] = {}
@@ -784,7 +772,8 @@ def normalize_bybit_closed_trades(
         order_id = str(row.get("orderId") or "")
         close_side = str(row.get("side") or "Sell").lower()
         side = "LONG" if close_side == "sell" else "SHORT"
-        qty = abs(float(row.get("closedSize") or row.get("qty") or 0.0))
+        expected_qty = abs(Decimal(str(row.get("closedSize") or row.get("qty") or 0)))
+        qty = float(expected_qty)
         entry_px = float(row.get("avgEntryPrice") or 0.0)
         exit_px = float(row.get("avgExitPrice") or 0.0)
         entry_notional = float(row.get("cumEntryValue") or (entry_px * qty))
@@ -792,52 +781,42 @@ def normalize_bybit_closed_trades(
         open_ms = int(row.get("createdTime") or 0)
         close_ms = int(row.get("updatedTime") or open_ms)
 
-        exit_execs = execs_by_order.get((raw_sym, order_id), [])
-        cycle = cycle_by_exit.get((raw_sym, order_id))
+        order_key = (raw_sym, order_id)
+        priced_exits = exit_fills.get(order_key, [])
+        exit_execs = [ex for ex, _ in priced_exits]
+        cycle = cycle_by_exit.get(order_key)
         entry_pool = cycle["slots"] if cycle else open_pool_by_bucket.get((raw_sym, side), [])
-        matched_entry_slices: list[tuple[dict[str, Any], float]] = []
-        rem_need = qty
+        entry_execs = []
+        entry_fees = []
+        rem_need = expected_qty
         cycle_anchor = cycle["anchor"] if cycle else ""
         for slot in entry_pool:
-            if slot["rem_share"] <= 1e-9 or slot["ts"] > close_ms:
+            if slot["ts"] > close_ms or slot["available"] is None:
                 continue
-            orig_q = float(slot["orig_qty"])
-            rem_sh = float(slot["rem_share"])
-            if orig_q > 0 and qty > 0:
-                avail_q = orig_q * rem_sh
-                if avail_q <= 1e-12:
-                    slot["rem_share"] = 0.0
-                    continue
-                if avail_q > rem_need + 1e-9:
-                    take_sh = rem_sh * (rem_need / avail_q)
-                    slot["rem_share"] = max(0.0, rem_sh - take_sh)
-                    rem_need = 0.0
-                else:
-                    take_sh = rem_sh
-                    slot["rem_share"] = 0.0
-                    rem_need = max(0.0, rem_need - avail_q)
-            else:
-                take_sh = rem_sh
-                slot["rem_share"] = 0.0
-                rem_need = 0.0
-            matched_entry_slices.append((slot["ex"], take_sh))
+            available = slot["available"]
+            take = min(rem_need, available)
+            ex = slot["ex"]
+            fee = usd_fee(ex.get("execFee"), ex.get("feeCurrency") or "USDT")
+            entry_fees.append(_fee_share(fee, take, slot["orig_qty"]))
+            # Consume a size-less legacy row once for its maker and fee currency metadata.
+            slot["available"] = available - take if available > take else None
+            rem_need -= take
+            entry_execs.append(ex)
             if not cycle_anchor:
                 cycle_anchor = str(slot["anchor"])
-            if rem_need <= 1e-9:
+            if not rem_need:
                 break
 
-        entry_execs = [ex for ex, _ in matched_entry_slices]
-        if matched_entry_slices:
+        if entry_execs:
             earliest_en_ts = min(int(ex.get("execTime") or open_ms) for ex in entry_execs)
             if earliest_en_ts > 0 and (open_ms <= 0 or earliest_en_ts < open_ms):
                 open_ms = earliest_en_ts
 
-        exit_fees = [usd_fee(e.get("execFee"), e.get("feeCurrency") or "USDT") for e in exit_execs]
-        entry_fees = [(usd_fee(e.get("execFee"), e.get("feeCurrency") or "USDT"), share)
-                      for e, share in matched_entry_slices]
-        entry_known = bool(entry_fees) and all(fee is not None for fee, _ in entry_fees)
-        exit_known = bool(exit_fees) and all(fee is not None for fee in exit_fees)
-        entry_gross_fee = sum_fees(fee * share for fee, share in entry_fees if fee is not None)
+        exit_fees = [fee for _, fee in priced_exits]
+        entry_known = expected_qty > 0 and rem_need == 0 and all(fee is not None for fee in entry_fees)
+        exit_known = (expected_qty > 0 and reported_qty.get(order_key) == expected_qty
+                      and all(fee is not None for fee in exit_fees))
+        entry_gross_fee = sum_fees(fee for fee in entry_fees if fee is not None)
         exit_gross_fee = sum_fees(fee for fee in exit_fees if fee is not None)
         if row.get("openFee") not in (None, ""):
             entry_gross_fee = float(row["openFee"])
@@ -852,6 +831,7 @@ def normalize_bybit_closed_trades(
                 "order_id": order_id,
                 "side": side,
                 "qty": qty,
+                "expected_qty": expected_qty,
                 "row_qty": abs(float(row.get("qty") or 0.0)),
                 "entry_px": entry_px,
                 "exit_px": exit_px,
@@ -904,20 +884,34 @@ def normalize_bybit_closed_trades(
         cycle_fills = cycle["fills"] if cycle else []
         matched_exit_qty = sum(f["qty"] for f in cycle_fills if not f["is_entry"])
         events = []
-        if matched_exit_qty > qty + 1e-9:
+        expected_qty = sum(d["expected_qty"] for d in grp)
+        if matched_exit_qty > expected_qty:
             cycle_fills = [f for f in cycle_fills if f["time_ms"] <= close_ms]
             matched_exit_qty = sum(f["qty"] for f in cycle_fills if not f["is_entry"])
-        if cycle_fills and abs(matched_exit_qty - qty) <= 1e-9:
-            events = build_position_events(cycle_fills, side=side, linear=True)
-        if events:
+        allocation_events = []
+        if cycle_fills and matched_exit_qty == expected_qty:
+            # Native close quantities release pooled entry fees even before every exit fill arrives.
+            # Keep statement-only boundaries out of the public execution chronology.
+            if any("statement_exit_price" in f for f in cycle_fills):
+                allocation_fills = [{**f, "price": f["statement_exit_price"]} if "statement_exit_price" in f else f
+                                    for f in cycle_fills]
+                allocation_events = build_position_events(allocation_fills, side=side, linear=True)
+            else:
+                events = build_position_events(cycle_fills, side=side, linear=True)
+                allocation_events = events
+        if allocation_events:
             exits_by_order: dict[str, list[dict[str, Any]]] = {}
-            for event in events:
+            for event in allocation_events:
                 if event["action"] in {"REDUCE", "CLOSE"}:
                     exits_by_order.setdefault(event["order_id"], []).append(event)
             for draft in grp:
                 matched = exits_by_order.get(draft["order_id"], [])
-                if matched and all(e["allocated_entry_fee_usd"] is not None for e in matched) and not draft["has_open_fee"]:
-                    draft["entry_gross_fee"] = sum_fees(e["allocated_entry_fee_usd"] for e in matched)
+                if matched and not draft["has_open_fee"]:
+                    fees = [e["allocated_entry_fee_usd"] for e in matched]
+                    if all(fee is not None for fee in fees):
+                        draft["entry_gross_fee"] = sum_fees(fees)
+                    else:
+                        draft["entry_known"] = False
         entry_gross_fee = sum_fees(d["entry_gross_fee"] for d in grp)
         exit_gross_fee = sum_fees(d["exit_gross_fee"] for d in grp)
 
@@ -975,7 +969,7 @@ def normalize_bybit_closed_trades(
             exit_rebate = sum_fees((matched_reb_amt, -entry_rebate))
             settled_str = _fmt_bj_ms(settled_ts)
         else:
-            eff_ratio = max(0.0, min(1.0, rebate_ratio))
+            eff_ratio = max(0.0, min(1.0, rebate_ratio)) if entry_known and exit_known else 0.0
             entry_rebate = max(0.0, entry_gross_fee) * eff_ratio
             exit_rebate = max(0.0, exit_gross_fee) * eff_ratio
             settled_str = ""
@@ -983,7 +977,7 @@ def normalize_bybit_closed_trades(
         entry_net_fee = sum_fees((entry_gross_fee, -entry_rebate))
         exit_net_fee = sum_fees((exit_gross_fee, -exit_rebate))
 
-        total_rebate = sum_fees((entry_rebate, exit_rebate))
+        total_rebate = matched_reb_amt or sum_fees((entry_rebate, exit_rebate))
         for draft in grp:
             if draft["closed_pnl"] is not None and draft["entry_known"] and draft["exit_known"]:
                 draft["gross_pnl"] = draft["closed_pnl"] + draft["entry_gross_fee"] + draft["exit_gross_fee"]
@@ -997,7 +991,7 @@ def normalize_bybit_closed_trades(
         book_pnl = round(sum(d["closed_pnl"] for d in grp) + funding_pnl, 6) if net_known else 0.0
         net_pnl = round(book_pnl + total_rebate, 6) if net_known else 0.0
         remaining = cycle["remaining"] if cycle else 0
-        is_partial_bb = remaining > 1e-9 or len(grp) > 1 or any(d["qty"] < d["row_qty"] for d in grp)
+        is_partial_bb = remaining > 0 or len(grp) > 1 or any(d["qty"] < d["row_qty"] for d in grp)
 
         bb_exit_batches: list[dict[str, Any]] = []
         if len(grp) > 1:
@@ -1069,7 +1063,7 @@ def normalize_bybit_closed_trades(
                 "total_fee_known": entry_known and exit_known,
                 "total_rebate_usd": total_rebate,
                 "total_discount_saved_usd": 0.0,
-                "net_fee_usd": sum_fees((entry_net_fee, exit_net_fee)),
+                "net_fee_usd": sum_fees((total_fee, -total_rebate)),
                 "net_pnl_usd": round(net_pnl, 4),
                 "rebate_status": "SETTLED",
                 "is_partial_close": is_partial_bb,

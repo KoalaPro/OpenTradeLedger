@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import calendar
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import hmac
 import math
@@ -23,7 +24,7 @@ import httpx
 
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
-from opentradeledger.core.venue_primitives import normalize_internal_record_to_public_trade, sum_fees
+from opentradeledger.core.venue_primitives import dec, normalize_internal_record_to_public_trade, sum_fees
 
 from opentradeledger.security.readonly_guard import assert_readonly_request
 
@@ -668,6 +669,10 @@ def kucoin_position_unique_key(r: dict[str, Any], *, fallback_idx: int = 0) -> s
     return f"pos_{sym}_{fallback_idx}"
 
 
+def _kucoin_fill_contracts(fill: dict[str, Any]) -> Decimal:
+    return abs(dec(fill.get("size") or fill.get("qty")))
+
+
 def _kucoin_fee(fill: dict[str, Any]) -> float | None:
     linear = str(fill.get("symbol") or "").upper().endswith(("USDTM", "USDCM"))
     return usd_fee(fill.get("fee"), fill.get("feeCurrency") or ("USDT" if linear else ""))
@@ -695,13 +700,22 @@ def normalize_kucoin_closed_trades(
     """Normalizes KuCoin Futures closed positions with per-leg Maker/Taker fees, funding, and rebates."""
     fills_by_sym: dict[str, list[dict[str, Any]]] = {}
     fills_by_order: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    seen_trade_ids: set[tuple[str, str]] = set()
     for f in fills:
-        if isinstance(f, dict):
-            s = str(f.get("symbol") or "").upper()
-            if s:
-                fills_by_sym.setdefault(s, []).append(f)
-                if f.get("orderId"):
-                    fills_by_order.setdefault((s, str(f["orderId"])), []).append(f)
+        if not isinstance(f, dict):
+            continue
+        symbol = str(f.get("symbol") or "").upper()
+        if not symbol:
+            continue
+        trade_id = f.get("tradeId") or f.get("id")
+        if trade_id not in (None, ""):
+            key = (symbol, str(trade_id))
+            if key in seen_trade_ids:
+                continue
+            seen_trade_ids.add(key)
+        fills_by_sym.setdefault(symbol, []).append(f)
+        if f.get("orderId"):
+            fills_by_order.setdefault((symbol, str(f["orderId"])), []).append(f)
 
     dedup_pos_map: dict[str, dict[str, Any]] = {}
     for idx_p, p in enumerate(history_positions):
@@ -769,7 +783,8 @@ def normalize_kucoin_closed_trades(
         else:
             side = "LONG"
 
-        qty = abs(float(row.get("closeSize") or row.get("size") or row.get("qty") or 0.0))
+        contracts = abs(dec(row.get("closeSize") or row.get("size") or row.get("qty")))
+        qty = float(contracts)
         linear = raw_sym.endswith(("USDTM", "USDCM"))
         mult = abs(float(row.get("multiplier") or 0)) if linear else 0.0
         entry_notional = abs(float(row.get("openValue") or 0)) if linear else 0.0
@@ -806,7 +821,7 @@ def normalize_kucoin_closed_trades(
                 "close_ms": close_ms,
                 "entry_px": entry_px,
                 "exit_px": exit_px,
-                "qty": qty,
+                "qty": contracts,
                 "mult": mult,
                 "known_multiplier": float(row.get("multiplier") or 0) > 0,
                 "eff_coin_qty": eff_coin_qty,
@@ -875,7 +890,9 @@ def normalize_kucoin_closed_trades(
         side = last_pr["side"]
         open_ms = min(p["open_ms"] for p in grp)
         close_ms = max(p["close_ms"] for p in grp)
-        qty = sum(p["qty"] for p in grp)
+        contracts = sum(p["qty"] for p in grp)
+        target_known = all(p["qty"] > 0 for p in grp)
+        qty = float(contracts)
         mult = last_pr["mult"]
         eff_coin_qty = sum(p["eff_coin_qty"] for p in grp) if all(p["eff_coin_qty"] > 0 for p in grp) else 0.0
         entry_notional = sum(p["entry_notional"] for p in grp) if all(p["entry_notional"] for p in grp) else 0.0
@@ -895,41 +912,39 @@ def normalize_kucoin_closed_trades(
         en_fills = [f for f in win_fills if str(f.get("side") or "").lower() == open_side_tok]
         ex_fills = [f for f in win_fills if str(f.get("side") or "").lower() != open_side_tok]
 
-        if en_fills or ex_fills:
-            en_fill_sz = sum(abs(float(f.get("size") or f.get("qty") or 0.0)) for f in en_fills)
-            en_scale = (qty / en_fill_sz) if (qty > 0 and en_fill_sz > qty + 1e-9) else 1.0
-            en_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in en_fills) * en_scale
-            ex_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in ex_fills)
-            priced_fees = sum_fees((en_fee, ex_fee))
-            if pos_total_fee > 0 and priced_fees > 0 and all(_kucoin_fee(f) is not None for f in win_fills):
-                scale = pos_total_fee / priced_fees
-                en_fee *= scale
-                ex_fee *= scale
-            en_makers = any(str(f.get("liquidity") or "").lower() == "maker" for f in en_fills)
-            en_takers = any(str(f.get("liquidity") or "").lower() != "maker" for f in en_fills)
-            ex_makers = any(str(f.get("liquidity") or "").lower() == "maker" for f in ex_fills)
-            ex_takers = any(str(f.get("liquidity") or "").lower() != "maker" for f in ex_fills)
-            en_maker = en_makers and not en_takers
-            ex_maker = ex_makers and not ex_takers
-            en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
-            ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_makers else "MARKET_TAKER")
-            entry_known = all(_kucoin_fee(f) is not None for f in en_fills)
-            exit_known = all(_kucoin_fee(f) is not None for f in ex_fills)
-            fee_known = entry_known and exit_known
-        else:
-            en_fee = pos_total_fee * 0.5
-            ex_fee = pos_total_fee - en_fee
-            en_maker = False
-            ex_maker = False
-            en_mode = "LIMIT_MAKER" if en_maker else "MARKET_TAKER"
-            ex_mode = "LIMIT_MAKER" if ex_maker else "MARKET_TAKER"
-            entry_known = exit_known = fee_known = pos_total_fee == 0
-
+        entry_contracts = sum(_kucoin_fill_contracts(f) for f in en_fills)
+        exit_contracts = sum(_kucoin_fill_contracts(f) for f in ex_fills)
+        # A reduction may release only a fraction of a larger opening. The
+        # attributed exits must still account for exactly the statement's contracts.
+        entry_covered = target_known and entry_contracts >= contracts
+        exit_covered = target_known and exit_contracts == contracts
+        entry_known = entry_covered and all(_kucoin_fee(f) is not None for f in en_fills)
+        exit_known = exit_covered and all(_kucoin_fee(f) is not None for f in ex_fills)
+        fee_known = entry_known and exit_known
         native_total = all(p["has_total_fee"] for p in grp)
-        total_fee = pos_total_fee if native_total and not fee_known else sum_fees((en_fee, ex_fee))
+
+        en_scale = float(contracts / entry_contracts) if entry_covered and entry_contracts > contracts else 1.0
+        en_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in en_fills) * en_scale
+        ex_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in ex_fills)
+        priced_fees = sum_fees((en_fee, ex_fee))
+        if fee_known and native_total and pos_total_fee > 0 and priced_fees > 0:
+            scale = pos_total_fee / priced_fees
+            en_fee *= scale
+            ex_fee *= scale
+        en_makers = any(str(f.get("liquidity") or "").lower() == "maker" for f in en_fills)
+        en_takers = any(str(f.get("liquidity") or "").lower() != "maker" for f in en_fills)
+        ex_makers = any(str(f.get("liquidity") or "").lower() == "maker" for f in ex_fills)
+        ex_takers = any(str(f.get("liquidity") or "").lower() != "maker" for f in ex_fills)
+        en_maker = en_makers and not en_takers
+        ex_maker = ex_makers and not ex_takers
+        en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_maker else "MARKET_TAKER")
+        ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_maker else "MARKET_TAKER")
+
+        total_fee = pos_total_fee if native_total else sum_fees((en_fee, ex_fee))
         en_reb = max(0.0, en_fee) * rebate_ratio
         ex_reb = max(0.0, ex_fee) * rebate_ratio
-        total_rebate = sum_fees((en_reb, ex_reb))
+        total_rebate = (pos_total_fee * rebate_ratio if native_total and not fee_known
+                        else sum_fees((en_reb, ex_reb)))
 
         gross_known = all(p["has_explicit_gross"] or (p["entry_notional"] and p["exit_notional"]) for p in grp)
         if not has_explicit_net and gross_known:
@@ -948,20 +963,19 @@ def normalize_kucoin_closed_trades(
         linear_symbol = raw_sym.endswith(("USDTM", "USDCM"))
         base_units = linear_symbol and all(p["known_multiplier"] and p["mult"] == mult for p in grp)
         events = []
-        closed_contracts = sum(abs(float(f.get("size") or f.get("qty") or 0.0)) for f in ex_fills)
-        if en_fills and ex_fills and abs(closed_contracts - qty) <= 1e-9:
+        if entry_covered and exit_covered:
             by_time: dict[int, list[dict[str, Any]]] = {}
             for pr in grp:
                 by_time.setdefault(pr["close_ms"], []).append(pr)
             evidence = []
             for f in win_fills:
                 ts = _kucoin_ts_ms(f.get("createdAt") or f.get("tradeTime"))
-                count = abs(float(f.get("size") or f.get("qty") or 0.0))
+                count = _kucoin_fill_contracts(f)
                 is_entry = str(f.get("side") or "").lower() == open_side_tok
                 matching = by_time.get(ts, [])
                 gross = None
                 if (not is_entry and linear_symbol and len(matching) == 1 and matching[0]["has_explicit_gross"]
-                        and abs(matching[0]["qty"] - count) <= 1e-9):
+                        and matching[0]["qty"] == count):
                     gross = matching[0]["gross_pnl"]
                 evidence.append(_kucoin_event(f, open_side_tok, linear_symbol, mult if base_units else 0, gross))
             events = build_position_events(evidence, side=side, linear=base_units)
@@ -981,18 +995,15 @@ def normalize_kucoin_closed_trades(
             for b_i, p_it in enumerate(grp):
                 b_last = b_i == len(grp) - 1
                 p_efs = sub_ex_fills[b_i]
-                if b_last:
+                b_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in p_efs) * ex_fee_scale_kc
+                if b_last and exit_known and p_efs:
                     b_fee = rem_kc_ex_fee
-                elif p_efs:
-                    b_fee = sum_fees((_kucoin_fee(f) or 0.0) for f in p_efs) * ex_fee_scale_kc
-                    rem_kc_ex_fee = sum_fees((rem_kc_ex_fee, -b_fee))
-                else:
-                    b_fee = (ex_fee * (p_it["exit_notional"] / exit_notional)) if exit_notional > 0 else (ex_fee / len(grp))
-                    rem_kc_ex_fee = sum_fees((rem_kc_ex_fee, -b_fee))
+                rem_kc_ex_fee = sum_fees((rem_kc_ex_fee, -b_fee))
                 b_mk = any(str(f.get("liquidity") or "").lower() == "maker" for f in p_efs)
                 b_tk = any(str(f.get("liquidity") or "").lower() != "maker" for f in p_efs)
                 order_ids = {str(f.get("orderId") or "") for f in p_efs}
-                batch_fee_known = all(_kucoin_fee(f) is not None for f in p_efs) if p_efs else exit_known
+                batch_fee_known = (p_it["qty"] > 0 and sum(_kucoin_fill_contracts(f) for f in p_efs) == p_it["qty"]
+                                   and all(_kucoin_fee(f) is not None for f in p_efs))
                 b_role = ("MAKER" if (b_mk and not b_tk) else "TAKER") if batch_fee_known else "UNKNOWN"
                 b_mode = (
                     ("MIXED" if (b_mk and b_tk) else ("LIMIT_MAKER" if b_mk else "MARKET_TAKER"))
@@ -1057,7 +1068,7 @@ def normalize_kucoin_closed_trades(
                 "rebate_status": "SETTLED",
                 "is_partial_close": is_partial_kc,
                 "entry_leg": {
-                    "role": ("MAKER" if en_maker else "TAKER") if entry_known else "UNKNOWN",
+                    "role": ("MAKER" if en_maker else "TAKER") if en_fills else "UNKNOWN",
                     "mode_code": en_mode if entry_known else "UNKNOWN",
                     "fee_known": entry_known,
                     "fee_bps": round(en_bps, 2) if en_bps is not None else None,
@@ -1074,7 +1085,7 @@ def normalize_kucoin_closed_trades(
                     "settled_at": settled_str,
                 },
                 "exit_leg": {
-                    "role": ("MAKER" if ex_maker else "TAKER") if exit_known else "UNKNOWN",
+                    "role": ("MAKER" if ex_maker else "TAKER") if ex_fills else "UNKNOWN",
                     "mode_code": ex_mode if exit_known else "UNKNOWN",
                     "fee_known": exit_known,
                     "fee_bps": round(ex_bps, 2) if ex_bps is not None else None,
