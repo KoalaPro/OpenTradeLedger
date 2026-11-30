@@ -7,6 +7,7 @@ Security guarantee:
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import math
@@ -114,6 +115,15 @@ class HyperliquidReadOnlyClient:
         )
         url = f"{self.base_url}{path}"
         resp = await self._client.post(url, json=payload, headers={"Content-Type": "application/json"})
+        if resp.status_code == 429:
+            # The public IP quota resets every minute. Retry the identical cursor once.
+            try:
+                wait_s = float(resp.headers.get("Retry-After", 60))
+            except ValueError:
+                wait_s = 60
+            if 0 <= wait_s <= 120:
+                await asyncio.sleep(wait_s)
+                resp = await self._client.post(url, json=payload, headers={"Content-Type": "application/json"})
         if resp.status_code >= 400:
             raise HyperliquidApiError(f"Hyperliquid POST {path} HTTP {resp.status_code}: {resp.text[:240]}")
         return resp.json()
@@ -498,12 +508,12 @@ class HyperliquidReadOnlyClient:
         resume: list[int] = []
         funding = await self.get_user_funding(
             since_ms=since_ms if funding_since_ms is None else funding_since_ms,
-            warnings_out=warnings, continuation_out=resume,
+            max_pages=6, warnings_out=warnings, continuation_out=resume,
         )
-        recent_start = max(0, self._clock_ms() - 2 * 86_400_000)
+        recent_start = max(0, self._clock_ms() - 2 * 3_600_000)
         if resume and resume[0] < recent_start:
             # Keep current settlements visible while a high-volume wallet is catching up.
-            recent = await self.get_user_funding(since_ms=recent_start, warnings_out=warnings)
+            recent = await self.get_user_funding(since_ms=recent_start, max_pages=6, warnings_out=warnings)
             funding = list({funding_record_key(r): r for r in (*funding, *recent)}.values())
         ledger_updates = await self.get_ledger_updates(since_ms=since_ms, warnings_out=warnings)
 

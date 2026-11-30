@@ -141,3 +141,27 @@ async def test_legacy_history_retries_and_switches_back_to_incremental(tmp_path)
         await sync_kucoin_venue(kc, store, now_s=old // 1000)
     first, second, third = [c.kwargs for c in kc.fetch_full_snapshot.await_args_list]
     assert first == second == {"since_ms": 0} and third["since_ms"] > 0
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_429_retries_same_page_once(monkeypatch):
+    from unittest.mock import AsyncMock
+    import asyncio
+    from opentradeledger.adapters.hyperliquid.client import HyperliquidApiError
+
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    statuses = iter([429, 200, 429, 429])
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(next(statuses), headers={"Retry-After": "3"}, json=[])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as transport:
+        client = HyperliquidReadOnlyClient(wallet_address="0x" + "1" * 40, client=transport)
+        assert await client.get_user_funding(since_ms=1000) == []
+        with pytest.raises(HyperliquidApiError, match="HTTP 429"):
+            await client.get_user_funding(since_ms=2000)
+    assert requests[0] == requests[1] and requests[2] == requests[3]
+    assert [args.args for args in wait.await_args_list] == [(3,), (3,)]
