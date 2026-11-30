@@ -54,6 +54,7 @@ _PORTFOLIO_ID_RE = re.compile(r"(?<!\d)(\d{15,22})(?!\d)")
 _BJ_TZ = timezone(timedelta(hours=8))
 
 WATCHER_META_KEY = "copy_watcher_state_v1"
+ORDER_HISTORY_WINDOW_MS = 14 * 86_400_000
 
 DEFAULT_HTTP_HEADERS = {
     "Accept": "application/json",
@@ -86,9 +87,11 @@ class PortfolioSlotSnapshot:
     min_copy_usd: float
     profit_sharing_rate: str
     aum_usd: float | None = None
+    copier_assets_usd: float | None = None
     lead_margin_balance_usd: float | None = None
     # None skips this trade poll. An empty list clears any previous disclosure.
     public_position_leverages: list[dict[str, Any]] | None = None
+    leverage_lookup_failed: bool = False
 
     @property
     def available_slots(self) -> int:
@@ -187,10 +190,9 @@ def _advance_cursor(
         if order.order_time_ms >= floor and key not in seen:
             fresh.append(order)
             seen[key] = order.order_time_ms
-    # Retain the overlap of the public 100-record feed, including all ties at its boundary.
-    if len(seen) > 100:
-        floor = max(floor, sorted(seen.values(), reverse=True)[99])
-        seen = {k: ts for k, ts in seen.items() if ts >= floor}
+    # A late order can precede hundreds of already-seen orders in the same window.
+    floor = max(floor, max(seen.values(), default=now_ms) - ORDER_HISTORY_WINDOW_MS)
+    seen = {key: ts for key, ts in seen.items() if ts >= floor}
     return {"floor_ms": floor, "seen": seen}, sorted(fresh, key=lambda o: o.order_time_ms)
 
 
@@ -291,14 +293,14 @@ class PublicCopyWatcherClient:
             err_detail = f"{type(exc).__name__}: {exc}".rstrip(": ")
             raise CopyWatcherError(f"Network error querying Binance public history ({err_detail})") from exc
 
-    async def _public_position_leverages(self, pid: str) -> list[dict[str, Any]]:
+    async def _public_position_leverages(self, pid: str) -> list[dict[str, Any]] | None:
         try:
             resp = await self._public_get(f"{self.web_base_url}{BINANCE_OPEN_POSITIONS_PATH}", {"portfolioId": pid})
             body = resp.json() if resp.status_code == 200 else None
         except (CopyWatcherError, ValueError):
-            return []
+            return None
         if not isinstance(body, Mapping) or body.get("code") != "000000" or not isinstance(body.get("data"), list):
-            return []
+            return None
         positions = []
         for row in body["data"]:
             if not isinstance(row, Mapping):
@@ -339,10 +341,14 @@ class PublicCopyWatcherClient:
             min_usd_raw = info.get("fixedRadioMinCopyUsd")
 
         leverages = None
+        leverage_lookup_failed = False
         if info.get("positionShow") is not True:
             leverages = []
         elif refresh_positions:
             leverages = await self._public_position_leverages(pid)
+            if leverages is None:
+                leverages = []
+                leverage_lookup_failed = True
 
         return PortfolioSlotSnapshot(
             portfolio_id=str(info.get("leadPortfolioId") or pid).strip(),
@@ -354,25 +360,29 @@ class PublicCopyWatcherClient:
             min_copy_usd=float(min_usd_raw or 0.0),
             profit_sharing_rate=str(info.get("profitSharingRate") or ""),
             aum_usd=_public_number(info.get("aumAmount")),
+            copier_assets_usd=_public_number(info.get("copyAum")),
             lead_margin_balance_usd=_public_number(info.get("marginBalance")),
             public_position_leverages=leverages,
+            leverage_lookup_failed=leverage_lookup_failed,
         )
 
     async def _fetch_mark_price(self, symbol: str) -> float:
         try:
             resp = await self._public_get(
-                f"{self.fapi_base_url}/fapi/v1/ticker/price",
+                f"{self.fapi_base_url}/fapi/v1/premiumIndex",
                 params={"symbol": symbol},
             )
             if resp.status_code == 200:
                 body = resp.json()
-                if isinstance(body, Mapping) and body.get("price") is not None:
-                    return float(body["price"])
+                if isinstance(body, Mapping):
+                    mark = _public_number(body.get("markPrice"))
+                    if mark is not None and mark > 0:
+                        return mark
         except Exception:
             pass
         return 0.0
 
-    async def _history_rows(self, path: str, query: dict[str, Any]) -> list:
+    async def _history_page(self, path: str, query: dict[str, Any]) -> tuple[list, int | None]:
         endpoint = path.rsplit("/", 1)[-1]
         pid = query["portfolioId"]
         for attempt in range(2):
@@ -406,8 +416,56 @@ class PublicCopyWatcherClient:
                 )
                 detail = f" (code={code}: {msg})" if (code and code != "000000") else ""
                 raise CopyWatcherError(f"Binance {endpoint} unavailable for {pid}{detail}")
-            return data["list"]
+            total = data.get("total")
+            if total is not None and not str(total).isdigit():
+                raise CopyWatcherError(f"Binance {endpoint} incomplete: invalid total")
+            return data["list"], int(total) if total is not None else None
         raise CopyWatcherError(f"Binance {endpoint} unavailable for {pid}")
+
+    async def _order_history(self, pid: str, start: int, end: int) -> list:
+        size = 200
+
+        async def window(lo: int, hi: int, *, split: bool = False) -> list:
+            rows, total = await self._history_page(BINANCE_ORDER_HISTORY_PATH, {
+                "portfolioId": pid, "startTime": lo, "endTime": hi, "pageSize": size,
+            })
+            if split:
+                # Binance filters by update time. Reject an ignored time filter so
+                # the same fills cannot be counted in both halves.
+                for row in rows:
+                    ts = int(row.get("orderUpdateTime") or row.get("orderTime") or 0)
+                    if not lo <= ts <= hi:
+                        raise CopyWatcherError("Binance order-history incomplete: time filter ignored")
+            if total == len(rows) or (total is None and len(rows) < size):
+                return rows
+            if not rows or lo >= hi or (total is not None and len(rows) > total):
+                raise CopyWatcherError("Binance order-history incomplete: order count cannot be verified")
+            mid = (lo + hi) // 2
+            newer = await window(mid + 1, hi, split=True)
+            older = await window(lo, mid, split=True)
+            if total is not None and len(newer) + len(older) != total:
+                raise CopyWatcherError("Binance order-history incomplete: window totals changed")
+            return newer + older
+
+        return await window(start, end)
+
+    async def _position_history(self, pid: str, start: int) -> list:
+        size, page_number = 200, 1
+        collected: dict[str, dict] = {}
+        while True:
+            rows, total = await self._history_page(BINANCE_POSITION_HISTORY_PATH, {
+                "portfolioId": pid, "pageNumber": page_number, "pageSize": size,
+            })
+            previous = len(collected)
+            for row in rows:
+                if isinstance(row, dict):
+                    collected[json.dumps(row, sort_keys=True)] = row
+            if (total == len(collected) or (total is None and len(rows) < size)
+                    or (rows and all(0 < int(r.get("closed") or r.get("updateTime") or 0) < start for r in rows))):
+                return list(collected.values())
+            if len(collected) == previous or (total is not None and len(collected) > total):
+                raise CopyWatcherError("Binance position-history incomplete: page did not advance")
+            page_number += 1
 
     async def fetch_trade_activity(
         self,
@@ -418,11 +476,9 @@ class PublicCopyWatcherClient:
     ) -> LeadTradeActivity:
         pid = (portfolio_id or "").strip()
         cur_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-        start_ms = max(0, cur_ms - 14 * 86400 * 1000)
+        start_ms = max(0, cur_ms - ORDER_HISTORY_WINDOW_MS)
 
-        pos_list = await self._history_rows(
-            BINANCE_POSITION_HISTORY_PATH, {"portfolioId": pid, "pageNumber": 1, "pageSize": 30}
-        )
+        pos_list = await self._position_history(pid, start_ms)
 
         latest_all_closed_ms: dict[tuple[str, str], int] = {}
         latest_symbol_closed_ms: dict[str, int] = {}
@@ -434,15 +490,13 @@ class PublicCopyWatcherClient:
             sym = str(row.get("symbol") or "").strip().upper()
             side_up = str(row.get("side") or "").strip().upper()
             closed_ts = int(row.get("closed") or row.get("updateTime") or 0)
-            if sym and closed_ts > 0:
+            if sym and start_ms <= closed_ts <= cur_ms and closed_ts > 0:
                 if side_up in ("LONG", "SHORT") and closed_ts > latest_all_closed_ms.get((sym, side_up), 0):
                     latest_all_closed_ms[(sym, side_up)] = closed_ts
                 if side_up in ("LONG", "SHORT", "BOTH", "") and closed_ts > latest_symbol_closed_ms.get(sym, 0):
                     latest_symbol_closed_ms[sym] = closed_ts
 
-        raw_orders = await self._history_rows(
-            BINANCE_ORDER_HISTORY_PATH, {"portfolioId": pid, "startTime": start_ms, "endTime": cur_ms, "pageSize": 100}
-        )
+        raw_orders = await self._order_history(pid, start_ms, cur_ms)
 
         parsed_orders: list[LeadOrderRecord] = []
         for o in raw_orders:
@@ -608,6 +662,8 @@ def humanize_watcher_error(exc: Exception) -> tuple[str, str]:
         endpoint, label = "order-history", "订单历史"
     else:
         endpoint, label = "portfolio details", "组合详情"
+    if "incomplete" in low:
+        return f"Binance public {endpoint} is incomplete. Retrying.", f"币安公开{label}未取全，等待重试"
     if any(marker in low for marker in ("code=-1003", "code=429", "http 429")):
         code = "-1003" if "-1003" in low else "429"
         return (
@@ -672,6 +728,7 @@ def build_demo_copy_watcher_status(
                 "has_open_slot": True,
                 "min_copy_usd": 100.0,
                 "aum_usd": 850000.0,
+                "copier_assets_usd": 725000.0,
                 "lead_margin_balance_usd": 125000.0,
                 "public_position_leverages": [{"symbol": "BTCUSDT", "position_side": "LONG", "leverage": 5}],
                 "profit_sharing_rate": "10",
@@ -750,6 +807,7 @@ def build_demo_copy_watcher_status(
                 "has_open_slot": False,
                 "min_copy_usd": 200.0,
                 "aum_usd": 320000.0,
+                "copier_assets_usd": 272000.0,
                 "lead_margin_balance_usd": 48000.0,
                 "public_position_leverages": [],
                 "profit_sharing_rate": "15",
@@ -962,6 +1020,8 @@ class CopyWatcherService:
                     "has_open_slot": bool(has_open),
                     "min_copy_usd": float(cached.get("min_copy_usd") or 0.0),
                     "aum_usd": cached.get("aum_usd"),
+                    "copier_assets_usd": cached.get("copier_assets_usd"),
+                    "leverage_lookup_failed": bool(cached.get("leverage_lookup_failed")),
                     "lead_margin_balance_usd": cached.get("lead_margin_balance_usd"),
                     "public_position_leverages": cached.get("public_position_leverages") or [],
                     "profit_sharing_rate": str(cached.get("profit_sharing_rate") or ""),
@@ -1197,6 +1257,7 @@ class CopyWatcherService:
         row.setdefault("last_alert_ms", 0)
         if snap.public_position_leverages is None:
             row["public_position_leverages"] = previous.get("public_position_leverages") or []
+            row["leverage_lookup_failed"] = bool(previous.get("leverage_lookup_failed"))
         row.setdefault("inferred_positions", [])
         row.setdefault("recent_orders", [])
         row.setdefault("trade_updated_at_ms", 0)
@@ -1326,6 +1387,8 @@ class CopyWatcherService:
                     probe_error_zh=error[1],
                     trade_stale=True,
                     aum_usd=None,
+                    copier_assets_usd=None,
+                    leverage_lookup_failed=False,
                     lead_margin_balance_usd=None,
                     public_position_leverages=[],
                     revision=row.get("revision", 0) + 1,

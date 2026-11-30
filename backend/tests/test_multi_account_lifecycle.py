@@ -716,9 +716,9 @@ def test_settings_secret_clear_forged_cookie_rejection_proxy_rate_limit_readonly
                     },
                 },
             )
-        if p.endswith("/fapi/v1/ticker/price"):
+        if p.endswith("/fapi/v1/premiumIndex"):
             sym = req.url.params.get("symbol")
-            return httpx.Response(200, json={"price": "94000" if sym == "BTCUSDT" else "3000"})
+            return httpx.Response(200, json={"markPrice": "94000" if sym == "BTCUSDT" else "3000"})
         return httpx.Response(404)
 
     async def _run_cw() -> None:
@@ -1267,8 +1267,8 @@ def test_hyperliquid_batch_subaccount_import_skips_already_connected_wallets_and
                     },
                 },
             )
-        if p.endswith("/fapi/v1/ticker/price"):
-            return httpx.Response(200, json={"price": "91000"})
+        if p.endswith("/fapi/v1/premiumIndex"):
+            return httpx.Response(200, json={"markPrice": "91000"})
         return httpx.Response(404)
 
     async def _run_busy_cw() -> None:

@@ -165,8 +165,8 @@ def test_copy_watcher_infers_positions_and_respects_granular_bark_toggles(tmp_pa
             return httpx.Response(200, json={"code": "000000", "data": {"list": []}})
         if "/lead-portfolio/order-history" in url_str:
             return httpx.Response(200, json={"code": "000000", "data": {"list": list(orders_state)}})
-        if "/fapi/v1/ticker/price" in url_str:
-            return httpx.Response(200, json={"symbol": "BTCUSDT", "price": "92000"})
+        if "/fapi/v1/premiumIndex" in url_str:
+            return httpx.Response(200, json={"symbol": "BTCUSDT", "markPrice": "92000"})
         return httpx.Response(404)
 
     store = LedgerStore(tmp_path)

@@ -203,7 +203,7 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       channels: {}, items: [{
         portfolio_id: '4000000000000000000', nickname: 'Public trader', enabled: true, recent_orders: [],
-        aum_usd: 1234567.89, lead_margin_balance_usd: 0,
+        aum_usd: 1234567.89, copier_assets_usd: 987654.32, lead_margin_balance_usd: 0,
         inferred_positions: [{symbol: 'BTCUSDT', position_side: 'LONG', side_zh: '多',
           qty: 1, avg_entry_price: 90000, notional_usd: 90000, mark_price: 0}],
         public_position_leverages: [{symbol: 'BTCUSDT', position_side: 'SHORT', leverage: 7}],
@@ -213,8 +213,9 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
       <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
     </CurrencyProvider></I18nProvider>)
     const card = await screen.findByTestId('watcher-card-4000000000000000000')
-    expect(card.textContent).toMatch(/带单总金额.*1,234,567.89 U/)
-    expect(card.textContent).toMatch(/带单员保证金余额.*0.00 U/)
+    expect(card.textContent).toMatch(/资产管理规模.*1,234,567.89 U/)
+    expect(card.textContent).toMatch(/跟单者总资产.*987,654.32 U/)
+    expect(card.textContent).toMatch(/带单保证金余额.*0.00 U/)
     expect(card.textContent).toMatch(/BTCUSDT多.*推算均价.*90,000.*杠杆.*未公开/)
     expect(card.textContent).toMatch(/BTCUSDT空.*杠杆.*7×/)
   })
@@ -225,7 +226,7 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
         portfolio_id: '3988776655443322110', nickname: 'Fixture', enabled: true,
         recent_orders: [], inferred_positions: [], trade_stale: true, trade_updated_at_ms: 0,
         trade_error_zh: '币安公开订单历史请求受限（-1003）',
-        uncertain_symbols: ['BTCUSDT'], pending_alert_count: 2,
+        uncertain_symbols: ['BTCUSDT'], pending_alert_count: 2, leverage_lookup_failed: true,
       }],
     })))
     render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
@@ -235,6 +236,11 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(screen.getByText(/BTCUSDT.*无法确认净持仓/)).toBeTruthy()
     expect(screen.getByText(/2 条手机提醒待重试/)).toBeTruthy()
     expect(screen.queryByText(/当前空仓观望中/)).toBeNull()
+    for (const label of ['资产管理规模', '跟单者总资产', '带单保证金余额']) {
+      expect(screen.getByText(label).nextElementSibling?.textContent).toBe('—')
+    }
+    expect(screen.getByText('上次持仓快照')).toBeTruthy()
+    expect(screen.getByText(/公开仓位读取失败/)).toBeTruthy()
   })
 
   it('shows Bark onboarding guide in Settings and auto-saves pasted Bark URL when clicking Test Push directly', async () => {

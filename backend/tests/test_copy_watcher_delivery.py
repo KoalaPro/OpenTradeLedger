@@ -77,6 +77,8 @@ class PublicFeed:
             if self.public_positions is None:
                 return httpx.Response(503)
             data = self.public_positions
+        elif path.endswith("premiumIndex"):
+            return httpx.Response(200, json={"markPrice": getattr(self, "mark_price", "92000")})
         elif path.endswith("ticker/price"):
             return httpx.Response(200, json={"price": "91000"})
         else:
@@ -417,7 +419,7 @@ def test_throttled_portfolio_details_are_reported_as_details():
     assert "portfolio details" in en and "组合详情" in zh and "429" in zh
 
 def test_public_capital_and_current_leverage_survive_restart_and_visibility_changes(feed):
-    feed.portfolio_data = {"aumAmount": "1234567.89", "marginBalance": "0", "positionShow": True}
+    feed.portfolio_data = {"aumAmount": "1234567.89", "copyAum": "987654.32", "marginBalance": "0", "positionShow": True}
     feed.public_positions = [
         {"symbol": "BTCUSDT", "positionSide": "LONG", "positionAmount": "0", "leverage": 125},
         {"symbol": "BTCUSDT", "positionSide": "LONG", "positionAmount": ".01", "leverage": 20},
@@ -426,6 +428,7 @@ def test_public_capital_and_current_leverage_survive_restart_and_visibility_chan
     ]
     row = feed.add()[0]
     assert row["aum_usd"] == 1234567.89 and row["lead_margin_balance_usd"] == 0
+    assert row["copier_assets_usd"] == 987654.32
     expected = [{"symbol": "BTCUSDT", "position_side": "LONG", "leverage": 20},
                 {"symbol": "ETHUSDT", "position_side": "SHORT", "leverage": 5}]
     assert row["public_position_leverages"] == expected
@@ -439,7 +442,7 @@ def test_public_capital_and_current_leverage_survive_restart_and_visibility_chan
     feed.public_positions = None
     row = feed.poll()[A]
     assert row["public_position_leverages"] == [] and row["inferred_positions"]
-    assert not row["trade_stale"] and row["aum_usd"] == 1234567.89
+    assert not row["trade_stale"] and row["aum_usd"] == 1234567.89 and row["leverage_lookup_failed"]
     feed.public_positions = [{"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmount": "2", "leverage": 9}]
     assert feed.poll()[A]["public_position_leverages"][0]["position_side"] == "LONG"
     before = len(feed.position_queries)
@@ -447,3 +450,68 @@ def test_public_capital_and_current_leverage_survive_restart_and_visibility_chan
     row = asyncio.run(feed.service.poll_once())["items"][0]
     assert row["public_position_leverages"] == [] and len(feed.position_queries) == before
     assert row["aum_usd"] is None and row["lead_margin_balance_usd"] is None
+    assert row["copier_assets_usd"] is None and not row["leverage_lookup_failed"]
+    feed.portfolio_data = {"aumAmount": "1000", "marginBalance": "123"}
+    assert feed.poll()[A]["copier_assets_usd"] is None
+    feed.portfolio_data["copyAum"] = "0"
+    assert feed.poll()[A]["copier_assets_usd"] == 0
+
+def test_watcher_prices_estimated_pnl_at_the_mark(feed):
+    feed.add()
+    row = feed.poll()[A]["inferred_positions"][0]
+    assert (row["mark_price"], row["unrealized_pnl_usd"]) == (92000, 20)
+    feed.mark_price = "NaN"
+    assert feed.poll()[A]["inferred_positions"][0]["mark_price"] == 0
+
+
+def test_history_covers_dense_orders_and_paginated_close_baseline():
+    from opentradeledger.core.copy_watcher import PublicCopyWatcherClient, CopyWatcherError
+
+    now = int(time.time() * 1000)
+    start = now - 14 * 86400000
+    # 230 distinct orders in the window; the initial exchange page is capped.
+    orders = [fill(start + (i + 1) * 5000000, pside="BOTH", orderId=str(i)) for i in range(230)]
+    baselines = [
+        {"id": str(i), "symbol": "OTHER", "status": "All Closed", "closed": now - i}
+        for i in range(200)
+    ]
+    baselines.append({"id": "old", "symbol": "BTCUSDT", "side": "BOTH", "status": "All Closed", "closed": start + 1})
+
+    def route(req):
+        if req.method == "GET":
+            return httpx.Response(200, json={"markPrice": "90000"})
+        query = json.loads(req.content)
+        if req.url.path.endswith("/position-history"):
+            size = query["pageSize"]
+            offset = (query["pageNumber"] - 1) * size
+            rows, total = baselines[offset:offset + size], len(baselines)
+        else:
+            window = [r for r in orders if query["startTime"] <= r["orderTime"] <= query["endTime"]]
+            rows, total = window[:query["pageSize"]], len(window)
+        return httpx.Response(200, json={"code": "000000", "data": {"list": rows, "total": total}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as http:
+            client = PublicCopyWatcherClient(client=http)
+            act = await client.fetch_trade_activity(A, now_ms=now)
+            assert len(act.orders) == 230 and act.inferred_positions[0].qty == 2.3
+            baselines[-1]["closed"] = start - 1
+            act = await client.fetch_trade_activity(A, now_ms=now)
+            assert not act.inferred_positions and act.uncertain_symbols == ("BTCUSDT",)
+            for row in orders:
+                row["orderTime"] = now - 1000
+            with pytest.raises(CopyWatcherError, match="incomplete"):
+                await client.fetch_trade_activity(A, now_ms=now)
+
+    asyncio.run(run())
+
+
+def test_late_order_after_a_hundred_newer_orders_is_delivered_once(feed):
+    feed.add()
+    feed.orders[A].extend(fill(feed.at + i, orderId=str(i)) for i in range(1, 151))
+    feed.poll()
+    previous = len(feed.pushes)
+    feed.orders[A].append(fill(feed.at + 2, orderId="late"))
+    feed.poll()
+    feed.poll()
+    assert len(feed.pushes) == previous + 1
