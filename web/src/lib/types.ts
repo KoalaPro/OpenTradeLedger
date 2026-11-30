@@ -574,6 +574,9 @@ export interface CopyWatcherTargetItem {
   available_slots: number
   has_open_slot: boolean
   min_copy_usd: number
+  aum_usd?: number | null
+  lead_margin_balance_usd?: number | null
+  public_position_leverages?: { symbol: string; position_side: string; leverage: number }[]
   profit_sharing_rate: string
   lead_url: string
   app_deeplink: string

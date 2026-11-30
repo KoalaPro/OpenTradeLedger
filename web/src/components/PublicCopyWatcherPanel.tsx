@@ -12,7 +12,7 @@ import { useI18n } from '../i18n'
 import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
-import type { CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
+import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
 
@@ -602,6 +602,16 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
           {items.map(item => {
             const showOrders = Boolean(expandedOrders[item.portfolio_id])
             const idTail = item.portfolio_id.slice(-6)
+            const positions = new Map<string, {
+              symbol: string; position_side: string; inferred?: CopyWatcherInferredPosition; leverage?: number
+            }>()
+            for (const p of item.inferred_positions) {
+              positions.set(`${p.symbol}:${p.position_side}`, { symbol: p.symbol, position_side: p.position_side, inferred: p })
+            }
+            for (const p of item.public_position_leverages ?? []) {
+              const key = `${p.symbol}:${p.position_side}`
+              positions.set(key, { ...positions.get(key), ...p })
+            }
             return (
               <section
                 key={item.portfolio_id}
@@ -771,6 +781,17 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                   )}
                 </div>
 
+                <dl className="flex flex-wrap gap-x-6 gap-y-1 text-[13px]">
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-[var(--fg-3)]" title={isZh ? '币安公布的资产管理规模，含带单员及跟单者资金' : 'Binance AUM includes lead trader and copier funds'}>{isZh ? '带单总金额' : 'Assets under management'}</dt>
+                    <dd className="sensitive tabular-nums">{item.aum_usd == null ? '—' : cur.money(item.aum_usd)}</dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-[var(--fg-3)]">{isZh ? '带单员保证金余额' : 'Lead trader margin balance'}</dt>
+                    <dd className="sensitive tabular-nums">{item.lead_margin_balance_usd == null ? '—' : cur.money(item.lead_margin_balance_usd)}</dd>
+                  </div>
+                </dl>
+
                 {(item.probe_error || item.probe_error_zh) && (
                   <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
                     {isZh ? item.probe_error_zh || item.probe_error : item.probe_error}
@@ -797,10 +818,10 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                 <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
                   <div className="flex flex-wrap items-center gap-4">
                     <span className="text-[var(--fg-3)]">
-                      {isZh ? '推算实时在途持仓' : 'Inferred Live Position'}
+                      {isZh ? '当前持仓' : 'Current positions'}
                     </span>
-                    {item.inferred_positions.length > 0 ? (
-                      item.inferred_positions.map(pos => (
+                    {positions.size > 0 ? (
+                      Array.from(positions.values(), pos => (
                         <span
                           key={`${item.portfolio_id}-${pos.symbol}-${pos.position_side}`}
                           className="inline-flex items-center gap-2 flex-wrap"
@@ -808,15 +829,25 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                           <InstrumentMark instrument={pos.symbol} exchange="BINANCE" />
                           <b className="text-[13px] text-[var(--fg)]">{pos.symbol}</b>
                           <span className={`font-semibold ${pos.position_side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
-                            {isZh ? pos.side_zh : pos.position_side}
+                            {isZh ? (pos.position_side === 'LONG' ? '多' : '空') : pos.position_side}
                           </span>
-                          <span className="text-[13px] text-[var(--fg)] sensitive">{pos.qty}</span>
-                          <span className="text-[var(--fg-3)] sensitive">
-                            @{fmtPrice(pos.avg_entry_price)} ({cur.money(pos.notional_usd, 0)})
+                          {pos.inferred && <>
+                            <span className="text-[var(--fg-3)]">
+                              {isZh ? '推算数量' : 'Inferred quantity'} <span className="sensitive">{pos.inferred.qty}</span>
+                            </span>
+                            <span className="text-[var(--fg-3)]">
+                              {isZh ? '推算均价' : 'Inferred entry price'} <span className="sensitive">{fmtPrice(pos.inferred.avg_entry_price)}</span>
+                            </span>
+                            <span className="text-[var(--fg-3)]">
+                              {isZh ? '名义价值' : 'Entry notional'} <span className="sensitive">{cur.money(pos.inferred.notional_usd, 0)}</span>
+                            </span>
+                          </>}
+                          <span className="text-[var(--fg-3)]">
+                            {isZh ? '杠杆' : 'Leverage'} <span className="sensitive">{pos.leverage == null ? (isZh ? '未公开' : 'Not disclosed') : `${pos.leverage}×`}</span>
                           </span>
-                          {pos.mark_price > 0 && (
-                            <b className={`sensitive ${pnlTone(pos.unrealized_pnl_usd)}`}>
-                              {cur.signedMoney(pos.unrealized_pnl_usd)} ({fmtSignedPct(pos.unrealized_roi_pct)})
+                          {pos.inferred && pos.inferred.mark_price > 0 && (
+                            <b className={`sensitive ${pnlTone(pos.inferred.unrealized_pnl_usd)}`}>
+                              {cur.signedMoney(pos.inferred.unrealized_pnl_usd)} ({fmtSignedPct(pos.inferred.unrealized_roi_pct)})
                             </b>
                           )}
                         </span>
@@ -824,6 +855,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                     ) : (
                       <span className="inline-flex items-center gap-2 flex-wrap text-[var(--fg-3)]">
                         <span>{isZh ? '暂无可展示的推算持仓' : 'No inferred positions to display'}</span>
+                        <span>{isZh ? '杠杆 未公开' : 'Leverage Not disclosed'}</span>
                         {item.recent_orders[0] && (
                           <>
                             <span>· {isZh ? '最近动作：' : 'Last: '}</span>

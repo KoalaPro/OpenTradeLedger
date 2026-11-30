@@ -199,6 +199,26 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ slot_alert: false, trade_alert: false })
   })
 
+  it('shows portfolio funds, inferred entry price and leverage by symbol and direction', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      channels: {}, items: [{
+        portfolio_id: '4000000000000000000', nickname: 'Public trader', enabled: true, recent_orders: [],
+        aum_usd: 1234567.89, lead_margin_balance_usd: 0,
+        inferred_positions: [{symbol: 'BTCUSDT', position_side: 'LONG', side_zh: '多',
+          qty: 1, avg_entry_price: 90000, notional_usd: 90000, mark_price: 0}],
+        public_position_leverages: [{symbol: 'BTCUSDT', position_side: 'SHORT', leverage: 7}],
+      }],
+    })))
+    render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
+      <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
+    </CurrencyProvider></I18nProvider>)
+    const card = await screen.findByTestId('watcher-card-4000000000000000000')
+    expect(card.textContent).toMatch(/带单总金额.*1,234,567.89 U/)
+    expect(card.textContent).toMatch(/带单员保证金余额.*0.00 U/)
+    expect(card.textContent).toMatch(/BTCUSDT多.*推算均价.*90,000.*杠杆.*未公开/)
+    expect(card.textContent).toMatch(/BTCUSDT空.*杠杆.*7×/)
+  })
+
   it('labels unavailable history, one-way positions and pending Bark delivery', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       channels: { bark: true }, items: [{

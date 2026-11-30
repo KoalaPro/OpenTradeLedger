@@ -42,6 +42,9 @@ class PublicFeed:
         self.fail_detail = set()
         self.reject = set()
         self.pushes = []
+        self.portfolio_data = {}
+        self.public_positions = []
+        self.position_queries = []
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.route))
         self.restart()
 
@@ -67,7 +70,13 @@ class PublicFeed:
                 portfolioType="PUBLIC",
                 currentCopyCount=400 if self.full[pid] else 399,
                 maxCopyCount=400,
+                **self.portfolio_data,
             )
+        elif path.endswith("/lead-data/positions"):
+            self.position_queries.append(req.url.params["portfolioId"])
+            if self.public_positions is None:
+                return httpx.Response(503)
+            data = self.public_positions
         elif path.endswith("ticker/price"):
             return httpx.Response(200, json={"price": "91000"})
         else:
@@ -110,7 +119,7 @@ def test_hedged_notification_describes_its_own_side(feed):
     feed.add()
     feed.orders[A].append(fill(feed.at + 1, "0.005", "SELL", "SHORT"))
     assert len(feed.poll()[A]["inferred_positions"]) == 2
-    assert "在途空 0.005" in feed.pushes[-1][2]
+    assert "在途空 0.005" in feed.pushes[-1][2] and "推算均价" in feed.pushes[-1][2]
 
 
 def test_failed_history_preserves_snapshot_age_across_readd_and_recovery(feed):
@@ -406,3 +415,35 @@ def test_throttled_portfolio_details_are_reported_as_details():
 
     en, zh = humanize_watcher_error(CopyWatcherError("Binance lead detail returned HTTP 429"))
     assert "portfolio details" in en and "组合详情" in zh and "429" in zh
+
+def test_public_capital_and_current_leverage_survive_restart_and_visibility_changes(feed):
+    feed.portfolio_data = {"aumAmount": "1234567.89", "marginBalance": "0", "positionShow": True}
+    feed.public_positions = [
+        {"symbol": "BTCUSDT", "positionSide": "LONG", "positionAmount": "0", "leverage": 125},
+        {"symbol": "BTCUSDT", "positionSide": "LONG", "positionAmount": ".01", "leverage": 20},
+        {"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmount": "-3", "leverage": "5"},
+        {"symbol": "BAD", "positionSide": "LONG", "positionAmount": "3", "leverage": "NaN"},
+    ]
+    row = feed.add()[0]
+    assert row["aum_usd"] == 1234567.89 and row["lead_margin_balance_usd"] == 0
+    expected = [{"symbol": "BTCUSDT", "position_side": "LONG", "leverage": 20},
+                {"symbol": "ETHUSDT", "position_side": "SHORT", "leverage": 5}]
+    assert row["public_position_leverages"] == expected
+    feed.restart()
+    assert feed.service.get_status()["items"][0]["public_position_leverages"] == expected
+    feed.fail_detail.add(A)
+    unavailable = feed.poll()[A]
+    assert unavailable["aum_usd"] is None and unavailable["lead_margin_balance_usd"] is None
+    assert unavailable["public_position_leverages"] == []
+    feed.fail_detail.clear()
+    feed.public_positions = None
+    row = feed.poll()[A]
+    assert row["public_position_leverages"] == [] and row["inferred_positions"]
+    assert not row["trade_stale"] and row["aum_usd"] == 1234567.89
+    feed.public_positions = [{"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmount": "2", "leverage": 9}]
+    assert feed.poll()[A]["public_position_leverages"][0]["position_side"] == "LONG"
+    before = len(feed.position_queries)
+    feed.portfolio_data = {"positionShow": False, "marginBalance": "NaN"}
+    row = asyncio.run(feed.service.poll_once())["items"][0]
+    assert row["public_position_leverages"] == [] and len(feed.position_queries) == before
+    assert row["aum_usd"] is None and row["lead_margin_balance_usd"] is None

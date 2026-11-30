@@ -254,6 +254,9 @@ def test_api_copy_watcher_demo_and_save_on_test_notify(tmp_path: Path):
         assert body["channels"] == {"bark": False}
         assert len(body["items"]) >= 2
         assert any(it["has_open_slot"] for it in body["items"])
+        demo = body["items"][0]
+        assert demo["aum_usd"] > demo["lead_margin_balance_usd"] > 0
+        assert any(p["leverage"] > 0 for p in demo["public_position_leverages"])
 
         # Switch off demo mode -> empty list for brand-new user (zero personal hardcodes)
         client.post("/api/v1/demo", json={"enabled": False})

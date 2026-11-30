@@ -17,6 +17,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 import random
 import re
 import time
@@ -38,6 +39,7 @@ logger = logging.getLogger("opentradeledger.copy_watcher")
 DEFAULT_BINANCE_WEB_BASE_URL = "https://www.binance.com"
 DEFAULT_BINANCE_FAPI_BASE_URL = "https://fapi.binance.com"
 BINANCE_COPY_DETAIL_PATH = "/bapi/futures/v1/friendly/future/copy-trade/lead-portfolio/detail"
+BINANCE_OPEN_POSITIONS_PATH = "/bapi/futures/v1/friendly/future/copy-trade/lead-data/positions"
 BINANCE_ORDER_HISTORY_PATH = "/bapi/futures/v1/friendly/future/copy-trade/lead-portfolio/order-history"
 BINANCE_POSITION_HISTORY_PATH = "/bapi/futures/v1/friendly/future/copy-trade/lead-portfolio/position-history"
 
@@ -63,6 +65,16 @@ class CopyWatcherError(RuntimeError):
     """Raised when public copy-trading probing fails."""
 
 
+def _public_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 @dataclass(frozen=True)
 class PortfolioSlotSnapshot:
     portfolio_id: str
@@ -73,6 +85,10 @@ class PortfolioSlotSnapshot:
     max_copy_count: int
     min_copy_usd: float
     profit_sharing_rate: str
+    aum_usd: float | None = None
+    lead_margin_balance_usd: float | None = None
+    # None skips this trade poll. An empty list clears any previous disclosure.
+    public_position_leverages: list[dict[str, Any]] | None = None
 
     @property
     def available_slots(self) -> int:
@@ -275,7 +291,31 @@ class PublicCopyWatcherClient:
             err_detail = f"{type(exc).__name__}: {exc}".rstrip(": ")
             raise CopyWatcherError(f"Network error querying Binance public history ({err_detail})") from exc
 
-    async def fetch_slot_snapshot(self, portfolio_id: str) -> PortfolioSlotSnapshot:
+    async def _public_position_leverages(self, pid: str) -> list[dict[str, Any]]:
+        try:
+            resp = await self._public_get(f"{self.web_base_url}{BINANCE_OPEN_POSITIONS_PATH}", {"portfolioId": pid})
+            body = resp.json() if resp.status_code == 200 else None
+        except (CopyWatcherError, ValueError):
+            return []
+        if not isinstance(body, Mapping) or body.get("code") != "000000" or not isinstance(body.get("data"), list):
+            return []
+        positions = []
+        for row in body["data"]:
+            if not isinstance(row, Mapping):
+                continue
+            amount = _public_number(row.get("positionAmount"))
+            leverage = _public_number(row.get("leverage"))
+            symbol = str(row.get("symbol") or "").strip().upper()
+            side = str(row.get("positionSide") or "").upper()
+            if not symbol or not amount or leverage is None or leverage <= 0:
+                continue
+            if side == "BOTH":
+                side = "LONG" if amount > 0 else "SHORT"
+            if side in ("LONG", "SHORT"):
+                positions.append({"symbol": symbol, "position_side": side, "leverage": leverage})
+        return positions
+
+    async def fetch_slot_snapshot(self, portfolio_id: str, *, refresh_positions: bool = True) -> PortfolioSlotSnapshot:
         pid = (portfolio_id or "").strip()
         if not pid:
             raise CopyWatcherError("Portfolio ID must not be empty")
@@ -298,6 +338,12 @@ class PublicCopyWatcherClient:
         if min_usd_raw is None:
             min_usd_raw = info.get("fixedRadioMinCopyUsd")
 
+        leverages = None
+        if info.get("positionShow") is not True:
+            leverages = []
+        elif refresh_positions:
+            leverages = await self._public_position_leverages(pid)
+
         return PortfolioSlotSnapshot(
             portfolio_id=str(info.get("leadPortfolioId") or pid).strip(),
             nickname=str(info.get("nickname") or pid).strip(),
@@ -307,6 +353,9 @@ class PublicCopyWatcherClient:
             max_copy_count=int(info.get("maxCopyCount") or 0),
             min_copy_usd=float(min_usd_raw or 0.0),
             profit_sharing_rate=str(info.get("profitSharingRate") or ""),
+            aum_usd=_public_number(info.get("aumAmount")),
+            lead_margin_balance_usd=_public_number(info.get("marginBalance")),
+            public_position_leverages=leverages,
         )
 
     async def _fetch_mark_price(self, symbol: str) -> float:
@@ -622,6 +671,9 @@ def build_demo_copy_watcher_status(
                 "available_slots": 2,
                 "has_open_slot": True,
                 "min_copy_usd": 100.0,
+                "aum_usd": 850000.0,
+                "lead_margin_balance_usd": 125000.0,
+                "public_position_leverages": [{"symbol": "BTCUSDT", "position_side": "LONG", "leverage": 5}],
                 "profit_sharing_rate": "10",
                 "lead_url": f"https://www.binance.com/zh-CN/copy-trading/lead-details/{demo_id_1}",
                 "app_deeplink": "",
@@ -697,6 +749,9 @@ def build_demo_copy_watcher_status(
                 "available_slots": 0,
                 "has_open_slot": False,
                 "min_copy_usd": 200.0,
+                "aum_usd": 320000.0,
+                "lead_margin_balance_usd": 48000.0,
+                "public_position_leverages": [],
                 "profit_sharing_rate": "15",
                 "lead_url": f"https://www.binance.com/zh-CN/copy-trading/lead-details/{demo_id_2}",
                 "app_deeplink": "",
@@ -906,6 +961,9 @@ class CopyWatcherService:
                     "available_slots": int(cached.get("available_slots") or 0),
                     "has_open_slot": bool(has_open),
                     "min_copy_usd": float(cached.get("min_copy_usd") or 0.0),
+                    "aum_usd": cached.get("aum_usd"),
+                    "lead_margin_balance_usd": cached.get("lead_margin_balance_usd"),
+                    "public_position_leverages": cached.get("public_position_leverages") or [],
                     "profit_sharing_rate": str(cached.get("profit_sharing_rate") or ""),
                     "lead_url": lead_url,
                     "app_deeplink": str(cached.get("app_deeplink") or ""),
@@ -1137,6 +1195,8 @@ class CopyWatcherService:
             "revision": previous.get("revision", 0) + 1,
         }
         row.setdefault("last_alert_ms", 0)
+        if snap.public_position_leverages is None:
+            row["public_position_leverages"] = previous.get("public_position_leverages") or []
         row.setdefault("inferred_positions", [])
         row.setdefault("recent_orders", [])
         row.setdefault("trade_updated_at_ms", 0)
@@ -1178,7 +1238,7 @@ class CopyWatcherService:
             position = positions.get((symbol, side))
             if position:
                 parts.append(
-                    f"｜在途{position.side_zh} {position.qty:g} @ {_fmt_smart_price(position.avg_entry_price)}"
+                    f"｜在途{position.side_zh} {position.qty:g} 推算均价 {_fmt_smart_price(position.avg_entry_price)}"
                 )
             elif side in ("LONG", "SHORT"):
                 parts.append(f"｜未推算到在途{'多' if side == 'LONG' else '空'}仓")
@@ -1252,8 +1312,10 @@ class CopyWatcherService:
         pid = target["portfolio_id"]
         now = self._clock_fn()
         wall_ms = int(time.time() * 1000)
+        last_trade = self._last_trade_poll_mono.get(pid)
+        due = force_trades or last_trade is None or now - last_trade >= trade_sec
         try:
-            snap = await client.fetch_slot_snapshot(pid)
+            snap = await client.fetch_slot_snapshot(pid, refresh_positions=due)
         except Exception as exc:
             error = humanize_watcher_error(exc)
             state = self._load_state()
@@ -1263,6 +1325,9 @@ class CopyWatcherService:
                     probe_error=error[0],
                     probe_error_zh=error[1],
                     trade_stale=True,
+                    aum_usd=None,
+                    lead_margin_balance_usd=None,
+                    public_position_leverages=[],
                     revision=row.get("revision", 0) + 1,
                 )
                 self._bind_pending(
@@ -1276,8 +1341,6 @@ class CopyWatcherService:
         current = self._target(self._load_state(), target)
         if current is None or not current.get("enabled", True):
             return None
-        last_trade = self._last_trade_poll_mono.get(pid)
-        due = force_trades or last_trade is None or now - last_trade >= trade_sec
         act = None
         history_error = None
         if due:
