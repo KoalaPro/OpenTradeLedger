@@ -186,7 +186,7 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     fireEvent.click(screen.getByTestId('watcher-add-btn'))
 
     await waitFor(() => {
-      expect(screen.getByText('SteadyWhale')).toBeTruthy()
+      expect(screen.getByRole('heading', { level: 3, name: 'SteadyWhale' })).toBeTruthy()
     })
     for (const name of ['空位响铃', '调仓推送']) {
       const control = screen.getByRole<HTMLButtonElement>('switch', { name })
@@ -218,6 +218,35 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(card.textContent).toMatch(/带单保证金余额.*0.00 U/)
     expect(card.textContent).toMatch(/BTCUSDT多.*推算均价.*90,000.*杠杆.*未公开/)
     expect(card.textContent).toMatch(/BTCUSDT空.*杠杆.*7×/)
+  })
+
+  it('keeps two trader histories independent when both closed the same contract', async () => {
+    const trader = (id: string, name: string, settled: number) => ({
+      portfolio_id: id, nickname: name, enabled: true, inferred_positions: [], recent_orders: [],
+      close_summary: { pnl_usd: settled, positions: [{
+        id: 'shared-id', symbol: 'ABCUSDT', side: 'LONG', closed_at_ms: 1700000001000, qty: 1,
+        avg_close_price: 110, pnl_usd: settled, orders_complete: false,
+        orders: [{ at_ms: 1700000000000, qty: 0.4, price: 110, pnl_usd: null }],
+      }] },
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      channels: {}, items: [trader('4000000000000000000', 'First', 8.25), trader('4000000000000000001', 'Second', -3.25)],
+    })))
+    render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
+      <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
+    </CurrencyProvider></I18nProvider>)
+    const first = await screen.findByRole('article', { name: 'First' })
+    const second = screen.getByRole('article', { name: 'Second' })
+    const a = first.querySelector('details')!
+    const b = second.querySelector('details')!
+    expect(a.querySelector('summary')!.textContent).toContain('+8.25 U')
+    expect(b.querySelector('summary')!.textContent).toContain('-3.25 U')
+    expect(a.querySelector('summary')!.textContent).toContain('明细未齐')
+    expect(a.open).toBe(false)
+    fireEvent.click(a.querySelector('summary')!)
+    expect(a.open).toBe(true)
+    expect(b.open).toBe(false)
+    expect(a.querySelector('tbody tr td:last-child')!.textContent).toBe('未知')
   })
 
   it('labels unavailable history, one-way positions and pending Bark delivery', async () => {

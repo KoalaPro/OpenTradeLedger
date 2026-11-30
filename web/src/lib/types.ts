@@ -560,6 +560,18 @@ export interface CopyWatcherOrderItem {
   realized_pnl: number
 }
 
+export interface CopyWatcherClosedPosition {
+  id: string
+  symbol: string
+  side: string
+  closed_at_ms: number
+  qty: number | null
+  avg_close_price: number | null
+  pnl_usd: number | null
+  orders_complete: boolean
+  orders: { at_ms: number; qty: number; price: number | null; pnl_usd: number | null }[]
+}
+
 export interface CopyWatcherTargetItem {
   portfolio_id: string
   venue: string
@@ -584,6 +596,7 @@ export interface CopyWatcherTargetItem {
   app_deeplink: string
   last_alert_ms: number
   inferred_positions: CopyWatcherInferredPosition[]
+  close_summary?: { pnl_usd: number | null; positions: CopyWatcherClosedPosition[] } | null
   recent_orders: CopyWatcherOrderItem[]
   slot_updated_at_ms?: number
   trade_updated_at_ms?: number

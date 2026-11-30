@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 import httpx
 
 from opentradeledger.config import NotificationSettings
+from opentradeledger.core.copy_watcher_closes import close_summary
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
 from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
@@ -148,6 +149,7 @@ class LeadTradeActivity:
     recent_orders: tuple[LeadOrderRecord, ...]
     orders: tuple[LeadOrderRecord, ...]
     uncertain_symbols: tuple[str, ...]
+    close_summary: dict[str, Any]
 
 
 def _order_keys(orders: Sequence[LeadOrderRecord]) -> dict[str, LeadOrderRecord]:
@@ -650,6 +652,7 @@ class PublicCopyWatcherClient:
             recent_orders=tuple(parsed_orders[: max(1, recent_limit)]),
             orders=tuple(parsed_orders),
             uncertain_symbols=tuple(sorted(uncertain_syms)),
+            close_summary=close_summary(pos_list, raw_orders, start_ms, cur_ms),
         )
 
 
@@ -715,6 +718,11 @@ def build_demo_copy_watcher_status(
         "items": [
             {
                 "portfolio_id": demo_id_1,
+                "close_summary": {"pnl_usd": 642.5, "positions": [{
+                    "id": "demo-close", "symbol": "SOLUSDT", "side": "LONG", "closed_at_ms": now_ms - 5400_000,
+                    "qty": 120, "avg_close_price": 244.8, "pnl_usd": 642.5, "orders_complete": True,
+                    "orders": [{"at_ms": now_ms - 5400_000, "qty": 120, "price": 244.8, "pnl_usd": 642.5}],
+                }]},
                 "venue": "binance",
                 "nickname": "ApexTrend · 趋势量化 (演示)",
                 "status": "ACTIVE",
@@ -794,6 +802,11 @@ def build_demo_copy_watcher_status(
             },
             {
                 "portfolio_id": demo_id_2,
+                "close_summary": {"pnl_usd": 418.2, "positions": [{
+                    "id": "demo-close", "symbol": "ETHUSDT", "side": "LONG", "closed_at_ms": now_ms - 7200_000,
+                    "qty": 15, "avg_close_price": 3385, "pnl_usd": 418.2, "orders_complete": True,
+                    "orders": [{"at_ms": now_ms - 7200_000, "qty": 15, "price": 3385, "pnl_usd": 418.2}],
+                }]},
                 "venue": "binance",
                 "nickname": "SteadyAlpha · 稳健波段 (演示)",
                 "status": "ACTIVE",
@@ -1038,6 +1051,7 @@ class CopyWatcherService:
                                            if destination and destination == cached.get("pending_destination") else 0,
                     "inferred_positions": list(cached.get("inferred_positions") or []),
                     "recent_orders": list(cached.get("recent_orders") or []),
+                    "close_summary": cached.get("close_summary"),
                     "probe_error": str(cached.get("probe_error") or ""),
                     "probe_error_zh": str(cached.get("probe_error_zh") or ""),
                 }
@@ -1267,6 +1281,7 @@ class CopyWatcherService:
             row.update(
                 inferred_positions=[asdict(p) for p in act.inferred_positions],
                 recent_orders=[asdict(o) for o in act.recent_orders],
+                close_summary=act.close_summary,
                 uncertain_symbols=list(act.uncertain_symbols),
                 trade_updated_at_ms=wall_ms,
                 trade_stale=False,

@@ -14,6 +14,7 @@ import { useCurrency } from '../lib/currency'
 import { fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
+import { WatcherClosedPositions } from './WatcherClosedPositions'
 import { InstrumentMark } from './InstrumentMark'
 
 interface PublicCopyWatcherPanelProps {
@@ -599,6 +600,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
         </div>
       ) : (
         <div className="divide-y divide-[var(--border)]">
+          <WatcherClosedPositions items={items} isZh={isZh} />
           {items.map(item => {
             const showOrders = Boolean(expandedOrders[item.portfolio_id])
             const idTail = item.portfolio_id.slice(-6)

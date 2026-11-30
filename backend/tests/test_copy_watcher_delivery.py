@@ -25,8 +25,7 @@ def fill(at, qty="0.01", side="BUY", pside="LONG", **extra):
         executedQty=qty,
         avgPrice="90000",
         totalPnl="0",
-        **extra,
-    )
+    ) | extra
 
 
 class PublicFeed:
@@ -37,6 +36,7 @@ class PublicFeed:
         self.store.save_preferences(prefs)
         self.at = int(time.time() * 1000) - 60000
         self.orders = {pid: [fill(self.at)] for pid in (A, B)}
+        self.closed_positions = {A: [], B: []}
         self.full = {A: True, B: True}
         self.fail_history = set()
         self.fail_detail = set()
@@ -85,7 +85,7 @@ class PublicFeed:
             pid = json.loads(req.content)["portfolioId"]
             if path.endswith("/order-history") and pid in self.fail_history:
                 return httpx.Response(503)
-            data = {"list": self.orders[pid] if path.endswith("/order-history") else []}
+            data = {"list": self.orders[pid] if path.endswith("/order-history") else self.closed_positions[pid]}
         return httpx.Response(200, json={"code": "000000", "data": data})
 
     def add(self, pids=A):
@@ -515,3 +515,52 @@ def test_late_order_after_a_hundred_newer_orders_is_delivered_once(feed):
     feed.poll()
     feed.poll()
     assert len(feed.pushes) == previous + 1
+
+
+def test_closed_summaries_and_partial_orders_survive_replay_and_history_failure(feed):
+    t = feed.at
+    receipt = {"symbol": "BTCUSDT", "side": "Long", "status": "All Closed",
+               "positionId": "first", "opened": t, "closed": t + 300, "updateTime": t + 300,
+               "closedVolume": "1", "avgClosePrice": "109", "closingPnl": "8.125"}
+    loss = {**receipt, "positionId": "second", "opened": t + 301, "closed": t + 400, "closingPnl": "-2.125"}
+    old = {**receipt, "positionId": "old", "closed": t - 15 * 86400000}
+    feed.closed_positions[A] = [receipt, dict(receipt), loss, old, {**receipt, "status": "Partially Closed"}]
+    first = fill(t - 10, ".4", "SELL", avgPrice="110", orderId="one", orderUpdateTime=t + 100, totalPnl="4")
+    feed.orders[A] = [first, dict(first), fill(t + 250, ".6", "SELL", avgPrice="108", totalPnl="5"),
+                      fill(t + 390, ".6", "SELL", totalPnl="0"), fill(t + 391, ".4", "SELL", totalPnl=None)]
+    feed.orders[A].extend(fill(t + 1000 + i, orderId=str(i)) for i in range(20))
+    feed.add()
+    summary = feed.poll()[A]["close_summary"]
+    assert summary["pnl_usd"] == 6
+    recent, earlier = summary["positions"]
+    assert [p["pnl_usd"] for p in (recent, earlier)] == [-2.125, 8.125]
+    assert earlier["orders_complete"] and recent["orders_complete"]
+    assert [o["pnl_usd"] for o in earlier["orders"]] == [5, 4]
+    assert [o["pnl_usd"] for o in recent["orders"]] == [None, 0]
+    feed.restart()
+    feed.fail_history.add(A)
+    row = feed.poll()[A]
+    assert row["trade_stale"] and row["close_summary"] == summary
+    feed.fail_history.clear()
+    feed.closed_positions[A][0]["closingPnl"] = None
+    feed.closed_positions[A][0]["updateTime"] += 1
+    feed.orders[A] = [first]
+    incomplete = feed.poll()[A]["close_summary"]
+    assert incomplete["pnl_usd"] is None and not incomplete["positions"][-1]["orders_complete"]
+    feed.closed_positions[A] = []
+    assert feed.poll()[A]["close_summary"] == {"pnl_usd": 0, "positions": []}
+
+
+def test_ambiguous_exit_orders_do_not_mix_positions_or_traders(feed):
+    t = feed.at
+    row = {"positionId": "shared", "symbol": "BTCUSDT", "status": "All Closed", "side": "Long",
+           "opened": t, "closed": t + 400, "closingPnl": "12", "closedVolume": "1"}
+    feed.closed_positions[A] = [row, {**row, "positionId": "overlap", "opened": t + 100}]
+    feed.closed_positions[B] = [{**row, "closingPnl": "-3"}]
+    feed.orders[A] = [fill(t + 200, "1", "SELL", "BOTH"), fill(t + 10, "0.1", "BUY", "LONG")]
+    feed.orders[B] = [fill(t + 200, "0.5", "SELL", "BOTH")] * 2
+    feed.add(f"{A} {B}")
+    items = feed.poll()
+    assert all(p["orders"] == [] and not p["orders_complete"] for p in items[A]["close_summary"]["positions"])
+    other, = items[B]["close_summary"]["positions"]
+    assert other["orders_complete"] and len(other["orders"]) == 2 and other["pnl_usd"] == -3
