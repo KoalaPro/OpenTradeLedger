@@ -599,8 +599,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
             : 'No lead traders watched yet · paste a Binance Copy Trading link above to start 24/7 monitoring.'}
         </div>
       ) : (
-        <div className="divide-y divide-[var(--border)]">
-          <WatcherClosedPositions items={items} isZh={isZh} />
+        <div className={`grid items-start gap-4 p-3 sm:p-5 ${items.length > 1 ? 'xl:grid-cols-2' : ''}`}>
           {items.map(item => {
             const showOrders = Boolean(expandedOrders[item.portfolio_id])
             const idTail = item.portfolio_id.slice(-6)
@@ -615,14 +614,15 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
               positions.set(key, { ...positions.get(key), ...p })
             }
             return (
-              <section
+              <article
                 key={item.portfolio_id}
+                aria-labelledby={`watcher-name-${item.portfolio_id}`}
                 data-testid={`watcher-card-${item.portfolio_id}`}
-                className="py-5 px-5 space-y-3.5"
+                className="otl-watcher-card min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
                   <div className="flex flex-wrap items-center gap-2.5 min-w-0 text-[12px]">
-                    <h3 className="t-h2">{item.nickname}</h3>
+                    <h3 id={`watcher-name-${item.portfolio_id}`} className="text-[17px] font-semibold">{item.nickname}</h3>
 
                     {!item.enabled ? (
                       <span className="text-[var(--fg-3)]">
@@ -781,200 +781,204 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                       </button>
                     </div>
                   )}
-                </div>
+                </header>
+                <div className="otl-watcher-body grid items-start gap-4 p-3 sm:p-4">
+                  <div className="min-w-0 space-y-3">
+                    <dl className="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-[var(--fg-3)]" title={isZh ? '币安公布的资产管理规模，含带单员及跟单者资金' : 'Binance AUM includes lead trader and copier funds'}>{isZh ? '资产管理规模' : 'Assets under management'}</dt>
+                        <dd className="sensitive tabular-nums font-medium">{item.aum_usd == null ? '—' : cur.money(item.aum_usd)}</dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-[var(--fg-3)]">{isZh ? '跟单者总资产' : 'Copier assets'}</dt>
+                        <dd className="sensitive tabular-nums font-medium">{item.copier_assets_usd == null ? '—' : cur.money(item.copier_assets_usd)}</dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-[var(--fg-3)]">{isZh ? '带单保证金余额' : 'Lead trader margin balance'}</dt>
+                        <dd className="sensitive tabular-nums font-medium">{item.lead_margin_balance_usd == null ? '—' : cur.money(item.lead_margin_balance_usd)}</dd>
+                      </div>
+                    </dl>
 
-                <dl className="flex flex-wrap gap-x-6 gap-y-1 text-[13px]">
-                  <div className="flex items-baseline gap-2">
-                    <dt className="text-[var(--fg-3)]" title={isZh ? '币安公布的资产管理规模，含带单员及跟单者资金' : 'Binance AUM includes lead trader and copier funds'}>{isZh ? '资产管理规模' : 'Assets under management'}</dt>
-                    <dd className="sensitive tabular-nums">{item.aum_usd == null ? '—' : cur.money(item.aum_usd)}</dd>
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <dt className="text-[var(--fg-3)]">{isZh ? '跟单者总资产' : 'Copier assets'}</dt>
-                    <dd className="sensitive tabular-nums">{item.copier_assets_usd == null ? '—' : cur.money(item.copier_assets_usd)}</dd>
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <dt className="text-[var(--fg-3)]">{isZh ? '带单保证金余额' : 'Lead trader margin balance'}</dt>
-                    <dd className="sensitive tabular-nums">{item.lead_margin_balance_usd == null ? '—' : cur.money(item.lead_margin_balance_usd)}</dd>
-                  </div>
-                </dl>
-
-                {(item.probe_error || item.probe_error_zh) && (
-                  <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
-                    {isZh ? item.probe_error_zh || item.probe_error : item.probe_error}
-                    {item.slot_updated_at_ms ? (isZh ? ' · 上次名额数据 ' : ' · Last slot data ') + new Date(item.slot_updated_at_ms).toLocaleString(locale) : ''}
-                  </div>
-                )}
-
-                {item.leverage_lookup_failed && (
-                  <div className="text-[13px] text-[var(--warn)]">
-                    {isZh ? '公开仓位读取失败，杠杆待刷新。' : 'Public positions are unavailable. Leverage will be refreshed.'}
-                  </div>
-                )}
-                {item.trade_stale && (
-                  <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
-                    {(isZh ? item.trade_error_zh || item.trade_error : item.trade_error) ||
-                      (isZh ? '公开成交数据暂不可用。' : 'Public trade data unavailable.')}{' '}
-                    {item.trade_updated_at_ms
-                      ? (isZh ? '上次成功读取于 ' : 'Last updated ') + new Date(item.trade_updated_at_ms).toLocaleString(locale)
-                      : (isZh ? '尚无可核实的更新时间。' : 'Last update time is unknown.')}
-                  </div>
-                )}
-                {Boolean(item.pending_alert_count) && (
-                  <div className="text-[13px] text-[var(--warn)]">
-                    {isZh ? `${item.pending_alert_count} 条手机提醒待重试` : `${item.pending_alert_count} mobile alerts awaiting retry`}
-                  </div>
-                )}
-
-                {/* Inferred Live Open Positions Strip */}
-                <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <span className="text-[var(--fg-3)]">
-                      {item.trade_stale || !item.enabled ? (isZh ? '上次持仓快照' : 'Last position snapshot') : (isZh ? '当前持仓' : 'Current positions')}
-                    </span>
-                    {positions.size > 0 ? (
-                      Array.from(positions.values(), pos => (
-                        <span
-                          key={`${item.portfolio_id}-${pos.symbol}-${pos.position_side}`}
-                          className="inline-flex items-center gap-2 flex-wrap"
-                        >
-                          <InstrumentMark instrument={pos.symbol} exchange="BINANCE" />
-                          <b className="text-[13px] text-[var(--fg)]">{pos.symbol}</b>
-                          <span className={`font-semibold ${pos.position_side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
-                            {isZh ? (pos.position_side === 'LONG' ? '多' : '空') : pos.position_side}
-                          </span>
-                          {pos.inferred && <>
-                            <span className="text-[var(--fg-3)]">
-                              {isZh ? '推算数量' : 'Inferred quantity'} <span className="sensitive">{pos.inferred.qty}</span>
-                            </span>
-                            <span className="text-[var(--fg-3)]">
-                              {isZh ? '推算均价' : 'Inferred entry price'} <span className="sensitive">{fmtPrice(pos.inferred.avg_entry_price)}</span>
-                            </span>
-                            <span className="text-[var(--fg-3)]">
-                              {isZh ? '开仓名义价值' : 'Entry notional'} <span className="sensitive">{cur.money(pos.inferred.notional_usd, 0)}</span>
-                            </span>
-                          </>}
-                          <span className="text-[var(--fg-3)]">
-                            {isZh ? '杠杆' : 'Leverage'} <span className="sensitive">{pos.leverage == null ? (isZh ? '未公开' : 'Not disclosed') : `${pos.leverage}×`}</span>
-                          </span>
-                          {pos.inferred && pos.inferred.mark_price > 0 && (
-                            <b className={`sensitive ${pnlTone(pos.inferred.unrealized_pnl_usd)}`}>
-                              {isZh ? '推算浮盈亏' : 'Estimated PnL'} {cur.signedMoney(pos.inferred.unrealized_pnl_usd)} ({fmtSignedPct(pos.inferred.unrealized_roi_pct)} · {isZh ? '未计杠杆' : 'unleveraged'})
-                            </b>
-                          )}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="inline-flex items-center gap-2 flex-wrap text-[var(--fg-3)]">
-                        <span>{isZh ? '暂无可展示的推算持仓' : 'No inferred positions to display'}</span>
-                        <span>{isZh ? '杠杆 未公开' : 'Leverage Not disclosed'}</span>
-                        {item.recent_orders[0] && (
-                          <>
-                            <span>· {isZh ? '最近动作：' : 'Last: '}</span>
-                            <InstrumentMark instrument={item.recent_orders[0].symbol} exchange="BINANCE" />
-                            <span>
-                              {`${item.recent_orders[0].time_bj} ${item.recent_orders[0].symbol} ${
-                                isZh
-                                  ? item.recent_orders[0].action_zh
-                                  : item.recent_orders[0].action_en || item.recent_orders[0].action_zh
-                              } `}
-                              <span className="sensitive">
-                                {`${item.recent_orders[0].executed_qty} @ ${fmtPrice(item.recent_orders[0].avg_price)}`}
-                              </span>
-                            </span>
-                          </>
-                        )}
-                      </span>
+                    {(item.probe_error || item.probe_error_zh) && (
+                      <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
+                        {isZh ? item.probe_error_zh || item.probe_error : item.probe_error}
+                        {item.slot_updated_at_ms ? (isZh ? ' · 上次名额数据 ' : ' · Last slot data ') + new Date(item.slot_updated_at_ms).toLocaleString(locale) : ''}
+                      </div>
                     )}
-                  </div>
 
-                  {Boolean(item.uncertain_symbols?.length) && (
-                    <span className="text-[13px] text-[var(--fg-2)]">
-                      {item.uncertain_symbols?.join('、')}
-                      {isZh ? ' 的单向成交缺少持仓基线，无法确认净持仓。' : ' one-way fills lack a position baseline. Net exposure is unknown.'}
-                    </span>
-                  )}
+                    {item.leverage_lookup_failed && (
+                      <div className="text-[13px] text-[var(--warn)]">
+                        {isZh ? '公开仓位读取失败，杠杆待刷新。' : 'Public positions are unavailable. Leverage will be refreshed.'}
+                      </div>
+                    )}
+                    {item.trade_stale && (
+                      <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
+                        {(isZh ? item.trade_error_zh || item.trade_error : item.trade_error) ||
+                          (isZh ? '公开成交数据暂不可用。' : 'Public trade data unavailable.')}{' '}
+                        {item.trade_updated_at_ms
+                          ? (isZh ? '上次成功读取于 ' : 'Last updated ') + new Date(item.trade_updated_at_ms).toLocaleString(locale)
+                          : (isZh ? '尚无可核实的更新时间。' : 'Last update time is unknown.')}
+                      </div>
+                    )}
+                    {Boolean(item.pending_alert_count) && (
+                      <div className="text-[13px] text-[var(--warn)]">
+                        {isZh ? `${item.pending_alert_count} 条手机提醒待重试` : `${item.pending_alert_count} mobile alerts awaiting retry`}
+                      </div>
+                    )}
 
-                  {item.recent_orders.length > 0 && (
-                    <button
-                      type="button"
-                      data-no-press="true"
-                      onClick={() =>
-                        setExpandedOrders(prev => ({
-                          ...prev,
-                          [item.portfolio_id]: !prev[item.portfolio_id],
-                        }))
-                      }
-                      className="inline-flex items-center gap-1 text-[13px] text-[var(--fg-2)] hover:text-[var(--fg)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                    >
-                      <span>
-                        {showOrders
-                          ? isZh
-                            ? '收起公开成交记录'
-                            : 'Hide Recent Orders'
-                          : isZh
-                            ? `查看最近公开成交 (${item.recent_orders.length} 笔)`
-                            : `Recent Public Orders (${item.recent_orders.length})`}
-                      </span>
-                      <ChevronDown
-                        size={13}
-                        className={`transition-transform duration-150 ${showOrders ? 'rotate-180' : ''}`}
-                      />
-                    </button>
-                  )}
-                </div>
-
-                {/* Expandable Recent Public Orders Table */}
-                <AnimatedCollapse open={showOrders && item.recent_orders.length > 0}>
-                  <div className="overflow-x-auto border-t border-[var(--border)] mt-1 -mx-5">
-                    <table className="otl-table">
-                      <thead>
-                        <tr>
-                          <th>{isZh ? '成交时间 (北京)' : 'Time (UTC+8)'}</th>
-                          <th>{isZh ? '合约标的' : 'Symbol'}</th>
-                          <th>{isZh ? '开平动作' : 'Action'}</th>
-                          <th className="text-right">{isZh ? '成交数量' : 'Qty'}</th>
-                          <th className="text-right">{isZh ? '成交均价' : 'Avg Price'}</th>
-                          <th className="text-right">{isZh ? '已实现盈亏' : 'Realized PnL'}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {item.recent_orders.map((ord, idx) => (
-                          <tr key={`${ord.order_time_ms}-${ord.symbol}-${idx}`}>
-                            <td className="whitespace-nowrap text-[var(--fg-2)]">{ord.time_bj}</td>
-                            <td className="whitespace-nowrap">
-                              <span className="inline-flex items-center gap-2">
-                                <InstrumentMark instrument={ord.symbol} exchange="BINANCE" />
-                                <b>{ord.symbol}</b>
-                                <span className="text-[13px] text-[var(--fg-3)]">
-                                  {ord.order_type === 'MARKET'
-                                    ? isZh
-                                      ? '市价'
-                                      : 'Market'
-                                    : isZh
-                                      ? '限价'
-                                      : 'Limit'}
-                                </span>
-                              </span>
-                            </td>
-                            <td className="whitespace-nowrap font-medium">
-                              {isZh ? ord.action_zh : ord.action_en || ord.action_zh}
-                            </td>
-                            <td className="text-right whitespace-nowrap sensitive">{ord.executed_qty}</td>
-                            <td className="text-right whitespace-nowrap">{fmtPrice(ord.avg_price)}</td>
-                            <td
-                              className={`text-right font-semibold whitespace-nowrap sensitive ${
-                                Math.abs(ord.realized_pnl) > 0.005 ? pnlTone(ord.realized_pnl) : 'text-[var(--fg-3)]'
-                              }`}
+                    {/* Inferred Live Open Positions Strip */}
+                    <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                      <div className="flex flex-col items-start gap-2">
+                        <span className="text-[var(--fg-3)]">
+                          {item.trade_stale || !item.enabled ? (isZh ? '上次持仓快照' : 'Last position snapshot') : (isZh ? '当前持仓' : 'Current positions')}
+                        </span>
+                        {positions.size > 0 ? (
+                          Array.from(positions.values(), pos => (
+                            <span
+                              key={`${item.portfolio_id}-${pos.symbol}-${pos.position_side}`}
+                              className="inline-flex items-center gap-2 flex-wrap"
                             >
-                              {Math.abs(ord.realized_pnl) > 0.005 ? cur.signedMoney(ord.realized_pnl) : '—'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                              <InstrumentMark instrument={pos.symbol} exchange="BINANCE" />
+                              <b className="text-[13px] text-[var(--fg)]">{pos.symbol}</b>
+                              <span className={`font-semibold ${pos.position_side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
+                                {isZh ? (pos.position_side === 'LONG' ? '多' : '空') : pos.position_side}
+                              </span>
+                              {pos.inferred && <>
+                                <span className="text-[var(--fg-3)]">
+                                  {isZh ? '推算数量' : 'Inferred quantity'} <span className="sensitive">{pos.inferred.qty}</span>
+                                </span>
+                                <span className="text-[var(--fg-3)]">
+                                  {isZh ? '推算均价' : 'Inferred entry price'} <span className="sensitive">{fmtPrice(pos.inferred.avg_entry_price)}</span>
+                                </span>
+                                <span className="text-[var(--fg-3)]">
+                                  {isZh ? '开仓名义价值' : 'Entry notional'} <span className="sensitive">{cur.money(pos.inferred.notional_usd, 0)}</span>
+                                </span>
+                              </>}
+                              <span className="text-[var(--fg-3)]">
+                                {isZh ? '杠杆' : 'Leverage'} <span className="sensitive">{pos.leverage == null ? (isZh ? '未公开' : 'Not disclosed') : `${pos.leverage}×`}</span>
+                              </span>
+                              {pos.inferred && pos.inferred.mark_price > 0 && (
+                                <b className={`sensitive ${pnlTone(pos.inferred.unrealized_pnl_usd)}`}>
+                                  {isZh ? '推算浮盈亏' : 'Estimated PnL'} {cur.signedMoney(pos.inferred.unrealized_pnl_usd)} ({fmtSignedPct(pos.inferred.unrealized_roi_pct)} · {isZh ? '未计杠杆' : 'unleveraged'})
+                                </b>
+                              )}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="inline-flex items-center gap-2 flex-wrap text-[var(--fg-3)]">
+                            <span>{isZh ? '暂无可展示的推算持仓' : 'No inferred positions to display'}</span>
+                            <span>{isZh ? '杠杆 未公开' : 'Leverage Not disclosed'}</span>
+                            {item.recent_orders[0] && (
+                              <>
+                                <span>· {isZh ? '最近动作：' : 'Last: '}</span>
+                                <InstrumentMark instrument={item.recent_orders[0].symbol} exchange="BINANCE" />
+                                <span>
+                                  {`${item.recent_orders[0].time_bj} ${item.recent_orders[0].symbol} ${
+                                    isZh
+                                      ? item.recent_orders[0].action_zh
+                                      : item.recent_orders[0].action_en || item.recent_orders[0].action_zh
+                                  } `}
+                                  <span className="sensitive">
+                                    {`${item.recent_orders[0].executed_qty} @ ${fmtPrice(item.recent_orders[0].avg_price)}`}
+                                  </span>
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      {Boolean(item.uncertain_symbols?.length) && (
+                        <span className="text-[13px] text-[var(--fg-2)]">
+                          {item.uncertain_symbols?.join('、')}
+                          {isZh ? ' 的单向成交缺少持仓基线，无法确认净持仓。' : ' one-way fills lack a position baseline. Net exposure is unknown.'}
+                        </span>
+                      )}
+
+                      {item.recent_orders.length > 0 && (
+                        <button
+                          type="button"
+                          data-no-press="true"
+                          onClick={() =>
+                            setExpandedOrders(prev => ({
+                              ...prev,
+                              [item.portfolio_id]: !prev[item.portfolio_id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-[13px] text-[var(--fg-2)] hover:text-[var(--fg)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          <span>
+                            {showOrders
+                              ? isZh
+                                ? '收起公开成交记录'
+                                : 'Hide Recent Orders'
+                              : isZh
+                                ? `查看最近公开成交 (${item.recent_orders.length} 笔)`
+                                : `Recent Public Orders (${item.recent_orders.length})`}
+                          </span>
+                          <ChevronDown
+                            size={13}
+                            className={`transition-transform duration-150 ${showOrders ? 'rotate-180' : ''}`}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Expandable Recent Public Orders Table */}
+                    <AnimatedCollapse open={showOrders && item.recent_orders.length > 0}>
+                      <div className="overflow-x-auto border-t border-[var(--border)] mt-1">
+                        <table className="otl-table">
+                          <thead>
+                            <tr>
+                              <th>{isZh ? '成交时间 (北京)' : 'Time (UTC+8)'}</th>
+                              <th>{isZh ? '合约标的' : 'Symbol'}</th>
+                              <th>{isZh ? '开平动作' : 'Action'}</th>
+                              <th className="text-right">{isZh ? '成交数量' : 'Qty'}</th>
+                              <th className="text-right">{isZh ? '成交均价' : 'Avg Price'}</th>
+                              <th className="text-right">{isZh ? '已实现盈亏' : 'Realized PnL'}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {item.recent_orders.map((ord, idx) => (
+                              <tr key={`${ord.order_time_ms}-${ord.symbol}-${idx}`}>
+                                <td className="whitespace-nowrap text-[var(--fg-2)]">{ord.time_bj}</td>
+                                <td className="whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-2">
+                                    <InstrumentMark instrument={ord.symbol} exchange="BINANCE" />
+                                    <b>{ord.symbol}</b>
+                                    <span className="text-[13px] text-[var(--fg-3)]">
+                                      {ord.order_type === 'MARKET'
+                                        ? isZh
+                                          ? '市价'
+                                          : 'Market'
+                                        : isZh
+                                          ? '限价'
+                                          : 'Limit'}
+                                    </span>
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap font-medium">
+                                  {isZh ? ord.action_zh : ord.action_en || ord.action_zh}
+                                </td>
+                                <td className="text-right whitespace-nowrap sensitive">{ord.executed_qty}</td>
+                                <td className="text-right whitespace-nowrap">{fmtPrice(ord.avg_price)}</td>
+                                <td
+                                  className={`text-right font-semibold whitespace-nowrap sensitive ${
+                                    Math.abs(ord.realized_pnl) > 0.005 ? pnlTone(ord.realized_pnl) : 'text-[var(--fg-3)]'
+                                  }`}
+                                >
+                                  {Math.abs(ord.realized_pnl) > 0.005 ? cur.signedMoney(ord.realized_pnl) : '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </AnimatedCollapse>
                   </div>
-                </AnimatedCollapse>
-              </section>
+                  <WatcherClosedPositions item={item} isZh={isZh} />
+                </div>
+              </article>
             )
           })}
         </div>

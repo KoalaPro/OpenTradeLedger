@@ -1712,3 +1712,9 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   .otl-trade-row-time { max-width: 16ch; }
   .otl-trades-table td:last-child > div + div { max-width: 13ch; margin-left: auto; }
 }
+
+/* Wide trader cards keep active positions beside the trader’s own close history. */
+.otl-watcher-card { container: watcher / inline-size; }
+@container watcher (min-width: 56rem) {
+  .otl-watcher-body { grid-template-columns: minmax(0, 1fr) min(46%, 38rem); }
+}

@@ -237,6 +237,12 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     </CurrencyProvider></I18nProvider>)
     const first = await screen.findByRole('article', { name: 'First' })
     const second = screen.getByRole('article', { name: 'Second' })
+    for (const [card, name] of [[first, 'First'], [second, 'Second']] as const) {
+      expect(screen.getAllByRole('heading', { name })).toHaveLength(1)
+      expect(card.querySelector('dl')?.textContent).toContain('带单保证金余额')
+      expect(card.textContent).toContain('当前持仓')
+      expect(card.querySelector('h4')?.textContent).toBe('近 14 天平仓记录')
+    }
     const a = first.querySelector('details')!
     const b = second.querySelector('details')!
     expect(a.querySelector('summary')!.textContent).toContain('+8.25 U')

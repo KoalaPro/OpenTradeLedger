@@ -11,7 +11,7 @@ function beijingTime(ms: number) {
 const quantity = new Intl.NumberFormat('en-US', {maximumFractionDigits: 12})
 const formatNumber = (n: number | null) => n == null ? '—' : quantity.format(n)
 
-function TraderCloses({ item, isZh }: { item: CopyWatcherTargetItem; isZh: boolean }) {
+export function WatcherClosedPositions({ item, isZh }: { item: CopyWatcherTargetItem; isZh: boolean }) {
   const [showAll, setShowAll] = useState(false)
   const currency = useCurrency()
   const summary = item.close_summary
@@ -22,18 +22,28 @@ function TraderCloses({ item, isZh }: { item: CopyWatcherTargetItem; isZh: boole
     </span>
   )
   return (
-    <article aria-label={item.nickname} className="min-w-0 self-start overflow-hidden rounded-lg border border-[var(--border)]">
-      <header className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2">
-        <h4 className="text-[14px] font-semibold">{item.nickname}</h4>
-        {summary && <span className="text-[12px] text-[var(--fg-3)]">{isZh ? '平仓总收益' : 'Settled PnL'} {pnl(summary.pnl_usd)}</span>}
+    <section aria-labelledby={`closed-title-${item.portfolio_id}`} className="min-w-0 self-start rounded-lg border border-[var(--border)]">
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-lg bg-[var(--surface-2)] px-3 py-2">
+        <div>
+          <h4 id={`closed-title-${item.portfolio_id}`} className="text-[14px] font-semibold">
+            {isZh ? '近 14 天平仓记录' : 'Closed positions over 14 days'}
+          </h4>
+          {summary && <span className="text-[11px] text-[var(--fg-3)]">
+            {isZh ? `${positions.length} 个已平仓仓位 · 北京时间` : `${positions.length} closed positions · UTC+8`}
+          </span>}
+        </div>
+        {summary && <div className="text-right">
+          <span className="block text-[11px] text-[var(--fg-3)]">{isZh ? '平仓总收益' : 'Settled PnL'}</span>
+          {pnl(summary.pnl_usd)}
+        </div>}
       </header>
       {summary && (!item.enabled || item.trade_stale || item.probe_error) && (
-        <p className="px-3 pb-2 text-[12px] text-[var(--fg-3)]">
+        <p className="px-3 py-2 text-[12px] text-[var(--fg-3)]">
           {isZh ? '上次平仓快照' : 'Last close snapshot'} {item.trade_updated_at_ms ? beijingTime(item.trade_updated_at_ms) : ''}
         </p>
       )}
       {positions.length === 0 && (
-        <p className="px-3 pb-3 text-[12px] text-[var(--fg-3)]">{summary
+        <p className="px-3 py-3 text-[12px] text-[var(--fg-3)]">{summary
           ? (isZh ? '这段时间没有已平仓仓位' : 'No settled positions in this period')
           : (isZh ? '尚未取得平仓历史' : 'Close history unavailable')}</p>
       )}
@@ -85,20 +95,6 @@ function TraderCloses({ item, isZh }: { item: CopyWatcherTargetItem; isZh: boole
           {showAll ? (isZh ? '收起其余仓位' : 'Show fewer positions') : (isZh ? `查看其余 ${positions.length - 2} 个仓位` : `Show ${positions.length - 2} more positions`)}
         </button>
       )}
-    </article>
-  )
-}
-
-export function WatcherClosedPositions({ items, isZh }: { items: CopyWatcherTargetItem[]; isZh: boolean }) {
-  return (
-    <section aria-label={isZh ? '近 14 天平仓记录' : 'Closed positions over 14 days'} className="px-5 py-4">
-      <h3 className="t-h2 mb-1">{isZh ? '近 14 天平仓记录' : 'Closed positions over 14 days'}</h3>
-      <p className="mb-3 text-[12px] text-[var(--fg-3)]">{isZh
-        ? '每行显示一个仓位的结算收益，点开查看逐笔平仓订单。时间均为北京时间。'
-        : 'Each row shows the settled PnL for one position. Expand it to see exit orders. Times are UTC+8.'}</p>
-      <div className={`grid grid-cols-1 items-start gap-3 ${items.length > 1 ? 'lg:grid-cols-2' : ''}`}>
-        {items.map(item => <TraderCloses key={item.portfolio_id} item={item} isZh={isZh} />)}
-      </div>
     </section>
   )
 }
