@@ -568,7 +568,7 @@ def test_ambiguous_exit_orders_do_not_mix_positions_or_traders(feed):
 
 def test_revised_anonymous_order_and_later_id_are_one_trade(feed):
     feed.add()
-    leg = fill(feed.at + 1, "0.02", "SELL", "LONG")
+    leg = fill(feed.at + 1, "0.02", "BUY", "LONG")
     feed.orders[A].append(leg)
     feed.poll()
     leg.update(executedQty="0.03", avgPrice="91000", totalPnl="2")
@@ -578,7 +578,7 @@ def test_revised_anonymous_order_and_later_id_are_one_trade(feed):
     feed.poll()
     assert len(feed.pushes) == 1
     assert feed.service.get_status()["items"][0]["recent_orders"][0]["executed_qty"] == 0.03
-    feed.orders[A].append(fill(feed.at + 2, "0.03", "SELL", "LONG"))
+    feed.orders[A].append(fill(feed.at + 2, "0.03", "BUY", "LONG"))
     feed.poll()
     assert len(feed.pushes) == 2
 
@@ -586,11 +586,11 @@ def test_revised_anonymous_order_and_later_id_are_one_trade(feed):
 def test_same_ms_order_inserted_before_a_revised_peer_keeps_its_own_amount(feed):
     feed.add()
     at = feed.at + 1
-    first = fill(at, "0.02", "SELL", "LONG")
-    second = fill(at, "0.04", "SELL", "LONG")
+    first = fill(at, "0.02", "BUY", "LONG")
+    second = fill(at, "0.04", "BUY", "LONG")
     feed.orders[A] += [first, second]
     feed.poll()
-    third = fill(at, "0.06", "SELL", "LONG", orderId="new")
+    third = fill(at, "0.06", "BUY", "LONG", orderId="new")
     first["avgPrice"] = "90123"
     feed.orders[A][-2:] = [third, second, first]
     feed.poll()
@@ -608,7 +608,7 @@ def test_legacy_hash_cursor_accepts_correction_without_hiding_late_order(feed):
         return hashlib.sha256(json.dumps(fields).encode()).hexdigest() + ":1"
 
     feed.add()
-    old = fill(feed.at + 3, "0.02", "SELL", "LONG")
+    old = fill(feed.at + 3, "0.02", "BUY", "LONG")
     feed.orders[A].append(old)
     feed.poll()
     state = feed.store.get_meta(WATCHER_META_KEY)
@@ -616,7 +616,7 @@ def test_legacy_hash_cursor_accepts_correction_without_hiding_late_order(feed):
     feed.store.set_meta(WATCHER_META_KEY, state)
     feed.restart()
     old.update(executedQty="0.06", orderId="later-id")
-    feed.orders[A].append(fill(feed.at + 2, "0.08", "SELL", "LONG"))
+    feed.orders[A].append(fill(feed.at + 2, "0.08", "BUY", "LONG"))
     feed.poll()
     feed.poll()
     assert len(feed.pushes) == 2 and "数量 0.08 " in feed.pushes[-1][2]
@@ -651,7 +651,7 @@ def test_two_similar_real_fills_show_milliseconds_and_quantity(feed):
     feed.add()
     at = (feed.at // 1000 + 1) * 1000
     for offset, quantity in ((121, "0.010000011"), (122, "0.010000022")):
-        feed.orders[A].append(fill(at + offset, quantity, "SELL", "LONG"))
+        feed.orders[A].append(fill(at + offset, quantity, "BUY", "LONG"))
         feed.poll()
         body = feed.pushes[-1][2]
         assert f".{offset})" in body and f"数量 {quantity} " in body
@@ -675,3 +675,70 @@ def test_retry_of_old_pending_alert_acquires_a_stable_bark_id(feed):
         pending = feed.store.get_meta(WATCHER_META_KEY)["snapshots"][A]["pending_trades"]
         ids.append(pending[0]["bark_params"].get("id"))
     assert ids[0] and ids[0] == ids[1]
+
+
+def test_fragmented_reductions_then_receipt_generate_two_alerts_per_position(feed):
+    now = int(time.time() * 1000)
+    feed.add()
+    for i in range(1, 16):
+        feed.orders[A].append(fill(now + i, ".0001", "SELL", "LONG", orderId=f"reduce-{i}"))
+        if i == 8:
+            feed.restart()
+        feed.poll()
+    assert len(feed.pushes) == 1 and "首次减仓" in feed.pushes[0][1]
+    # A larger add on the same side does not start a new position.
+    feed.orders[A].append(fill(now + 16, ".01"))
+    feed.orders[A].append(fill(now + 17, ".0001", "SELL", "LONG"))
+    feed.poll()
+    assert len(feed.pushes) == 2 and "开多" in feed.pushes[-1][1]
+    receipt = dict(symbol="BTCUSDT", side="Long", status="All Closed", positionId="one",
+                   opened=feed.at, closed=now + 18, closedVolume=".02", avgClosePrice="90000", closingPnl="2.12")
+    feed.closed_positions[A] = [receipt]
+    feed.poll()
+    assert len(feed.pushes) == 3 and "全部平仓" in feed.pushes[-1][1] and "+2.12" in feed.pushes[-1][2]
+    feed.restart()
+    feed.closed_positions[A][0].update(closingPnl="2.15", updateTime=now + 19)
+    feed.orders[A].append(fill(now + 5, ".0002", "SELL", "LONG", orderId="late"))
+    feed.poll()
+    assert len(feed.pushes) == 3
+    feed.orders[A].append(fill(now + 21, ".001", "SELL", "LONG"))
+    feed.poll()
+    assert len(feed.pushes) == 4 and "首次减仓" in feed.pushes[-1][1]
+
+
+def test_settlement_arrives_while_orders_unavailable_and_retries_once(feed):
+    feed.add()
+    t = int(time.time() * 1000)
+    feed.closed_positions[A] = [dict(symbol="BTCUSDT", side="Long", status="All Closed", positionId="receipt",
+                                     opened=feed.at, closed=t, closingPnl="-12.34")]
+    feed.fail_history.add(A)
+    feed.reject.add("binance-copy-trade")
+    row = feed.poll()[A]
+    assert row["trade_stale"] is True and row["close_summary"]["pnl_usd"] == -12.34
+    assert len(feed.pushes) == 1 and "全部平仓" in feed.pushes[0][1]
+    feed.restart()
+    feed.reject.clear()
+    feed.poll()
+    feed.fail_history.clear()
+    feed.poll()
+    assert [p[3] for p in feed.pushes] == [503, 200]
+    assert feed.pushes[0][:3] == feed.pushes[1][:3]
+
+
+def test_reductions_are_independent_across_traders_sides_and_upgrade(feed):
+    from opentradeledger.core.copy_watcher import WATCHER_META_KEY
+
+    feed.add(A + " " + B)
+    for pid in (A, B):
+        feed.orders[pid].append(fill(feed.at + 1, ".001", "SELL", "LONG"))
+        feed.orders[pid].append(fill(feed.at + 1, ".002", "BUY", "SHORT"))
+    feed.poll()
+    assert len(feed.pushes) == 4
+    state = feed.store.get_meta(WATCHER_META_KEY)
+    for pid in (A, B):
+        state["snapshots"][pid].pop("close_alerts")
+        feed.orders[pid].append(fill(feed.at + 3, ".003", "SELL", "LONG"))
+    feed.store.set_meta(WATCHER_META_KEY, state)
+    feed.restart()
+    feed.poll()
+    assert len(feed.pushes) == 4

@@ -565,8 +565,8 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
               />
               <span>
                 {isZh
-                  ? '带单员新开仓 / 平仓时推送信号（盯盘跟单）'
-                  : 'Chime alert on new open / close trades'}
+                  ? '调仓提醒：开仓、首次减仓和全部平仓'
+                  : 'Notify on opens, the first reduction and the final close'}
               </span>
             </label>
           </div>

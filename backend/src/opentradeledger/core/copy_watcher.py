@@ -14,7 +14,7 @@ import base64
 from collections import Counter, defaultdict
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
@@ -67,6 +67,14 @@ DEFAULT_HTTP_HEADERS = {
 
 class CopyWatcherError(RuntimeError):
     """Raised when public copy-trading probing fails."""
+
+
+class IncompleteOrderHistory(CopyWatcherError):
+    """The position endpoint succeeded even though detailed orders are unavailable."""
+
+    def __init__(self, reason: str, settlements: dict):
+        super().__init__(reason)
+        self.settlements = settlements
 
 
 def _public_number(value: Any) -> float | None:
@@ -128,6 +136,7 @@ class LeadOrderRecord:
     avg_price: float
     realized_pnl: float
     order_id: str = ""
+    one_way_reduction: bool = False
 
 
 @dataclass(frozen=True)
@@ -583,7 +592,10 @@ class PublicCopyWatcherClient:
                 if side_up in ("LONG", "SHORT", "BOTH", "") and closed_ts > latest_symbol_closed_ms.get(sym, 0):
                     latest_symbol_closed_ms[sym] = closed_ts
 
-        raw_orders = await self._order_history(pid, start_ms, cur_ms)
+        try:
+            raw_orders = await self._order_history(pid, start_ms, cur_ms)
+        except CopyWatcherError as exc:
+            raise IncompleteOrderHistory(str(exc), close_summary(pos_list, [], start_ms, cur_ms)) from exc
 
         parsed_orders: list[LeadOrderRecord] = []
         for o in raw_orders:
@@ -619,10 +631,10 @@ class PublicCopyWatcherClient:
 
         parsed_orders.sort(key=lambda r: r.order_time_ms, reverse=True)
 
-        asc_orders = list(reversed(parsed_orders))
         ledgers: dict[tuple[str, str], list[float]] = {}
         both_ledgers: dict[str, list[float]] = {}
-        for rec in asc_orders:
+        for index in reversed(range(len(parsed_orders))):
+            rec = parsed_orders[index]
             if rec.position_side in ("LONG", "SHORT"):
                 key = (rec.symbol, rec.position_side)
                 if rec.order_time_ms <= latest_all_closed_ms.get(key, 0):
@@ -653,6 +665,8 @@ class PublicCopyWatcherClient:
                 delta = rec.executed_qty if rec.side == "BUY" else -rec.executed_qty
                 cur_net = st_b[0]
                 cur_avg = st_b[1]
+                if cur_net * delta < 0:
+                    parsed_orders[index] = replace(rec, one_way_reduction=True)
                 if abs(cur_net) <= 1e-9:
                     st_b[0] = delta
                     st_b[1] = rec.avg_price
@@ -1239,6 +1253,8 @@ class CopyWatcherService:
                     existing_by_id[pid] = row
 
                 snap_dict = self._snapshot(snap, act, snapshots.get(pid, {}), now_ms, history_error=history_error)
+                if "close_alerts" not in snap_dict:
+                    snap_dict["close_alerts"] = self._close_cursor(previous, initial["watermarks"].get(pid, {}), now_ms)
                 snapshots[pid] = snap_dict
                 added_rows.append(snap_dict)
 
@@ -1304,7 +1320,9 @@ class CopyWatcherService:
                 if enabled is False or slot_alert is False:
                     previous.pop("slot_pending", None)
                 if (enabled is True and not t.get("enabled", True)) or (trade_alert is True and not t.get("trade_alert", True)):
-                    state["watermarks"][pid] = {"floor_ms": int(time.time() * 1000), "seen": {}}
+                    resumed = int(time.time() * 1000)
+                    state["watermarks"][pid] = {"floor_ms": resumed, "seen": {}}
+                    previous["close_alerts"] = self._close_cursor({}, {}, resumed)
                 if enabled is not None:
                     t["enabled"] = bool(enabled)
                 if slot_alert is not None:
@@ -1418,6 +1436,119 @@ class CopyWatcherService:
         return messages
 
     @staticmethod
+    def _receipt_key(pos: dict) -> str:
+        # Fallback IDs in older snapshots include the mutable settlement time.
+        identity = str(pos["id"])
+        prefix, sep, rest = identity.partition(":")
+        opened = rest.partition(":")[0]
+        if sep and prefix == pos["side"] and opened.isdecimal() and int(opened) > 0:
+            identity = f"opened-{opened}"
+        return f"{pos['symbol']}:{pos['side']}:{identity}"
+
+    @staticmethod
+    def _close_cursor(previous: dict, order_cursor: dict | None, start_ms: int) -> dict:
+        if "close_alerts" in previous:
+            return previous["close_alerts"]
+        # An upgraded target may already have alerted for dozens of reductions.
+        # Seed it from its durable order cursor, including orders outside the 15-row preview.
+        receipts = (previous.get("close_summary") or {}).get("positions", [])
+        settled = {CopyWatcherService._receipt_key(p): p["closed_at_ms"] for p in receipts}
+        last_close = {}
+        for p in receipts:
+            key = (p["symbol"], p["side"])
+            last_close[key] = max(last_close.get(key, 0), p["closed_at_ms"])
+        reductions = {}
+        for group in (order_cursor.get("buckets", {}) if isinstance(order_cursor, dict) else {}):
+            at, symbol, direction, side, _ = group.split(":", 4)
+            if (side, direction) in (("LONG", "SELL"), ("SHORT", "BUY")) and int(at) > last_close.get((symbol, side), 0):
+                key = f"{symbol}:{side}"
+                reductions[key] = min(reductions.get(key, int(at)), int(at))
+        return {"since_ms": previous.get("trade_updated_at_ms") or start_ms, "settled": settled, "reductions": reductions}
+
+    @staticmethod
+    def _exit_side(order: LeadOrderRecord) -> str:
+        side = "LONG" if order.side == "SELL" else "SHORT"
+        if order.position_side == side or (order.position_side == "BOTH" and (order.one_way_reduction or order.realized_pnl)):
+            return side
+        return ""
+
+    def _position_messages(
+        self, snap: PortfolioSlotSnapshot, summary: dict, act: LeadTradeActivity | None,
+        fresh: Sequence[tuple[LeadOrderRecord, str]], cursor: dict, wall_ms: int,
+    ) -> list[dict]:
+        settled = cursor["settled"]
+        reductions = cursor["reductions"]
+        cutoff = wall_ms - ORDER_HISTORY_WINDOW_MS
+        closed_through = {}
+        for identity, closed in list(settled.items()):
+            if closed < cutoff:
+                del settled[identity]
+                continue
+            key = ":".join(identity.split(":", 2)[:2])
+            closed_through[key] = max(closed_through.get(key, 0), closed)
+        messages = []
+        ended_reductions = cursor.setdefault("recheck_after_close", {})
+        for pos in reversed(summary["positions"]):
+            side, symbol, closed = pos["side"], pos["symbol"], pos["closed_at_ms"]
+            key = f"{symbol}:{side}"
+            identity = self._receipt_key(pos)
+            new = identity not in settled and closed >= cursor["since_ms"]
+            settled[identity] = max(settled.get(identity, 0), closed)
+            closed_through[key] = max(closed_through.get(key, 0), closed)
+            if key in reductions and reductions[key] <= closed:
+                reductions.pop(key)
+                ended_reductions[key] = closed
+            if not new:
+                continue
+            label = {"LONG": "多仓", "SHORT": "空仓"}.get(side, "仓位")
+            parts = []
+            if pos["qty"] is not None:
+                parts.append(f"累计平仓数量 {Decimal(str(pos['qty'])):f}")
+            if pos["avg_close_price"] is not None:
+                parts.append(f"平仓均价 {_fmt_smart_price(pos['avg_close_price'])}")
+            if pos["orders_complete"]:
+                parts.append(f"{len(pos['orders'])} 笔平仓")
+            parts.append(f"结算收益 {pos['pnl_usd']:+,.2f} U" if pos["pnl_usd"] is not None else "结算收益未公开")
+            parts.append(_fmt_bj_ms(closed))
+            bark_id = hashlib.sha256(f"copy-settlement:{snap.portfolio_id}:{identity}".encode()).hexdigest()
+            messages.append({
+                "title": f"📊 {snap.nickname} {symbol} {label}全部平仓",
+                "body": "｜".join(parts),
+                "url": snap.app_deeplink,
+                "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
+            })
+
+        if act is None:
+            return messages
+        # A late receipt can split a series of reductions that was previously
+        # treated as a single position. Recover the first exit of the reopened side.
+        candidates = list(fresh)
+        if ended_reductions:
+            fresh_orders = {order for order, _ in fresh}
+            for order in reversed(act.orders):
+                side = self._exit_side(order)
+                key = f"{order.symbol}:{side}"
+                if key in ended_reductions and order.order_time_ms > closed_through.get(key, ended_reductions[key]):
+                    if order not in fresh_orders:
+                        candidates.append((order, f"reopened:{_order_group(order)}:{order.order_id}"))
+                    del ended_reductions[key]
+            ended_reductions.clear()
+            candidates.sort(key=lambda pair: pair[0].order_time_ms)
+        ordinary = []
+        for order, event_key in candidates:
+            side = self._exit_side(order)
+            if not side:
+                ordinary.append((order, event_key))
+                continue
+            key = f"{order.symbol}:{side}"
+            if key in reductions or order.order_time_ms <= closed_through.get(key, 0):
+                continue
+            reductions[key] = order.order_time_ms
+            first = replace(order, position_side=side, action_zh="首次减仓（多）" if side == "LONG" else "首次减仓（空）")
+            ordinary.append((first, event_key))
+        return messages + self._trade_messages(snap, act, ordinary)
+
+    @staticmethod
     def _target(state: dict, original: dict) -> dict | None:
         return next(
             (
@@ -1459,6 +1590,18 @@ class CopyWatcherService:
     @staticmethod
     def _bind_pending(row: dict, destination: str, wall_ms: int, cooldown_sec: float) -> None:
         if row.get("pending_destination") == destination:
+            if "close_alerts" not in row and row.get("pending_trades"):
+                # Collapse old per-poll exit messages before the first retry after upgrade.
+                kept, exit_groups = [], set()
+                for message in row["pending_trades"]:
+                    words = str(message.get("title", "")).rsplit(" ", 2)
+                    if len(words) == 3 and words[-1] in ("平多", "平空"):
+                        group = tuple(words[-2:])
+                        if group in exit_groups:
+                            continue
+                        exit_groups.add(group)
+                    kept.append(message)
+                row["pending_trades"] = kept
             for message in row.get("pending_trades", []):
                 params = message.setdefault("bark_params", {})
                 if not params.get("id"):
@@ -1514,11 +1657,15 @@ class CopyWatcherService:
             return None
         act = None
         history_error = None
+        settlements = None
         if due:
             self._last_trade_poll_mono[pid] = now
             try:
                 act = await client.fetch_trade_activity(pid, now_ms=wall_ms)
+                settlements = act.close_summary
             except Exception as exc:
+                if isinstance(exc, IncompleteOrderHistory):
+                    settlements = exc.settlements
                 history_error = humanize_watcher_error(exc)
                 logger.debug("Trade activity fetch failed for %s: %s", pid, exc)
 
@@ -1533,13 +1680,26 @@ class CopyWatcherService:
             snap, act, state["snapshots"].get(pid, {}), wall_ms, history_error=history_error
         )
         self._bind_pending(row, destination, wall_ms, cooldown_sec)
-        if act is not None:
-            cursor, fresh = _advance_cursor(
-                state["watermarks"].get(pid), act.orders, wall_ms, state["snapshots"].get(pid, {}).get("recent_orders", [])
-            )
-            state["watermarks"][pid] = cursor
+        if settlements is not None:
+            previous = state["snapshots"].get(pid, {})
+            if act is None:
+                cached = {self._receipt_key(p): p for p in (previous.get("close_summary") or {}).get("positions", [])}
+                for pos in settlements["positions"]:
+                    old = cached.get(self._receipt_key(pos))
+                    if old and old["qty"] == pos["qty"] and old["closed_at_ms"] == pos["closed_at_ms"]:
+                        pos.update(orders=old["orders"], orders_complete=old["orders_complete"])
+                row["close_summary"] = settlements
+            close_cursor = self._close_cursor(previous, state["watermarks"].get(pid), current.get("added_at_ms", wall_ms))
+            row["close_alerts"] = close_cursor
+            fresh = []
+            if act is not None:
+                cursor, fresh = _advance_cursor(
+                    state["watermarks"].get(pid), act.orders, wall_ms, state["snapshots"].get(pid, {}).get("recent_orders", [])
+                )
+                state["watermarks"][pid] = cursor
+            messages = self._position_messages(snap, settlements, act, fresh, close_cursor, wall_ms)
             if enabled and has_bark and current.get("trade_alert", True):
-                row.setdefault("pending_trades", []).extend(self._trade_messages(snap, act, fresh))
+                row.setdefault("pending_trades", []).extend(messages)
         if not (enabled and has_bark and current.get("trade_alert", True)):
             row.pop("pending_trades", None)
         slot_due = (
