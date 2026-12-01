@@ -48,6 +48,8 @@ export const zhCN = {
   range_7d: '7天',
 
   kpi_total_equity: '总净资产',
+  kpi_fiat_buys: '累计法币买入',
+  kpi_fiat_buys_hint: '按币安、Gate 和 OKX 已记录的法币买入合计，跨账户转账不重复计入。',
   kpi_net_principal: '净投入本金',
   kpi_whole_pnl: '全账户净盈亏',
   kpi_reconciled_zero: '闭环对账 · 0.00 误差',

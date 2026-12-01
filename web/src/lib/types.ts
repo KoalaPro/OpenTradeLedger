@@ -175,6 +175,7 @@ export interface ExchangeSummary {
   error_reason_zh?: string
   warnings?: string[]
   equity_usd: number
+  fiat_buy_usd?: number | null
   net_principal_usd: number
   net_pnl_usd: number
   available_margin_usd: number
@@ -281,6 +282,7 @@ export interface DashboardData {
     net_pnl_known?: boolean
     total_fee_known?: boolean
     total_equity_usd: number
+    fiat_buy_usd?: number | null
     net_principal_usd: number
     whole_net_pnl_usd: number
     range_whole_net_pnl_usd?: number

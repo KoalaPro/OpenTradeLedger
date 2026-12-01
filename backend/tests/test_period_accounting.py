@@ -170,3 +170,73 @@ async def test_okx_funding_bills_fetch_previous_page_by_timestamp():
     )) as http:
         adapter = OkxReadOnlyClient(api_key="local", api_secret="local", passphrase="local", client=http, page_limit=1)
         assert await adapter.get_asset_bills() == [latest, interest]
+
+
+@pytest.mark.asyncio
+async def test_okx_upgrade_backfills_fiat_purchases_and_preserves_them_on_resync(tmp_path):
+    import httpx
+    from opentradeledger.adapters.okx.client import OkxReadOnlyClient
+    from opentradeledger.adapters.okx.sync import sync_okx_venue
+
+    store = LedgerStore(tmp_path)
+    store.upsert_plugin_snapshot("okx", {"_contract_history_backfilled": True, "asset_bills": []})
+
+    def bill(identifier, kind, change):
+        return {"billId": identifier, "type": kind, "ccy": "USDT", "balChg": change, "ts": str(stamp("03-14"))}
+
+    withdrawal = bill("33", "2", "-72")
+    purchase = bill("32", "117", "29")
+    older = bill("31", "117", "43")
+    archived = {None: [withdrawal, purchase], "32": [older]}
+    cursors = []
+    archive_available = False
+
+    def respond(request):
+        path = request.url.path
+        data = []
+        if path.endswith("/asset/bills-history"):
+            if not archive_available:
+                return httpx.Response(200, json={"code": "51000", "msg": "archive unavailable"})
+            assert request.url.params["pagingType"] == "2"
+            cursor = request.url.params.get("after")
+            cursors.append(cursor)
+            data = archived.get(cursor, [])
+        elif path.endswith("/asset/bills"):
+            data = [purchase]
+        elif path.endswith("/asset/withdrawal-history"):
+            data = [{"wdId": "out", "ccy": "USDT", "amt": "72", "fee": "0", "state": "2"}]
+        elif path.endswith("/account/balance"):
+            data = [{"totalEq": "0", "details": []}]
+        return httpx.Response(200, json={"code": "0", "data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = OkxReadOnlyClient(api_key="test", api_secret="test", passphrase="test", client=http, page_limit=2)
+        await sync_okx_venue(client, store, now_s=1)
+        assert store.venue_scope("okx").get_kv("snapshot").get("_funding_history_backfilled") is False
+        archive_available = True
+        await sync_okx_venue(client, store, now_s=2)
+        assert cursors == [None, "32"]
+        await sync_okx_venue(client, store, now_s=3)
+    snap = store.venue_scope("okx").get_kv("snapshot")
+    assert snap["_funding_history_backfilled"]
+    assert sorted(row["billId"] for row in snap["asset_bills"]) == ["31", "32", "33"]
+    service = LedgerService(store, CredentialVault(tmp_path), build_default_registry())
+    dash = service.get_dashboard()
+    for item in (dash["summary"], *dash["exchanges"]):
+        assert item["fiat_buy_usd"] == 72
+        assert item["net_principal_usd"] == 0
+
+
+def test_only_settled_positive_fiat_orders_increase_cumulative_purchases(ledger):
+    snap = ledger.store.venue_scope("okx").get_kv("snapshot")
+    snap["asset_bills"] = [
+        {"billId": str(i), "ccy": "USDT", "type": kind, "balChg": change}
+        for i, (kind, change) in enumerate([
+            ("116", "-35"), ("118", "35"), ("117", "75"), ("117", "-20"),
+            ("130", "140"), ("1", "10000"),
+        ])
+    ]
+    ledger.store.upsert_plugin_snapshot("okx", snap, merge_history=False)
+    dash = ledger.get_dashboard()
+    assert dash["summary"]["fiat_buy_usd"] == 75
+    assert dash["summary"]["net_principal_usd"] == 10055

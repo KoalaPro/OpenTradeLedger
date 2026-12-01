@@ -856,6 +856,8 @@ class LedgerService:
 
         # 3. Whole-account totals & closed-loop reconciliation (`0.00` residual)
         total_equity = round(sum(float(ex["equity_usd"]) for ex in exchanges), 2)
+        recorded_buys = [dec(ex["fiat_buy_usd"]) for ex in exchanges if ex.get("fiat_buy_usd") is not None]
+        total_fiat_buys = f2(sum(recorded_buys), 2) if recorded_buys else None
         total_principal = round(sum(float(ex["net_principal_usd"]) for ex in exchanges), 2)
         whole_net = round(sum(float(ex["net_pnl_usd"]) for ex in exchanges), 2)
 
@@ -1204,6 +1206,7 @@ class LedgerService:
             "available_symbols": sorted({t["symbol"] for t in all_trades_unfiltered if t.get("symbol")}),
             "summary": {
                 "total_equity_usd": total_equity,
+                "fiat_buy_usd": total_fiat_buys,
                 "net_principal_usd": total_principal,
                 "whole_net_pnl_usd": whole_net,
                 "range_whole_net_pnl_usd": range_whole_net,

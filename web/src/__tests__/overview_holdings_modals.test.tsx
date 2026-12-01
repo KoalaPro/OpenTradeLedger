@@ -422,3 +422,18 @@ it('counts a promoted stock token and wallet-only dust once, excluding unknown c
   expect(breakdown.getByText(/ANT\/USDC/)).toBeTruthy()
   expect(breakdown.queryByText(/UNKNOWN/)).toBeNull()
 })
+
+it('shows recorded fiat purchases alongside net principal before opening the account breakdown', () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const data = { ...sample, summary: { ...sample.summary, fiat_buy_usd: 3210.75 },
+    exchanges: [{ ...sample.exchanges[0], fiat_buy_usd: 3210.75 }] }
+  render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
+  const kpi = screen.getByTestId('kpi-equity')
+  expect(kpi.textContent).toContain('累计法币买入')
+  expect(within(kpi).getByText(/3,210.75/).closest('.sensitive')).toBeTruthy()
+  expect(kpi.textContent).toContain('7,809.78')
+  fireEvent.click(kpi)
+  const drawer = within(screen.getByTestId('equity-drawer'))
+  expect(drawer.getByRole('columnheader', {name: '累计法币买入'})).toBeTruthy()
+  expect(drawer.getAllByText('3,210.75')).toHaveLength(2)
+})

@@ -813,9 +813,10 @@ def _reconcile_binance_principal(
     pm_transfer_usd: Decimal,
     px_by_day: Mapping[str, Decimal],
     dated_bnb: Sequence[tuple[str, Decimal]],
-) -> Decimal:
+) -> tuple[Decimal, Decimal]:
+    fiat_buy_usd = Decimal("0")
     if not binance_cashflows:
-        return max(Decimal("0"), pm_transfer_usd)
+        return max(Decimal("0"), pm_transfer_usd), fiat_buy_usd
 
     inflow_usd = Decimal("0")
     outflow_usd = Decimal("0")
@@ -836,7 +837,10 @@ def _reconcile_binance_principal(
         amt = dec(cf.get("amount"))
         ts_s = norm_sec(cf.get("time_ms"))
         if tp in ("DEPOSIT", "C2C_BUY") and amt > 0:
-            inflow_usd += _asset_usd(asset, abs(amt), ts_s)
+            value = _asset_usd(asset, amt, ts_s)
+            inflow_usd += value
+            if tp == "C2C_BUY":
+                fiat_buy_usd += value
             has_ext_flow = True
         elif tp in ("WITHDRAW", "C2C_SELL") and amt > 0:
             outflow_usd += _asset_usd(asset, abs(amt), ts_s)
@@ -848,8 +852,8 @@ def _reconcile_binance_principal(
                 has_ext_flow = True
 
     if not has_ext_flow:
-        return max(Decimal("0"), pm_transfer_usd)
-    return max(Decimal("0"), inflow_usd - outflow_usd)
+        return max(Decimal("0"), pm_transfer_usd), fiat_buy_usd
+    return max(Decimal("0"), inflow_usd - outflow_usd), fiat_buy_usd
 
 
 def _build_binance_copy_trading(
@@ -1320,7 +1324,7 @@ def build_binance_venue_ledger(
     if not has_binance:
         return None
 
-    bn_principal_usd = _reconcile_binance_principal(
+    bn_principal_usd, fiat_buy_usd = _reconcile_binance_principal(
         binance_cashflows=binance_cashflows,
         spot_tickers=bn_spot_tickers,
         pm_transfer_usd=bn_meta["pm_transfer_usd"],
@@ -1596,6 +1600,7 @@ def build_binance_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": eq_2dp,
+            "fiat_buy_usd": f2(fiat_buy_usd, 2),
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(bn_eff_futures_eq, 2),

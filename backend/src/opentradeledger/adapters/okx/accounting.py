@@ -145,13 +145,19 @@ def build_okx_venue_ledger(
         for x in (snap.get("withdrawals") or [])
         if str(x.get("state") or "2") == "2"
     )
+    fiat_buy_usd = 0.0
     ext_asset_flow = 0.0
     for ab in snap.get("asset_bills") or []:
         ab_type = str(ab.get("type") or "").strip().lower()
         if ab_type in {"", "1", "2", "6", "transfer", "internal_transfer"}:
             continue
-        if any(tok in ab_type for tok in ("c2c", "p2p", "fiat", "otc", "uid", "sub")):
-            ext_asset_flow += _coin_usd(str(ab.get("ccy") or ""), float(ab.get("balChg") or 0.0))
+        # 117 is a fulfilled fiat order. Placing/cancelling a hold (116/118)
+        # does not establish a purchase. On-chain movements use the lists above.
+        if ab_type == "117" or any(tok in ab_type for tok in ("c2c", "p2p", "fiat", "otc", "uid", "sub")):
+            change = _coin_usd(str(ab.get("ccy") or ""), float(ab.get("balChg") or 0.0))
+            ext_asset_flow += change
+            if change > 0 and ab_type in {"117", "c2c_buy", "p2p_buy", "fiat_buy", "otc_buy"}:
+                fiat_buy_usd += change
     principal_usd = round(dep - wd + ext_asset_flow, 2)
 
     # Trading-account and funding-account bill types use different code tables.
@@ -405,6 +411,7 @@ def build_okx_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": equity_2dp,
+            "fiat_buy_usd": round(fiat_buy_usd, 2) if fiat_buy_usd or snap.get("_funding_history_backfilled") else None,
             "net_principal_usd": principal_usd,
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(okx_futures_equity_usd, 2),

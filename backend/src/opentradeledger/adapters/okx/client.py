@@ -54,6 +54,7 @@ OKX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/api/v5/trade/orders-history",
     "/api/v5/asset/balances",
     "/api/v5/asset/bills",
+    "/api/v5/asset/bills-history",
     "/api/v5/asset/deposit-history",
     "/api/v5/asset/withdrawal-history",
     "/api/v5/copytrading/current-subpositions",
@@ -84,6 +85,10 @@ def fill_key(row: dict) -> str:
 
 def bill_key(row: dict) -> str:
     return str(row.get("billId") or (row.get("instId"), row.get("ts"), row.get("subType"), row.get("balChg")))
+
+
+def funding_bill_key(row: dict) -> str:
+    return str(row.get("billId") or (row.get("ts"), row.get("type"), row.get("ccy"), row.get("balChg"), row.get("bal")))
 
 
 valid_funding_balances = partial(wallet_rows, names=("ccy",), amounts=("bal",))
@@ -392,11 +397,34 @@ class OkxReadOnlyClient:
             "/api/v5/asset/bills",
             {},
             cursor_fields=("ts",),
-            id_fn=lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('type')}_{r.get('balChg')}"),
+            id_fn=funding_bill_key,
             ts_field="ts",
             since_ms=since_ms,
             limit=limit,
         )
+
+    async def get_asset_bills_history(self, since_ms: int = 0) -> list[dict[str, Any]]:
+        params = {"pagingType": "2", "limit": str(self.page_limit)}
+        collected: dict[str, dict] = {}
+        cursors: set[str] = set()
+        while True:
+            page = await self.request_readonly("GET", "/api/v5/asset/bills-history", params)
+            for row in page:
+                if not isinstance(row, dict) or not row.get("billId"):
+                    raise OkxApiError("Missing bill ID in funding history")
+                collected[str(row["billId"])] = row
+            if len(page) < self.page_limit:
+                break
+            last = page[-1]
+            if since_ms and 0 < int(last.get("ts") or 0) < since_ms:
+                break
+            cursor = str(last["billId"])
+            if cursor in cursors:
+                raise OkxApiError("Funding history cursor did not advance")
+            cursors.add(cursor)
+            params["after"] = cursor
+            await asyncio.sleep(1)
+        return list(collected.values())
 
     async def get_deposit_history(self, limit: Optional[int] = None, since_ms: int = 0) -> list[dict[str, Any]]:
         return await self._paginate_after(
@@ -486,7 +514,9 @@ class OkxReadOnlyClient:
         recent = await contracts("bills", self._get_bills, since_ms=since_ms, archive=False)
         archive = await contracts("bills_archive", self._get_bills, since_ms=since_ms, archive=True)
         bills = list({bill_key(b): b for b in [*archive, *recent]}.values())
-        asset_bills = await _opt("asset_bills", self.get_asset_bills(since_ms=since_ms))
+        recent_assets = await _opt("asset_bills_recent", self.get_asset_bills(since_ms=since_ms))
+        archived_assets = await _opt("asset_bills_history", self.get_asset_bills_history(since_ms=since_ms))
+        asset_bills = list({funding_bill_key(row): row for row in [*archived_assets, *recent_assets]}.values())
         deposits = await _opt("deposits", self.get_deposit_history(since_ms=since_ms))
         withdrawals = await _opt("withdrawals", self.get_withdrawal_history(since_ms=since_ms))
         copy_positions = await _opt("copy_positions", self.get_copy_subpositions())

@@ -50,6 +50,8 @@ export const en: Record<MessageKey, string> = {
   range_7d: '7D',
 
   kpi_total_equity: 'Total Equity',
+  kpi_fiat_buys: 'Total Fiat Purchases',
+  kpi_fiat_buys_hint: 'Recorded fiat purchases on Binance, Gate and OKX. Excludes transfers between accounts.',
   kpi_net_principal: 'Net Principal',
   kpi_whole_pnl: 'Total Net PnL',
   kpi_reconciled_zero: 'Closed-loop · 0.00 drift',

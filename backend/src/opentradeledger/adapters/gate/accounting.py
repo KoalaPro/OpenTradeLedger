@@ -1676,6 +1676,7 @@ def build_gate_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": eq_2dp,
+            "fiat_buy_usd": f2(c2c_in_usd, 2),
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(gate_futures_equity_usd, 2),

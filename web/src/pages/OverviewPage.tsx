@@ -201,6 +201,9 @@ export function OverviewPage({
           value={cur.money(s.total_equity_usd)}
           sub={
             <>
+              <span className="block whitespace-nowrap" title={t('kpi_fiat_buys_hint')}>
+                {t('kpi_fiat_buys')} <strong className="sensitive">{s.fiat_buy_usd == null ? '—' : cur.money(s.fiat_buy_usd)}</strong>
+              </span>
               <span className="whitespace-nowrap">
                 {t('kpi_net_principal')} <span className="sensitive">{cur.money(s.net_principal_usd)}</span>
               </span>
@@ -392,6 +395,7 @@ export function OverviewPage({
                 </th>
                 <th className="text-right">{locale === 'en' ? 'Share' : '资产占比'}</th>
                 <th className="text-right">{locale === 'en' ? 'Available Margin' : '可用保证金'}</th>
+                <th className="text-right" title={t('kpi_fiat_buys_hint')}>{t('kpi_fiat_buys')}</th>
                 <th className="text-right">{t('kpi_net_principal')}</th>
                 <th className="text-right">{t('kpi_whole_pnl')}</th>
               </tr>
@@ -424,6 +428,9 @@ export function OverviewPage({
                       {cur.plainMoney(ex.available_margin_usd)}
                     </td>
                     <td className="text-right whitespace-nowrap text-[var(--fg-2)] sensitive">
+                      {ex.fiat_buy_usd == null ? '—' : cur.plainMoney(ex.fiat_buy_usd)}
+                    </td>
+                    <td className="text-right whitespace-nowrap text-[var(--fg-2)] sensitive">
                       {cur.plainMoney(ex.net_principal_usd)}
                     </td>
                     <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(ex.net_pnl_usd)}`}>
@@ -437,6 +444,7 @@ export function OverviewPage({
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.total_equity_usd)}</td>
                 <td className="text-right whitespace-nowrap">100.0%</td>
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(totalAvailableMargin)}</td>
+                <td className="text-right whitespace-nowrap sensitive">{s.fiat_buy_usd == null ? '—' : cur.plainMoney(s.fiat_buy_usd)}</td>
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.net_principal_usd)}</td>
                 <td className={`text-right whitespace-nowrap sensitive ${pnlTone(s.whole_net_pnl_usd)}`}>
                   {cur.signedPlainMoney(s.whole_net_pnl_usd)}

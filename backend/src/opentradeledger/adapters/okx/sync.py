@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.okx.client import (
-    CONTRACT_TYPES, bill_key, contract_type, fill_key, valid_funding_balances, validate_snapshot_funding,
+    CONTRACT_TYPES, bill_key, contract_type, fill_key, funding_bill_key, valid_funding_balances, validate_snapshot_funding,
 )
 from opentradeledger.core.venue_primitives import STABLECOINS
 
@@ -19,7 +19,7 @@ OKX_MERGE_SPECS = {
     "positions_history": lambda r: f"{r.get('posId')}_{r.get('uTime')}_{r.get('instId')}",
     "fills": fill_key,
     "bills": bill_key,
-    "asset_bills": lambda r: str(r.get("billId") or f"{r.get('ts')}_{r.get('type')}_{r.get('balChg')}"),
+    "asset_bills": funding_bill_key,
     "deposits": lambda r: str(r.get("depId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
     "withdrawals": lambda r: str(r.get("wdId") or r.get("txId") or f"{r.get('ts')}_{r.get('amt')}"),
     "copy_history": lambda r: str(r.get("subPosId") or f"{r.get('instId')}_{r.get('uTime')}"),
@@ -69,9 +69,9 @@ async def sync_okx_venue(
     # are needed here; a healthy response must always be able to replace that wallet.
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
-    # Pre-upgrade snapshots never fetched delivery contracts. Retry the full
-    # contract history after a failed stream, even if other streams advanced.
-    backfilled = existing_snap.get("_contract_history_backfilled")
+    # Older snapshots may lack delivery contracts or historical funding bills.
+    # Retry a full read until both kinds of history have been obtained.
+    backfilled = existing_snap.get("_contract_history_backfilled") and existing_snap.get("_funding_history_backfilled")
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if backfilled and not force_full else 0
     try:
         raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
@@ -86,6 +86,7 @@ async def sync_okx_venue(
     raw_snap["_contract_history_backfilled"] = not any(
         name.startswith(("positions_history_", "fills_", "bills_")) for name in failed
     )
+    raw_snap["_funding_history_backfilled"] = "asset_bills_history" not in failed
     for field in ("positions", "trade_fee"):
         for product in CONTRACT_TYPES:
             failed_key = f"{field}_{product.lower()}"

@@ -137,6 +137,7 @@ class ExchangeSummary(BaseModel):
     color_token: str
     connected: bool = True
     equity_usd: float = 0.0
+    fiat_buy_usd: float | None = None
     net_principal_usd: float = 0.0
     net_pnl_usd: float = 0.0
     available_margin_usd: float = 0.0
