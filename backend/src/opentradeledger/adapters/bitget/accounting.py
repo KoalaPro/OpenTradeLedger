@@ -70,6 +70,14 @@ def bitget_uta_equity(assets: Any) -> Decimal:
     return total
 
 
+def bitget_classic_equity(live: Mapping[str, Any]) -> Decimal:
+    balances = live.get("classic_balances") or []
+    if balances:
+        return sum((dec(row.get("usdtBalance")) for row in balances), Decimal(0))
+    return sum((dec(row.get("usdtEquity") or row.get("accountEquity"))
+                for row in live.get("futures_accounts") or []), Decimal(0))
+
+
 def extract_bitget_spot_prices(store: "LedgerStore") -> dict[str, float]:
     lb = store.venue_scope("bitget").get_kv("live_bundle", {}) or {}
     out: dict[str, float] = {}
@@ -1038,6 +1046,7 @@ def build_bitget_venue_ledger(
         return None
     bg_lb = bg_lb if isinstance(bg_lb, dict) else {}
 
+    coverage = scope.get_kv("transfer_history_v1", {})
     bg_uid = str(bg_lb.get("uid") or "")
     bg_spot_tickers = bg_lb.get("spot_tickers") or {}
     bg_fee_rates = scope.get_kv("fee_rates", {})
@@ -1100,14 +1109,11 @@ def build_bitget_venue_ledger(
                 continue
             qty = sum((dec(asset.get(k)) for k in ("available", "frozen", "locked")), Decimal("0"))
             raw_spot_rows.append((str(asset.get("coin") or ""), float(qty), 0.0, "SPOT"))
-        for cb in bg_lb.get("classic_balances") or []:
-            bg_uta_equity_usd += dec(cb.get("usdtBalance"))
+        bg_uta_equity_usd = bitget_classic_equity(bg_lb)
         for fa_bg in bg_lb.get("futures_accounts") or []:
             available = _available_amount(fa_bg, "available", "crossedMaxAvailable")
             if available is not None:
                 bg_futures_available_usd += available
-            if bg_uta_equity_usd == 0:
-                bg_uta_equity_usd += dec(fa_bg.get("usdtEquity") or fa_bg.get("accountEquity"))
 
     bg_funding_usd = Decimal("0")
     for fa_row in bg_lb.get("funding_assets") or []:
@@ -1333,7 +1339,10 @@ def build_bitget_venue_ledger(
             "connected": True,
             "equity_usd": eq_2dp,
             "net_principal_usd": prin_2dp,
-            "net_principal_incomplete": bool(bg_meta["unpriced_assets"]),
+            "net_principal_basis": "observed_transfers" if bg_meta["has_ext_flow"] else "equity_estimate",
+            "net_principal_incomplete": (not bg_meta["has_ext_flow"] or bool(bg_meta["unpriced_assets"])
+                                         or not coverage.get("complete")
+                                         or coverage.get("account_mode") != (bg_lb.get("account_mode") or "UTA")),
             "net_principal_unpriced_assets": bg_meta["unpriced_assets"],
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(bg_futures_equity_usd, 2),

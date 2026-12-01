@@ -27,8 +27,11 @@ async def sync_easicoin_venue(
     scope = store.venue_scope("easicoin")
     backfill_done = bool(scope.get_kv("backfill_completed", False))
     owner_uid = scope.get_kv("account_uid")
-    do_full = force_full or not backfill_done or not owner_uid
-    since_sec = now_s - (FULL_BACKFILL_LOOKBACK_SEC if do_full else INCREMENTAL_LOOKBACK_SEC)
+    do_full = force_full or not backfill_done or not owner_uid or not scope.get_kv("trade_history_checked_v2")
+    since_sec = now_s - FULL_BACKFILL_LOOKBACK_SEC
+    if not do_full:
+        last_complete = int(scope.get_kv("history_complete_at_sec", 0) or 0)
+        since_sec = max(since_sec, min(now_s - INCREMENTAL_LOOKBACK_SEC, last_complete))
 
     fp_before = (
         scope.count_records("closed_pnl"),
@@ -56,7 +59,7 @@ async def sync_easicoin_venue(
     orders = await client.fetch_orders_history(since_sec=since_sec)
     full_transfers = do_full or not scope.get_kv("transfer_history_backfilled_v2")
     transfer_since = now_s - FULL_BACKFILL_LOOKBACK_SEC if full_transfers else since_sec
-    transfers = await client.fetch_transfers(since_sec=transfer_since, max_windows=13 if full_transfers else 2)
+    transfers = await client.fetch_transfers(since_sec=transfer_since, max_windows=13)
 
     verified_archive_rows = 0
     for stream, rows in (("closed_pnl", closed), ("fills", fills), ("orders", orders), ("transfers", transfers)):
@@ -127,6 +130,8 @@ async def sync_easicoin_venue(
     for tw in getattr(client, "_transfer_warnings", None) or ():
         if tw and str(tw) not in warnings:
             warnings.append(str(tw))
+    trade_warnings = getattr(client, "trade_history_warnings", {})
+    warnings.extend(trade_warnings.values())
     if warnings:
         live["_warnings"] = warnings
     if not has_unattributed_snapshot and isinstance(prev_live, dict) and failed_fields:
@@ -138,7 +143,11 @@ async def sync_easicoin_venue(
 
     scope.set_kv("live_bundle", live)
     transfers_complete = not getattr(client, "_transfer_warnings", None)
-    scope.set_kv("backfill_completed", transfers_complete)
+    scope.set_kv("trade_history_checked_v2", not trade_warnings)
+    complete = transfers_complete and not trade_warnings
+    if complete:
+        scope.set_kv("history_complete_at_sec", now_s)
+    scope.set_kv("backfill_completed", complete)
     scope.set_kv("transfer_history_backfilled_v2", transfers_complete)
 
     px_map: dict[str, float] = {c: 1.0 for c in USD_CASH_ASSETS}

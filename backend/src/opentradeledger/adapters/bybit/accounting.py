@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
@@ -16,6 +17,7 @@ from opentradeledger.adapters.base import (
 )
 from opentradeledger.adapters.bybit.client import normalize_bybit_closed_trades
 from opentradeledger.adapters.bybit.client import validate_snapshot_funding
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.venue_primitives import (
     STABLECOINS,
@@ -44,6 +46,26 @@ def extract_bybit_spot_prices(store: "LedgerStore") -> dict[str, float]:
             except (TypeError, ValueError):
                 continue
     return out
+
+
+TRANSFER_FIELDS = {
+    "deposits": ("successAt", {"3", "10012", "success", "completed"}),
+    "internal_deposits": ("createdTime", {"2", "success", "completed"}),
+    "withdrawals": ("createTime", {"success", "blockchainconfirmed", "completed"}),
+}
+
+
+def bybit_principal_flows(snapshot: Mapping[str, Any]) -> Iterator[tuple[str, Decimal, Any]]:
+    for field, (time_key, completed) in TRANSFER_FIELDS.items():
+        for row in snapshot.get(field) or []:
+            status = str(row.get("status") if row.get("status") is not None else "").strip().lower()
+            if status and status not in completed:
+                continue
+            quantity = dec(row.get("amount"))
+            if field == "withdrawals":
+                quantity = -quantity - max(Decimal(0), dec(row.get("withdrawFee")))
+            if quantity:
+                yield str(row.get("coin") or "").upper(), quantity, row.get(time_key)
 
 
 def build_bybit_venue_ledger(
@@ -117,34 +139,16 @@ def build_bybit_venue_ledger(
         equity_usd += f_usd if f_usd > 0 else _coin_usd(ccy_f, q_f)
         raw_spot_rows.append((ccy_f, q_f, f_usd, "FUNDING"))
 
-    def _status_ok(row: Mapping[str, Any], allowed: set[str]) -> bool:
-        raw_st = row.get("status")
-        if raw_st is None:
-            return True
-        st = str(raw_st).strip().lower()
-        if not st:
-            return True
-        return st in allowed
-
-    dep = sum(
-        _coin_usd(str(x.get("coin") or ""), float(x.get("amount") or 0.0))
-        for x in (snap.get("deposits") or [])
-        if _status_ok(x, {"3", "10012", "success", "completed"})
-    )
-    int_dep = sum(
-        _coin_usd(str(x.get("coin") or ""), float(x.get("amount") or 0.0))
-        for x in (snap.get("internal_deposits") or [])
-        if _status_ok(x, {"2", "success", "completed"})
-    )
-    wd = sum(
-        _coin_usd(
-            str(x.get("coin") or ""),
-            float(x.get("amount") or 0.0) + max(0.0, float(x.get("withdrawFee") or 0.0)),
-        )
-        for x in (snap.get("withdrawals") or [])
-        if _status_ok(x, {"success", "blockchainconfirmed", "completed"})
-    )
-    principal_usd = round(dep + int_dep - wd, 2)
+    prices = store.venue_scope("bybit").get_kv(PRICE_KEY, {})
+    principal = Decimal(0)
+    unpriced = set()
+    for coin, quantity, timestamp in bybit_principal_flows(snap):
+        value = transfer_usd(coin, quantity, timestamp, prices)
+        if value is None:
+            unpriced.add(coin)
+        else:
+            principal += value
+    principal_usd = float(round(principal, 2))
 
     quote = (snap.get("fee_rates") or [{}])[0]
     maker_quote = quote.get("makerFeeRate")
@@ -312,6 +316,8 @@ def build_bybit_venue_ledger(
             "connected": True,
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
+            "net_principal_unpriced_assets": sorted(unpriced),
+            "net_principal_incomplete": bool(unpriced) or not all(snap.get(f"_{field}_backfilled_v1") for field in TRANSFER_FIELDS),
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(bybit_futures_equity_usd, 2),
             "available_margin_usd": round(available_usd, 2),

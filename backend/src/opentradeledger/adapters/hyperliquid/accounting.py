@@ -54,46 +54,49 @@ def extract_hyperliquid_spot_prices(store: "LedgerStore") -> dict[str, float]:
     return out
 
 
-def _compute_hl_principal(ledger_updates: list[dict[str, Any]], user_addr: str) -> float:
+def _compute_hl_principal(
+    ledger_updates: list[dict[str, Any]], user_addr: str,
+) -> tuple[float, bool, set[str]]:
     addr = (user_addr or "").strip().lower()
-    net = 0.0
+    net = Decimal(0)
+    has_inflow = False
+    missing_values: set[str] = set()
     for row in ledger_updates:
         if not isinstance(row, dict):
+            missing_values.add("?")
             continue
         delta = row.get("delta") if isinstance(row.get("delta"), dict) else row
-        tp = str(delta.get("type") or "").strip()
-        if tp == "deposit":
-            net += float(delta.get("usdc") or 0.0)
-        elif tp == "withdraw":
-            net -= abs(float(delta.get("usdc") or 0.0)) + abs(float(delta.get("fee") or 0.0))
-        elif tp in {"internalTransfer", "subAccountTransfer"}:
-            amt = abs(float(delta.get("usdc") or 0.0))
+        kind = delta.get("type")
+        if kind in {"deposit", "withdraw"}:
+            incoming = kind == "deposit"
+            amount = abs(dec(delta.get("usdc")))
+            if amount and not incoming:
+                amount += abs(dec(delta.get("fee")))
+        elif kind in {"internalTransfer", "subAccountTransfer", "spotTransfer"}:
             dest = str(delta.get("destination") or "").strip().lower()
-            src = str(delta.get("user") or "").strip().lower()
-            if addr and dest == addr and src != addr:
-                net += amt
-            elif addr and src == addr and dest != addr:
-                net -= amt + abs(float(delta.get("fee") or 0.0))
-        elif tp == "spotTransfer":
-            token = str(delta.get("token") or "").strip().upper()
-            if token in STABLECOINS:
-                amt = abs(float(delta.get("amount") or delta.get("usdcValue") or 0.0))
-                dest = str(delta.get("destination") or "").strip().lower()
-                src = str(delta.get("user") or "").strip().lower()
-                if addr and dest == addr and src != addr:
-                    net += amt
-                elif addr and src == addr and dest != addr:
-                    net -= amt
-        elif tp in {
-            "accountClassTransfer",
-            "vaultDeposit",
-            "vaultWithdraw",
-            "vaultDistribution",
-            "vaultLeaderCommission",
-        }:
-            # Internal moves between Perp, Spot, and HLP/Vaults on the same wallet leave external principal unchanged.
+            source = str(delta.get("user") or "").strip().lower()
+            if not addr or dest == source or addr not in {source, dest}:
+                continue
+            incoming = dest == addr
+            if kind == "spotTransfer":
+                token = str(delta.get("token") or "").strip().upper()
+                amount = abs(dec(delta.get("usdcValue")))
+                if not amount and token in STABLECOINS:
+                    amount = abs(dec(delta.get("amount")))
+            else:
+                amount = abs(dec(delta.get("usdc")))
+                if amount and not incoming:
+                    amount += abs(dec(delta.get("fee")))
+        else:
+            # Transfers between the wallet's spot, perpetual and vault balances
+            # supply no evidence of its original external capital.
             continue
-    return round(net, 2)
+        if not amount:
+            missing_values.add(str(delta.get("token") or "USDC").upper())
+            continue
+        has_inflow |= incoming
+        net += amount if incoming else -amount
+    return round(float(net), 2), has_inflow, missing_values
 
 
 def build_hyperliquid_venue_ledger(
@@ -183,7 +186,7 @@ def build_hyperliquid_venue_ledger(
         raw_spot_rows.append(("USDC", vault_equity_usd, vault_equity_usd, "VAULT"))
 
     equity_2dp = round(perp_equity_usd + spot_equity_usd + vault_equity_usd, 2)
-    principal_usd = _compute_hl_principal(
+    principal_usd, has_inflow, unpriced = _compute_hl_principal(
         snap.get("ledger_updates") or [],
         str(snap.get("wallet_address") or ""),
     )
@@ -260,9 +263,10 @@ def build_hyperliquid_venue_ledger(
     closed_book_sum = sum(float(t["book_pnl_usd"]) for t in trades)
     closed_reb_sum = sum(float(t["total_rebate_usd"]) for t in trades)
     futures_stream_usd = round(closed_net_sum + open_upl_sum, 2)
+    principal_incomplete = bool(snap.get("_ledger_resume_ms") is not None or unpriced or (equity_2dp > 0 and not has_inflow))
     net_pnl = (
         round(equity_2dp - principal_usd, 2)
-        if principal_usd != 0 or (snap.get("ledger_updates"))
+        if not principal_incomplete and snap.get("ledger_updates")
         else futures_stream_usd
     )
 
@@ -327,6 +331,8 @@ def build_hyperliquid_venue_ledger(
             "connected": True,
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
+            "net_principal_incomplete": principal_incomplete,
+            "net_principal_unpriced_assets": sorted(unpriced),
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(perp_equity_usd, 2),
             "available_margin_usd": round(withdrawable_usd, 2),

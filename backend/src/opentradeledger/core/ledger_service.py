@@ -236,7 +236,7 @@ def _format_numbered_reconcile_items(
                 "amount_usd": round(float(it.get("amount_usd") or 0.0), 2),
             }
         )
-    if target_total_2dp is not None and numbered:
+    if target_total_2dp is not None and numbered and round(sum(dec(it.get("amount_usd") or 0) for it in raw_items), 2) == dec(target_total_2dp):
         prev_sum = round(sum(float(x["amount_usd"]) for x in numbered[:-1]), 2)
         numbered[-1]["amount_usd"] = round(round(target_total_2dp, 2) - prev_sum, 2)
     return numbered
@@ -296,8 +296,9 @@ def _summarize_venue_warnings(
     )
     has_trunc = any(
         tok in joined_low
-        for tok in ("2,000", "2000", "10,000", "10000", "truncated", "ceiling", "cap", "pagination", "limit reached")
+        for tok in ("truncated", "ceiling", "pagination", "limit reached")
     )
+    has_trunc = has_trunc or bool(re.search(r"\bcap(?:ped)?\b", joined_low))
     has_crash = any("ledger computation failed" in w.lower() for w in w_list)
 
     invalid_wallet = "invalidwalletsnapshot" in joined_low
@@ -786,7 +787,7 @@ class LedgerService:
                 raw_fee_row = None
             fee_row = stamp_fee_row_for_account(raw_fee_row, bundle)
             if fee_row is not None:
-                fee_row["total_fee_known"] = all(t.get("total_fee_known", True) for t in v_range_sym_trades)
+                fee_row["total_fee_known"] = not ex_card.get("trade_history_incomplete") and all(t.get("total_fee_known", True) for t in v_range_sym_trades)
                 fee_matrix.append(fee_row)
 
             # Copy Trading aggregation
@@ -864,6 +865,10 @@ class LedgerService:
         partial_fiat = any(ex.get("fiat_buy_incomplete") for ex in exchanges) or any(
             parse_adapter_id(vid) in {"binance", "gate", "okx"} for vid in missing_accounts
         )
+        incomplete_trade_accounts = missing_accounts | {
+            ex["venue_id"] for ex in exchanges if ex.get("trade_history_incomplete")
+        }
+        trade_history_complete = not incomplete_trade_accounts if vf_norm == "all" else vf_norm not in incomplete_trade_accounts
         partial_principal = bool(missing_accounts) or any(ex.get("net_principal_incomplete") for ex in exchanges)
         total_principal = round(sum(float(ex["net_principal_usd"]) for ex in exchanges), 2)
         whole_net = round(sum(float(ex["net_pnl_usd"]) for ex in exchanges), 2)
@@ -1023,8 +1028,8 @@ class LedgerService:
                     ),
                     "symbol": s_sym,
                     "trade_count": len(grp),
-                    "net_pnl_known": len(known_results) == len(grp),
-                    "total_fee_known": all(t.get("total_fee_known", True) for t in grp),
+                    "net_pnl_known": s_vid not in incomplete_trade_accounts and len(known_results) == len(grp),
+                    "total_fee_known": s_vid not in incomplete_trade_accounts and all(t.get("total_fee_known", True) for t in grp),
                     "win_rate_pct": f2(Decimal(wins_cnt) / Decimal(len(known_results)) * Decimal("100"), 1) if known_results else 0.0,
                     "gross_fee_usd": f2(sum((dec(x["total_fee_usd"]) for x in grp), Decimal("0")), 2),
                     "rebate_usd": f2(sum((dec(x["total_rebate_usd"]) for x in grp), Decimal("0")), 2),
@@ -1216,6 +1221,7 @@ class LedgerService:
                 "fiat_buy_usd": total_fiat_buys,
                 "fiat_buy_incomplete": partial_fiat,
                 "net_principal_incomplete": partial_principal,
+                "whole_net_pnl_known": not partial_principal,
                 "net_principal_usd": total_principal,
                 "whole_net_pnl_usd": whole_net,
                 "range_whole_net_pnl_usd": range_whole_net,
@@ -1224,8 +1230,8 @@ class LedgerService:
                 "futures_net_pnl_usd": f2(fut_net_dec, 2),
                 "futures_book_pnl_usd": f2(fut_book_dec, 2),
                 "trade_count": t_cnt,
-                "net_pnl_known": len(known_results) == t_cnt,
-                "total_fee_known": all(t.get("total_fee_known", True) for t in trades),
+                "net_pnl_known": trade_history_complete and len(known_results) == t_cnt,
+                "total_fee_known": trade_history_complete and all(t.get("total_fee_known", True) for t in trades),
                 "all_time_trade_count": len(venue_scoped_all_time_trades),
                 "win_rate_pct": sum_win_rate,
                 "total_fee_usd": f2(fee_dec, 2),
@@ -1251,7 +1257,8 @@ class LedgerService:
                 "net_principal_usd": total_principal,
                 "total_equity_usd": total_equity,
                 "net_pnl_usd": whole_net,
-                "residual_usd": 0.0,
+                "residual_usd": f2(dec(whole_net) - sum(dec(row.get("amount_usd") or 0) for row in raw_reconcile_all), 2),
+                "residual_verified": not partial_principal and not incomplete_trade_accounts,
                 "items": reconcile_items,
                 "range_items": range_reconcile_items,
             },

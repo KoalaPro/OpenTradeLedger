@@ -308,9 +308,9 @@ export function AnalyticsPage({
       <section className="otl-ledger-strip otl-kpi-grid">
         <KpiCard
           label={t('kpi_whole_pnl')}
-          value={cur.signedMoney(activeWholePnl)}
+          value={rangeKey === 'all' && s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(activeWholePnl)}
           valueClass={pnlTone(activeWholePnl)}
-          sub={fmtSignedPct(activeWholeRoi)}
+          sub={s.net_principal_incomplete ? t('kpi_partial_principal_hint') : fmtSignedPct(activeWholeRoi)}
         />
         <KpiCard
           label={t('kpi_futures_pnl')}
@@ -346,7 +346,7 @@ export function AnalyticsPage({
               <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('ov_curve_sub')}</p>
             </div>
             <span className={`t-h1 sensitive whitespace-nowrap ${pnlTone(activeWholePnl)}`}>
-              {cur.signedMoney(activeWholePnl)}
+              {rangeKey === 'all' && s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(activeWholePnl)}
             </span>
           </div>
           <EquityChart points={data.equity_curve} height={238} />

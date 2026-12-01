@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.fill_history_retry import fill_history_retry
 from opentradeledger.adapters.kucoin.client import (
     KucoinApiError,
+    normalize_kucoin_closed_trades,
     kucoin_fill_key,
     kucoin_futures_equity,
     kucoin_position_unique_key,
@@ -65,16 +67,25 @@ async def sync_kucoin_venue(
     now_s: int,
     force_full: bool = False,
 ) -> VenueSyncOutcome:
-    _ = now_s
     existing_snap = store.venue_scope("kucoin").get_kv("snapshot") or {}
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
-    if existing_snap and not existing_snap.get("_fills_windows_v2"):
-        since_ms = 0  # Repair the available history of accounts synced with a start-only request.
+    # Older versions advanced the common cursor even when history-positions failed.
+    # Their most recent short incremental request may already have cleared the warning.
+    if not existing_snap.get("_position_history_complete") or not existing_snap.get("_fills_windows_v2"):
+        since_ms = 0
+    since_ms, retry = fill_history_retry(
+        existing_snap, since_ms, now_s, 92,
+        lambda: normalize_kucoin_closed_trades(existing_snap.get("history_positions") or [], existing_snap.get("fills") or []),
+    )
     raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    raw_snap["_fill_history_retry"] = retry
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
+    raw_snap["_position_history_complete"] = "history_positions" not in failed_fields and not any(
+        w.startswith(("history_positions:", "KuCoin history-positions")) for w in raw_warnings
+    )
     raw_snap["_fills_windows_v2"] = "fills" not in failed_fields and not any(
         w.startswith("KuCoin futures fills") for w in raw_warnings
     )

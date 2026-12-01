@@ -240,8 +240,8 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
     if any(k in low for k in ("http 429", "429 too many", "-1003", "50011", "rate limit", "too frequent")):
         return {
             "code": "RATE_LIMITED",
-            "reason": "Exchange API rate limit reached (HTTP 429) — automatic sync will back off and retry shortly.",
-            "reason_zh": "触发交易所接口限频（HTTP 429），后台轮询将自动等待后重试。",
+            "reason": "Exchange API rate limit reached (HTTP 429). Wait before retrying.",
+            "reason_zh": "触发交易所接口限频（HTTP 429），请稍候再试。",
             "raw": raw_clean,
         }
 
@@ -311,8 +311,8 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
     ):
         return {
             "code": "UPSTREAM_5XX",
-            "reason": f"{venue_id.upper()} upstream server returned temporary 5xx busy error — automatic sync will retry.",
-            "reason_zh": f"{venue_id.upper()} 交易所服务端瞬时繁忙（HTTP 5xx），后台将自动重试。",
+            "reason": f"{venue_id.upper()} upstream server is temporarily unavailable (HTTP 5xx). Please retry shortly.",
+            "reason_zh": f"{venue_id.upper()} 交易所服务暂时不可用（HTTP 5xx），请稍后重试。",
             "raw": raw_clean,
         }
 

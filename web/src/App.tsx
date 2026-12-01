@@ -769,7 +769,7 @@ export default function App() {
               <TopBar
                 page={page}
                 demoMode={Boolean(data?.demo_mode)}
-                reconciledZero={Boolean(data && !needsFirstAccount && !needsAccountSnapshot && Math.abs(data.reconciliation.residual_usd) < 0.01)}
+                reconciledZero={Boolean(data && !needsFirstAccount && !needsAccountSnapshot && !data.summary.net_principal_incomplete && data.reconciliation.residual_verified !== false && Math.abs(data.reconciliation.residual_usd) < 0.01)}
                 theme={settings.theme}
                 onChangeTheme={next => void handleUpdateSettings({ theme: next })}
                 polarity={settings.polarity}

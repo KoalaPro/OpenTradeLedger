@@ -120,25 +120,31 @@ services:
    - 准备接入实盘时，前往 **「设置与连接」** 添加首个只读交易所账号（或关闭「演示数据模式」开关），系统会自动引导设置本地访问密码并切入正式账本。
 3. **后续升级**：在「设置与连接 → 版本与更新」中点击 **「一键在线升级」** 即可自动完成校验与热更新，密码、加密密钥和历史账单 100% 保留。
 
-### 方式二：本机直接运行（Python 3.11+ & Node.js 20+）
+### 方式二：从源码在本机运行
+
+准备 Python 3.11 或更新版本、Node.js 22 和 npm。以下命令适用于 macOS 或 Linux 终端。
+
+1. 在最新稳定版本的发布页下载 **Source code (zip)**，解压后在终端进入含有 `pyproject.toml` 和 `web/` 的目录。例如，解压目录名为 `OpenTradeLedger-1.4.2` 时，运行 `cd OpenTradeLedger-1.4.2`。发布页的 `opentradeledger-ota.tar.gz` 供已安装的服务在设置中升级使用。 [下载发行版源码](https://github.com/KoalaPro/OpenTradeLedger/releases/latest)
+2. 若通过 Git 获取主分支源码，可以改用以下两条命令进入项目目录。
 
 ```bash
-# 1. 安装后端依赖
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-
-# 2. 构建前端静态资源
-cd web
-npm install
-npm run build
-cd ..
-
-# 3. 启动演示模式（无需任何 API Key）
-python scripts/run_server.py --demo --port 8012
+git clone https://github.com/KoalaPro/OpenTradeLedger.git
+cd OpenTradeLedger
 ```
 
-正式实盘模式指定本地数据目录启动：
+3. 在项目目录安装后端依赖、构建前端，启动演示账本。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+(cd web && npm ci && npm run build)
+python scripts/run_server.py --demo --host 127.0.0.1 --port 8012
+```
+
+4. 保持终端运行，用同一台电脑的浏览器打开账本。若启动时选择了其他端口，请将地址中的端口一并替换。[打开本机账本](http://127.0.0.1:8012)
+
+如需直接启动个人账本，按 `Ctrl+C` 停止演示服务，然后从同一目录运行以下命令。设置、加密凭证和历史记录保存在 `./data`。
 
 ```bash
 python scripts/run_server.py --host 127.0.0.1 --port 8012 --data-dir ./data

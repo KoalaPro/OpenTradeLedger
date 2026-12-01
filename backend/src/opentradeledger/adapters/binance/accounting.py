@@ -1335,6 +1335,7 @@ def build_binance_venue_ledger(
         now_s=now_s,
         c2c_backfilled=bn_lb.get("_c2c_history_backfilled") is True,
     )
+    net_incomplete |= bn_lb.get("_capital_history_verified") is False
     bn_copy = _build_binance_copy_trading(
         bn_wallet_rows=bn_wallet_rows,
         binance_cashflows=binance_cashflows,

@@ -92,12 +92,22 @@ async def sync_binance_venue(
     # Older installations finished their other cashflows but read only one C2C page.
     legacy_cf_done = scope.get_kv("copy_cf_v1")
     other_cf_done = bool(scope.get_kv("non_c2c_cashflows_backfilled", legacy_cf_done))
-    cf_full = do_full or not other_cf_done
-    cf_due = cf_full or (now_s - last_cf_sync) >= 300
+    capital_verified = isinstance(prev_live, dict) and prev_live.get("_capital_history_verified") is True
+    cf_full = do_full or not other_cf_done or not capital_verified
+    needs_capital_migration = not isinstance(prev_live, dict) or "_capital_history_verified" not in prev_live
+    cf_due = do_full or needs_capital_migration or (now_s - last_cf_sync) >= 300
     cfs: list[dict[str, Any]] = []
+    capital_warnings = list((prev_live or {}).get("_capital_history_warnings") or [])
     if cf_due:
-        cf_since = (now_s - FULL_BACKFILL_LOOKBACK_SEC) if cf_full else since_sec
-        cfs = await client.fetch_cashflows(since_sec=cf_since, do_full=cf_full, include_c2c=False)
+        capital_warnings.clear()
+        cf_since = max(now_s - FULL_BACKFILL_LOOKBACK_SEC, min(since_sec, last_cf_sync))
+        if cf_full:
+            cf_since = now_s - FULL_BACKFILL_LOOKBACK_SEC
+        cfs = await client.fetch_cashflows(
+            since_sec=cf_since, do_full=cf_full or cf_since < since_sec, include_c2c=False,
+            capital_warnings=capital_warnings,
+        )
+        capital_verified = not capital_warnings
 
     c2c_warnings: list[str] = []
     if cf_due or not c2c_done:
@@ -168,6 +178,9 @@ async def sync_binance_venue(
         if pw and str(pw) not in warnings:
             warnings.append(str(pw))
     warnings.extend(c2c_warnings)
+    warnings.extend(capital_warnings)
+    live["_capital_history_verified"] = capital_verified
+    live["_capital_history_warnings"] = capital_warnings
     live["_c2c_history_backfilled"] = c2c_done
     live["_transfer_prices_checked"] = True
     if warnings:
@@ -203,7 +216,7 @@ async def sync_binance_venue(
     if cf_due:
         scope.set_kv("cashflow_sync_sec", now_s)
     if cf_full or (legacy_cf_done and not c2c_done):
-        scope.set_kv("non_c2c_cashflows_backfilled", True)
+        scope.set_kv("non_c2c_cashflows_backfilled", capital_verified)
     if legacy_cf_done is not c2c_done:
         scope.set_kv("copy_cf_v1", c2c_done)
     scope.set_kv("backfill_completed", True)

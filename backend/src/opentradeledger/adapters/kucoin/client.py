@@ -1060,6 +1060,7 @@ def normalize_kucoin_closed_trades(
                 **({"statement_net_by_day": dated_cash([(p["close_ms"], p["book_pnl"]) for p in grp])}
                    if has_explicit_net and not fee_known else {}),
                 "total_fee_known": native_total or fee_known,
+                "fill_quantity_complete": entry_covered and exit_covered,
                 "total_fee_usd": total_fee,
                 "total_rebate_usd": total_rebate,
                 "total_discount_saved_usd": 0.0,

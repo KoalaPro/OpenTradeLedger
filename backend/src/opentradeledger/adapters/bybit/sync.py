@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.bybit.accounting import TRANSFER_FIELDS, bybit_principal_flows
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bybit.client import valid_funding_balance, validate_snapshot_funding
 from opentradeledger.core.venue_primitives import STABLECOINS
 
@@ -28,6 +30,7 @@ HISTORY_MARKERS = {
     "closed_pnl": "_closed_pnl_backfilled_v2",
     "executions": "_executions_backfilled_v1",
     "tx_logs": "_tx_logs_backfilled_v1",
+    **{field: f"_{field}_backfilled_v1" for field in TRANSFER_FIELDS},
 }
 
 
@@ -106,12 +109,19 @@ async def sync_bybit_venue(
         if f"positions_{coin.lower()}" in failed_fields:
             raw_snap.setdefault("positions", []).append({**row, "settleCoin": coin})
     for field, marker in HISTORY_MARKERS.items():
-        raw_snap[marker] = field not in failed_fields
+        complete = field not in failed_fields and isinstance(raw_snap.get(field), list)
+        if field in TRANSFER_FIELDS and raw_snap.get("_transfer_window_limited") and (force_full or field in backfill):
+            complete = False
+        raw_snap[marker] = complete
     # Merge any verified pages into the archive even when a later page failed.
     # The failed field's marker will trigger a fresh scan on the next sync.
     raw_snap["_failed_fields"] = [field for field in failed_fields if field not in HISTORY_MARKERS]
     snap = store.upsert_plugin_snapshot(
         "bybit", raw_snap, merge_specs=BYBIT_MERGE_SPECS, validate=extract_bybit_snapshot_activity,
+    )
+    await update_transfer_prices(
+        store.venue_scope("bybit"), ((coin, ts) for coin, _, ts in bybit_principal_flows(snap)),
+        lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s,
     )
     eq_usd, has_open, fp_after = extract_bybit_snapshot_activity(snap)
     return VenueSyncOutcome(

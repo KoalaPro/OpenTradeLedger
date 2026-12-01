@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.bingx.fill_history import parse_bingx_ts_ms
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.adapters.base import (
     AdapterMeta,
@@ -48,6 +51,18 @@ def _is_completed_bingx_withdrawal(row: Mapping[str, Any]) -> bool:
         return True
     norm = str(st).strip().lower()
     return norm in {"6", "completed", "success"}
+
+
+def principal_movements(snapshot: Mapping[str, Any]) -> Iterator[tuple[str, Decimal, int]]:
+    for row in snapshot.get("deposits") or []:
+        if isinstance(row, dict) and _is_completed_bingx_deposit(row):
+            timestamp = row.get("insertTime") or row.get("createTime") or row.get("time")
+            yield str(row.get("coin") or ""), dec(row.get("amount")), parse_bingx_ts_ms(timestamp)
+    for row in snapshot.get("withdrawals") or []:
+        if isinstance(row, dict) and _is_completed_bingx_withdrawal(row):
+            timestamp = row.get("applyTime") or row.get("completeTime") or row.get("time")
+            quantity = dec(row.get("amount")) + dec(row.get("transactionFee") or row.get("fee"))
+            yield str(row.get("coin") or ""), -quantity, parse_bingx_ts_ms(timestamp)
 
 
 def extract_bingx_spot_prices(store: "LedgerStore") -> dict[str, float]:
@@ -115,17 +130,20 @@ def build_bingx_venue_ledger(
         raw_spot_rows.append((ccy, qty, u_val, "SPOT"))
 
     equity_2dp = round(fut_equity + spot_equity, 2)
-    dep = sum(
-        _coin_usd(str(x.get("coin") or ""), float(x.get("amount") or 0.0))
-        for x in (snap.get("deposits") or [])
-        if isinstance(x, dict) and _is_completed_bingx_deposit(x)
-    )
-    wd = sum(
-        _coin_usd(str(x.get("coin") or ""), float(x.get("amount") or 0.0) + float(x.get("transactionFee") or x.get("fee") or 0.0))
-        for x in (snap.get("withdrawals") or [])
-        if isinstance(x, dict) and _is_completed_bingx_withdrawal(x)
-    )
-    principal_usd = round(dep - wd, 2)
+    transfer_prices = store.venue_scope("bingx").get_kv(PRICE_KEY, {})
+    warnings = tuple(str(w) for w in snap.get("warnings") or ())
+    missing_history = any(w.startswith(("deposits:", "withdrawals:")) for w in warnings)
+    unpriced = False
+    external_net = Decimal(0)
+    has_valued_flow = False
+    for coin, quantity, timestamp in principal_movements(snap):
+        amount = transfer_usd(coin, quantity, timestamp, transfer_prices)
+        if amount is None:
+            unpriced = True
+        else:
+            external_net += amount
+            has_valued_flow |= bool(quantity)
+    principal_usd = float(round(external_net, 2))
 
     open_positions: list[dict[str, Any]] = []
     for pos in snap.get("positions") or []:
@@ -199,7 +217,8 @@ def build_bingx_venue_ledger(
     closed_book_sum = sum(float(t["book_pnl_usd"]) for t in trades)
     closed_reb_sum = sum(float(t["total_rebate_usd"]) for t in trades)
     futures_stream_usd = round(closed_net_sum + open_upl_sum, 2)
-    net_pnl = round(equity_2dp - principal_usd, 2) if principal_usd != 0 else futures_stream_usd
+    net_pnl = (round(equity_2dp - principal_usd, 2)
+               if has_valued_flow and not (missing_history or unpriced) else futures_stream_usd)
 
     reconcile_streams: list[dict[str, Any]] = []
     if trades or open_positions or abs(futures_stream_usd) > 0.001:
@@ -265,6 +284,9 @@ def build_bingx_venue_ledger(
             "connected": True,
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
+            "net_principal_incomplete": snap.get("_capital_history_checked") is not True or missing_history or unpriced,
+            "trade_history_incomplete": bool(snap.get("_fills_gaps"))
+            or any(w.startswith(("fills:", "income:")) for w in warnings),
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(fut_equity, 2),
             "available_margin_usd": round(avail_margin, 2),

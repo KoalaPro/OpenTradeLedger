@@ -238,8 +238,8 @@ export function ExchangeConnectModal({
           ? '原账户凭据和记录已保留。'
           : 'The previous credentials and records were kept.'
         : isZh
-          ? '未保存新账户。'
-          : 'The new account was not saved.'
+          ? '未保存新账户。问题解决后，请再次点击保存。'
+          : 'The new account was not saved. Submit again once the issue is resolved.'
       const editConflict = err instanceof ApiError && err.errorCode === 'CREDENTIAL_EDIT_CONFLICT'
       const identityConflict =
         err instanceof ApiError &&

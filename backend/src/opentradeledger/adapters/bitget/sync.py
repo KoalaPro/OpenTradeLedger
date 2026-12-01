@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
-from opentradeledger.adapters.bitget.accounting import bitget_principal_flows, bitget_uta_equity
+from opentradeledger.adapters.bitget.accounting import bitget_classic_equity, bitget_principal_flows, bitget_uta_equity
 from opentradeledger.adapters.bitget.client import valid_funding_assets
 
 if TYPE_CHECKING:
@@ -46,10 +46,15 @@ async def sync_bitget_venue(
     pos_hist = await client.fetch_history_positions(since_sec=since_sec, account_mode=bg_mode)
     fills = await client.fetch_fills(since_sec=since_sec, account_mode=bg_mode)
     orders = await client.fetch_orders_history(since_sec=since_sec, account_mode=bg_mode)
+    # Older snapshots have no coverage evidence for external transfers.
+    transfer_warnings: list[str] = []
+    coverage = scope.get_kv("transfer_history_v1", {})
+    previous = coverage.get("last_success_sec") if coverage.get("account_mode") == bg_mode else None
+    transfer_since = min(since_sec, int(previous) - 60) if previous else now_s - FULL_BACKFILL_LOOKBACK_SEC
     bills = await client.fetch_financial_bills(
         since_sec=since_sec,
         account_mode=bg_mode,
-        include_tax_ledger=do_full,
+        include_tax_ledger=do_full, transfer_since_sec=transfer_since, warnings_out=transfer_warnings,
     )
 
     scope.upsert_records(
@@ -86,7 +91,9 @@ async def sync_bitget_venue(
     prev_live = scope.get_kv("live_bundle")
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]
-    warnings = [str(w) for w in (live.get("_warnings") or ()) if w]
+    warnings = [str(w) for w in (live.get("_warnings") or ()) if w] + transfer_warnings
+    if warnings:
+        live["_warnings"] = warnings
     if isinstance(prev_live, dict) and failed_fields:
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:
@@ -99,9 +106,13 @@ async def sync_bitget_venue(
         if rates:
             scope.set_kv("fee_rates", rates)
 
+    scope.set_kv("transfer_history_v1", {
+        "account_mode": bg_mode, "last_success_sec": previous if transfer_warnings else now_s,
+        "complete": not transfer_warnings,
+    })
     scope.set_kv("backfill_completed", True)
 
-    eq_val = float(bitget_uta_equity(live.get("uta_assets")))
+    eq_val = float(bitget_classic_equity(live) if bg_mode == "CLASSIC" else bitget_uta_equity(live.get("uta_assets")))
     for fa_item in live.get("funding_assets") or []:
         c_fa = str(fa_item.get("coin") or "").upper()
         q_fa = float(fa_item.get("balance") or fa_item.get("available") or 0.0) + float(

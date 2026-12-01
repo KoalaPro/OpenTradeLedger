@@ -42,6 +42,7 @@ BINGX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/openApi/swap/v2/user/commissionRate",
     "/openApi/spot/v1/account/balance",
     "/openApi/spot/v1/ticker/price",
+    "/openApi/market/his/v1/kline",
     "/openApi/wallets/v1/capital/deposit/hisrec",
     "/openApi/wallets/v1/capital/withdraw/history",
     "/openApi/api/v3/capital/deposit/hisrec",
@@ -138,6 +139,7 @@ class BingxReadOnlyClient:
         self.api_secret = api_secret
         self.base_url = base_url.rstrip("/")
         self.recv_window = int(recv_window)
+        self._history_read_warnings: dict[str, str] = {}
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=6.0))
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
@@ -227,7 +229,9 @@ class BingxReadOnlyClient:
             if cursor_end is not None and cursor_end > 0:
                 params["endTime"] = cursor_end
             res = await self.request_readonly("GET", "/openApi/swap/v2/user/income", params)
-            valid_rows = [r for r in res if isinstance(r, dict)] if isinstance(res, list) else []
+            if not isinstance(res, list) or any(not isinstance(r, dict) for r in res):
+                raise BingxApiError("Malformed BingX income history page")
+            valid_rows = res
             if not valid_rows:
                 break
 
@@ -242,7 +246,10 @@ class BingxReadOnlyClient:
                 if rts > 0:
                     ts_list.append(rts)
 
-            if len(valid_rows) < page_limit or new_cnt == 0 or not ts_list:
+            if len(valid_rows) < page_limit:
+                break
+            if not new_cnt or not ts_list:
+                self._history_read_warnings["income"] = "income: incomplete history (page did not advance)"
                 break
 
             first_ts = parse_bingx_ts_ms(valid_rows[0].get("time"))
@@ -257,6 +264,8 @@ class BingxReadOnlyClient:
             else:
                 next_start = max_ts if (cursor_start is None or max_ts > cursor_start) and min_ts < max_ts else (max_ts + 1)
                 cursor_start = next_start
+        else:
+            self._history_read_warnings["income"] = "income: incomplete history (page limit reached)"
 
         return list(merged.values())
 
@@ -309,6 +318,21 @@ class BingxReadOnlyClient:
                     break
         return prices
 
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        try:
+            rows = await self.request_readonly("GET", "/openApi/market/his/v1/kline", {
+                "symbol": f"{asset}-USDT", "interval": "1m", "startTime": open_ms,
+                "endTime": open_ms + 59_999, "limit": 1,
+            }, signed=False)
+        except ValueError:
+            return None
+        if isinstance(rows, list):
+            for candle in rows:
+                if (isinstance(candle, list) and len(candle) >= 7
+                        and str(candle[0]) == str(open_ms) and str(candle[6]) == str(open_ms + 59_999)):
+                    return str(candle[4])
+        return None
+
     async def _fetch_capital_history(
         self,
         v1_path: str,
@@ -325,6 +349,7 @@ class BingxReadOnlyClient:
         ninety_days_ms = 90 * 86_400_000 - 60_000
         merged: dict[str, dict[str, Any]] = {}
         active_path = v1_path
+        stream = "deposits" if "deposit" in v1_path else "withdrawals"
         w_end = now_ms
 
         if since_ms > 0:
@@ -356,12 +381,14 @@ class BingxReadOnlyClient:
                     else:
                         raise
 
-                rows = (
-                    res.get("list")
-                    if isinstance(res, dict) and isinstance(res.get("list"), list)
-                    else (res if isinstance(res, list) else [])
-                )
-                valid_rows = [r for r in rows if isinstance(r, dict)]
+                valid_rows = res.get("list") if isinstance(res, dict) else res
+                if not isinstance(valid_rows, list) or any(
+                    not isinstance(row, dict) or not isinstance(row.get("coin"), str)
+                    or not row["coin"].strip() or bingx_number(row.get("amount")) is None
+                    or any(bingx_number(row[key]) is None for key in ("transactionFee", "fee") if row.get(key) not in (None, ""))
+                    for row in valid_rows
+                ):
+                    raise BingxApiError("Malformed BingX capital history page")
                 if not valid_rows:
                     break
 
@@ -387,12 +414,16 @@ class BingxReadOnlyClient:
                         in_bounds = True
 
                 if page_new == 0:
+                    if len(valid_rows) >= page_limit or not in_bounds:
+                        self._history_read_warnings[stream] = f"{stream}: incomplete history (page did not advance)"
                     if not in_bounds:
                         abort_windows = True
                     break
                 if len(valid_rows) < page_limit:
                     break
                 offset += page_limit
+            else:
+                self._history_read_warnings[stream] = f"{stream}: incomplete history (page limit reached)"
 
             if abort_windows or w_start <= 0 or (since_ms > 0 and w_start <= since_ms):
                 break
@@ -426,6 +457,7 @@ class BingxReadOnlyClient:
 
     async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
         warnings: list[str] = []
+        self._history_read_warnings.clear()
         failed_fields: list[str] = []
         swap_balances = await self.get_swap_balance()
 
@@ -491,6 +523,7 @@ class BingxReadOnlyClient:
             fills, fill_gaps = exc.rows, exc.gaps
             warnings.extend(gap["warning"] for gap in fill_gaps)
 
+        warnings.extend(self._history_read_warnings.values())
         out_snap: dict[str, Any] = {
             "venue_id": "bingx",
             "swap_balances": swap_balances,

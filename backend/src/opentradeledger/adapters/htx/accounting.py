@@ -87,7 +87,7 @@ def build_htx_venue_ledger(
     fut_equity = 0.0
     avail_margin = 0.0
     raw_spot_rows: list[tuple[str, float, float, str]] = []
-    for acc in snap.get("swap_accounts") or []:
+    for acc in [*(snap.get("swap_accounts") or []), *(snap.get("isolated_accounts") or [])]:
         if not isinstance(acc, dict):
             continue
         mb = htx_swap_equity(acc)
@@ -172,9 +172,22 @@ def build_htx_venue_ledger(
             }
         )
 
+    warnings = snap.get("warnings") or []
+    missing_financials = set(snap.get("_incomplete_financial_accounts") or [])
+    if "_incomplete_financial_accounts" not in snap:
+        # Older snapshots retained errors as warnings but had no per-account coverage field.
+        for warning in warnings:
+            if warning.startswith("financials["):
+                missing_financials.add(warning[11:].partition("]")[0])
+            elif warning.startswith(("financials:", "HTX /linear-swap-api/v3/swap_financial_record_exact reached")):
+                missing_financials.add("*")
+    trade_history_incomplete = bool(missing_financials) or any(w.startswith((
+        "matches:", "matches[", "positions:", "swap_accounts:", "isolated_accounts:", "HTX /linear-swap-api/v3/",
+    )) for w in warnings)
     raw_trades = normalize_htx_closed_trades(
         snap.get("matches") or [],
         snap.get("financials") or [],
+        incomplete_financial_accounts=frozenset(missing_financials),
     )
     trades: list[dict[str, Any]] = []
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)
@@ -270,6 +283,10 @@ def build_htx_venue_ledger(
             "connected": True,
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
+            "net_principal_incomplete": any(w.startswith((
+                "deposits:", "withdrawals:", "HTX deposit history", "HTX withdraw history",
+            )) for w in warnings),
+            "trade_history_incomplete": trade_history_incomplete,
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(fut_equity, 2),
             "available_margin_usd": round(avail_margin, 2),

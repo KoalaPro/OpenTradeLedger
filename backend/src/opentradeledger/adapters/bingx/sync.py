@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.bingx.accounting import principal_movements
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bingx.client import BingxApiError, bingx_spot_quantity
 from opentradeledger.adapters.bingx.fill_history import DAY, fill_key, fill_time, reconcile_fills
 from opentradeledger.core.venue_primitives import STABLECOINS
@@ -66,7 +68,9 @@ async def sync_bingx_venue(
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
     old_gaps = existing_snap.get("_fills_gaps") or []
-    if existing_snap.get("_fills_scan_version") != 1:
+    if (existing_snap.get("_fills_scan_version") != 1
+            or not existing_snap.get("_capital_history_checked")
+            or any(str(w).startswith("income:") for w in existing_snap.get("warnings") or [])):
         since_ms = 0
     elif since_ms and old_gaps:
         since_ms = min(since_ms, *(g["start"] for g in old_gaps))
@@ -85,6 +89,11 @@ async def sync_bingx_venue(
             raw_snap.setdefault("warnings", []).append(gap["warning"])
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
+    capital_fields = ("deposits", "withdrawals")
+    raw_snap["_capital_history_checked"] = (
+        all(isinstance(raw_snap.get(f), list) and f not in failed_fields for f in capital_fields)
+        and not any(w.startswith(("deposits:", "withdrawals:")) for w in raw_warnings)
+    )
     if not existing_snap:
         for w in raw_warnings:
             if "malformed" in w.lower():
@@ -106,6 +115,10 @@ async def sync_bingx_venue(
             payload["fills"] = reconcile_fills(payload["fills"])
 
     snap = store.upsert_plugin_snapshot("bingx", raw_snap, merge_specs=BINGX_MERGE_SPECS, validate=reconcile_snapshot)
+    points = ((coin, timestamp) for coin, amount, timestamp in principal_movements(snap) if amount)
+    await update_transfer_prices(
+        store.venue_scope("bingx"), points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s,
+    )
     eq_usd, has_open, fp_after = extract_bingx_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,

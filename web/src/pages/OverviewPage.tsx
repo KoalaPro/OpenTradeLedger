@@ -79,6 +79,25 @@ export function OverviewPage({
   }
   const partialBuy = coverageNote(t('kpi_partial_amount'))
   const partialPrincipal = coverageNote(t('kpi_unverified_amount'))
+  const principalHelp = s.net_principal_incomplete && (
+    <div className="mb-3 px-5 text-[13px] text-[var(--fg-2)]" data-testid="principal-verification-help">
+      <strong>{t('principal_verify_title')}</strong>
+      <p className="mt-1">{t('principal_verify_steps')}</p>
+      <ul className="mt-1 space-y-1">
+        {data.exchanges.filter(ex => ex.net_principal_incomplete).map(ex => (
+          <li key={ex.venue_id}>
+            <strong>{ex.account_label || (locale === 'en' ? ex.display_name : ex.display_name_zh || ex.display_name)}</strong>
+            {' · '}{ex.net_principal_basis === 'equity_estimate' ? t('principal_estimate_help')
+              : ex.net_principal_basis === 'observed_transfers' ? t('principal_observed_help')
+              : t('principal_source_help')}
+            {Boolean(ex.net_principal_unclassified_codes?.length) && <div>{t('principal_unknown_credit')} {ex.net_principal_unclassified_codes?.join(', ')}</div>}
+            {Boolean(ex.net_principal_unpriced_assets?.length) && <div>{t('principal_missing_prices')} {ex.net_principal_unpriced_assets?.join(', ')}</div>}
+            {ex.warnings?.length ? <div className="break-words">{ex.warnings.join(' · ')}</div> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
   const futuresList = data.open_positions || []
   const stockList = data.extensions?.stocks?.holdings || []
   const spotList = data.spot_holdings || []
@@ -233,11 +252,11 @@ export function OverviewPage({
           }
           active={showReconcile}
           onClick={() => setOpenModal(d => (d === 'reconcile' ? null : 'reconcile'))}
-          value={cur.signedMoney(s.whole_net_pnl_usd)}
+          value={s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(s.whole_net_pnl_usd)}
           valueClass={pnlTone(s.whole_net_pnl_usd)}
           sub={
             <span>
-              {s.net_principal_incomplete ? t('kpi_partial_principal_hint') : Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
+              {s.net_principal_incomplete ? t('kpi_partial_principal_hint') : data.reconciliation.residual_verified === false ? t('kpi_history_incomplete') : Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
                 t('kpi_reconciled_zero')
               ) : (
                 <span className="text-[var(--warn)] font-medium whitespace-nowrap">
@@ -247,7 +266,7 @@ export function OverviewPage({
                   </span>
                 </span>
               )}{' '}
-              · <b className={`whitespace-nowrap ${pnlTone(s.whole_roi_pct)}`}>{fmtSignedPct(s.whole_roi_pct)}</b>
+              {!s.net_principal_incomplete && <>· <b className={`whitespace-nowrap ${pnlTone(s.whole_roi_pct)}`}>{fmtSignedPct(s.whole_roi_pct)}</b></>}
             </span>
           }
         />
@@ -392,6 +411,7 @@ export function OverviewPage({
             )}
           </section>
         )}
+        {principalHelp}
         <div className="overflow-x-auto">
           <table className="otl-table otl-modal-table">
             <thead>
@@ -445,7 +465,7 @@ export function OverviewPage({
                         : partialPrincipal)}
                     </td>
                     <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(ex.net_pnl_usd)}`}>
-                      {cur.signedPlainMoney(ex.net_pnl_usd)}
+                      {ex.net_principal_incomplete ? '—' : cur.signedPlainMoney(ex.net_pnl_usd)}
                     </td>
                   </tr>
                 )
@@ -458,7 +478,7 @@ export function OverviewPage({
                 <td className="text-right whitespace-nowrap sensitive">{s.fiat_buy_usd == null ? '—' : cur.plainMoney(s.fiat_buy_usd)}{s.fiat_buy_incomplete && partialBuy}</td>
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.net_principal_usd)}{s.net_principal_incomplete && partialPrincipal}</td>
                 <td className={`text-right whitespace-nowrap sensitive ${pnlTone(s.whole_net_pnl_usd)}`}>
-                  {cur.signedPlainMoney(s.whole_net_pnl_usd)}
+                  {s.net_principal_incomplete ? '—' : cur.signedPlainMoney(s.whole_net_pnl_usd)}
                 </td>
               </tr>
             </tbody>
@@ -487,10 +507,11 @@ export function OverviewPage({
           <span>
             {t('kpi_whole_pnl')}:{' '}
             <b className={`sensitive ${pnlTone(data.reconciliation.net_pnl_usd)}`}>
-              {cur.signedMoney(data.reconciliation.net_pnl_usd)}
+              {s.net_principal_incomplete ? '—' : cur.signedMoney(data.reconciliation.net_pnl_usd)}
             </b>
           </span>
         </div>
+        {principalHelp}
         <div className="overflow-x-auto">
           <table className="otl-table otl-modal-table">
             <thead>
@@ -640,7 +661,7 @@ export function OverviewPage({
                   </div>
                   <div className="flex items-center gap-3.5 whitespace-nowrap">
                     <span className={`text-[12.5px] sensitive ${pnlTone(ex.net_pnl_usd)}`}>
-                      {cur.signedPlainMoney(ex.net_pnl_usd)}
+                      {ex.net_principal_incomplete ? '—' : cur.signedPlainMoney(ex.net_pnl_usd)}
                     </span>
                     <strong className="font-semibold sensitive text-[var(--fg)]">{cur.money(ex.equity_usd)}</strong>
                   </div>

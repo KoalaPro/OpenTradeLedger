@@ -1154,22 +1154,50 @@ class BinanceReadOnlyClient:
                 await asyncio.sleep(0.04)
         return list(events.values()), warnings
 
+    async def _capital_history_window(
+        self, path: str, start: int, end: int, failures: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        if path in failures:
+            return []
+        records: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        while True:
+            try:
+                page = await self.raw_get(path, [
+                    ("startTime", start), ("endTime", end), ("offset", len(records)), ("limit", 1000),
+                ])
+                if not isinstance(page, list) or any(not isinstance(r, dict) for r in page):
+                    raise ValueError("expected a list of capital records")
+                page_ids = {str(r.get("id") or r.get("txId") or "") for r in page}
+                if page and ("" in page_ids or (len(page) == 1000 and not page_ids - seen)):
+                    raise ValueError("missing record ID or repeated page")
+            except (BinanceApiError, httpx.TransportError, TimeoutError, ValueError) as exc:
+                if _is_fatal_binance_error(exc):
+                    raise
+                failures[path] = f"{path} [{start}, {end}]: {exc}"
+                break
+            records.extend(page)
+            seen.update(page_ids)
+            if len(page) < 1000:
+                break
+        return records
+
     async def fetch_cashflows(
         self, *, since_sec: int, do_full: bool = False, include_c2c: bool = True,
+        capital_warnings: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch external deposits, withdrawals, C2C trades, Pay crypto-boxes, and BNB converts."""
         now_ms = self._now_ms()
         start_ms = max(0, int(since_sec) * 1000)
         events: list[dict[str, Any]] = []
 
+        capital_failures: dict[str, str] = {}
         # 1. On-chain Deposits & Withdrawals (89d max window)
         t0 = start_ms
         while t0 < now_ms:
             t1 = min(now_ms, t0 + CAPITAL_WINDOW_MS)
-            deps = await self._safe_get(
-                "/sapi/v1/capital/deposit/hisrec",
-                [("startTime", t0), ("endTime", t1)],
-                default=[],
+            deps = await self._capital_history_window(
+                "/sapi/v1/capital/deposit/hisrec", t0, t1, capital_failures,
             )
             if isinstance(deps, list):
                 for d in deps:
@@ -1186,10 +1214,8 @@ class BinanceReadOnlyClient:
                                 "raw": dict(d),
                             }
                         )
-            wds = await self._safe_get(
-                "/sapi/v1/capital/withdraw/history",
-                [("startTime", t0), ("endTime", t1)],
-                default=[],
+            wds = await self._capital_history_window(
+                "/sapi/v1/capital/withdraw/history", t0, t1, capital_failures,
             )
             if isinstance(wds, list):
                 for w in wds:
@@ -1215,6 +1241,9 @@ class BinanceReadOnlyClient:
                 break
             if self._owns_client:
                 await asyncio.sleep(0.05)
+
+        if capital_warnings is not None:
+            capital_warnings.extend(capital_failures.values())
 
         # 2. C2C Fiat Buy / Sell & Convert (29d windows)
         if include_c2c:

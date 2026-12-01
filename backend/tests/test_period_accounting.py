@@ -33,6 +33,7 @@ def ledger(tmp_path: Path, monkeypatch):
                 "ccy": "USDT", "balChg": "2", "ts": str(stamp(day))}
                for i, day in enumerate(("10-16", "11-08", "11-13"), start=1)]
     store.upsert_plugin_snapshot("okx", {
+        "_funding_history_backfilled": True,
         "balances": [{"totalEq": "10296"}], "deposits": [{"ccy": "USDT", "amt": "10000"}],
         "positions_history": positions, "bills": rebates,
         "asset_bills": [{"billId": "earn", "type": "400", "ccy": "USDT", "balChg": "50", "ts": str(stamp("11-23"))},
@@ -61,6 +62,18 @@ def test_ai_summary_exposes_period_and_portfolio_lifetime_separately(ledger):
     assert ctx["summary"]["range_whole_net_pnl_usd"] == 104
     assert ctx["summary"]["range_whole_roi_pct"] == 1.04
     assert ctx["summary"]["whole_net_pnl_usd"] == 296
+
+
+def test_ai_with_partial_capital_hides_lifetime_return_and_all_roi(ledger):
+    snapshot = ledger.store.venue_scope("okx").get_kv("snapshot")
+    snapshot.pop("_funding_history_backfilled")
+    ledger.store.upsert_plugin_snapshot("okx", snapshot)
+    for period in ("all", "30d"):
+        summary = build_ai_context_payload(ledger.get_dashboard(range_key=period))["summary"]
+        assert summary["net_principal_incomplete"]
+        assert summary["whole_net_pnl_usd"] is None and summary["whole_roi_pct"] is None
+        assert summary["range_whole_roi_pct"] is None
+        assert summary["range_whole_net_pnl_usd"] == (None if period == "all" else 104)
 
 
 def test_okx_total_only_is_preserved_without_inventing_per_leg_fees(ledger):

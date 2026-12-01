@@ -50,6 +50,8 @@ async def test_bybit_stale_groups_survive_legacy_upgrade_partial_pages_and_both_
             result = {"list": [{"totalEquity": "100"}]}
         elif path.endswith("/query-account-coins-balance"):
             result = {"balance": []}
+        elif path.startswith(("/v5/asset/deposit/", "/v5/asset/withdraw/")):
+            result = {"rows": []}
         elif path == "/v5/position/list":
             group = req.url.params["settleCoin"]
             if group in failures:

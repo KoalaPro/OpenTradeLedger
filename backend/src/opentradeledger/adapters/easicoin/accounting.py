@@ -1158,7 +1158,9 @@ def build_easicoin_venue_ledger(
     ec_closed_sum_usd = sum((dec(r["realized_net_pnl_usd"]) for r in ec_closed_records), Decimal("0"))
     ec_futures_net_usd = ec_closed_sum_usd + ec_unrealized_usd
 
-    if ec_total_equity_usd > 0 or ec_principal_usd != 0:
+    transfer_gap = any(str(w).startswith("transfers:") for w in ec_lb.get("_warnings") or [])
+    use_equity_difference = not transfer_gap and (ec_total_equity_usd > 0 or ec_principal_usd != 0)
+    if use_equity_difference:
         ec_net_pnl_usd = ec_total_equity_usd - ec_principal_usd
         ec_adj_usd = ec_net_pnl_usd - (ec_futures_net_usd + ec_stock_net_usd + ec_non_usdt_tokens_usd)
     else:
@@ -1167,7 +1169,7 @@ def build_easicoin_venue_ledger(
 
     eq_2dp = f2(ec_total_equity_usd, 2)
     prin_2dp = f2(ec_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (ec_total_equity_usd > 0 or ec_principal_usd != 0) else f2(ec_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if use_equity_difference else f2(ec_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1188,7 +1190,7 @@ def build_easicoin_venue_ledger(
                 "amount_usd": f2(ec_stock_net_usd, 2),
             }
         )
-    ec_tok_and_adj = ec_non_usdt_tokens_usd + ec_adj_usd
+    ec_tok_and_adj = ec_non_usdt_tokens_usd + ec_adj_usd if use_equity_difference else Decimal(0)
     if abs(ec_tok_and_adj) >= Decimal("0.01"):
         reconcile_streams.append(
             {
@@ -1244,6 +1246,8 @@ def build_easicoin_venue_ledger(
         venue_name_zh=meta.display_name_zh,
     )
 
+    history_checked = scope.get_kv("trade_history_checked_v2")
+    legacy_sync = history_checked is None and scope.get_kv("backfill_completed") is not None
     return VenueLedgerBundle(
         venue_id="easicoin",
         exchange_card={
@@ -1256,6 +1260,7 @@ def build_easicoin_venue_ledger(
             "net_principal_usd": prin_2dp,
             "net_principal_basis": principal_basis,
             "net_principal_incomplete": True,
+            "trade_history_incomplete": legacy_sync or history_checked is False,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(ec_futures_equity_usd, 2),
             "available_margin_usd": f2(ec_futures_available_usd, 2),

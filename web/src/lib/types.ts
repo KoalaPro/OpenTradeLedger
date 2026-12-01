@@ -140,6 +140,7 @@ export interface ClosedTrade {
   holding_sec: number
   is_partial_close: boolean
   gross_pnl_usd: number
+  funding_pnl_known?: boolean
   funding_pnl_usd: number
   book_pnl_usd: number
   net_pnl_known?: boolean
@@ -178,6 +179,8 @@ export interface ExchangeSummary {
   fiat_buy_usd?: number | null
   fiat_buy_incomplete?: boolean
   net_principal_incomplete?: boolean
+  net_principal_unpriced_assets?: string[]
+  net_principal_unclassified_codes?: string[]
   net_principal_basis?: 'observed_transfers' | 'equity_estimate'
   net_principal_usd: number
   net_pnl_usd: number
@@ -289,6 +292,7 @@ export interface DashboardData {
     fiat_buy_incomplete?: boolean
     net_principal_incomplete?: boolean
     net_principal_usd: number
+    whole_net_pnl_known?: boolean
     whole_net_pnl_usd: number
     range_whole_net_pnl_usd?: number
     whole_roi_pct: number
@@ -321,6 +325,7 @@ export interface DashboardData {
     net_principal_usd: number
     total_equity_usd: number
     net_pnl_usd: number
+    residual_verified?: boolean
     residual_usd: number
     items: Array<{
       key: string

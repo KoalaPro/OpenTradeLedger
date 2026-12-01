@@ -441,16 +441,18 @@ class HyperliquidReadOnlyClient:
         since_ms: int = 0,
         max_pages: int = 40,
         warnings_out: Optional[list[str]] = None,
+        continuation_out: list[int] | None = None,
     ) -> list[dict[str, Any]]:
         collected: dict[str, dict[str, Any]] = {}
         cursor_start = max(0, int(since_ms)) if since_ms > 0 else 0
-        truncated = False
 
         for page_idx in range(max(1, int(max_pages))):
             res = await self.request_info(
                 {"type": "userNonFundingLedgerUpdates", "user": self.wallet_address, "startTime": cursor_start}
             )
-            valid_rows = [r for r in res if isinstance(r, dict)] if isinstance(res, list) else []
+            if not isinstance(res, list) or any(not isinstance(r, dict) for r in res):
+                raise HyperliquidApiError("Malformed userNonFundingLedgerUpdates: expected a list of records")
+            valid_rows = res
             if not valid_rows:
                 break
 
@@ -459,6 +461,8 @@ class HyperliquidReadOnlyClient:
             for r in valid_rows:
                 delta = r.get("delta") if isinstance(r.get("delta"), dict) else r
                 ts = int(r.get("time") or delta.get("time") or 0)
+                if ts <= 0 or not delta.get("type"):
+                    raise HyperliquidApiError("Malformed userNonFundingLedgerUpdates record")
                 tp = str(delta.get("type") or "")
                 amt = str(delta.get("usdc") or delta.get("amount") or "")
                 lk = str(r.get("hash") or f"{ts}_{tp}_{amt}")
@@ -467,26 +471,24 @@ class HyperliquidReadOnlyClient:
                     new_cnt += 1
                 page_ts_list.append(ts)
 
-            if len(valid_rows) < 500 or new_cnt == 0 or not page_ts_list:
+            if len(valid_rows) < 500:
                 break
-            if page_idx == max(1, int(max_pages)) - 1:
-                truncated = True
+            latest = max(page_ts_list)
+            stalled = not new_cnt or latest <= cursor_start
+            if stalled or page_idx == max(1, int(max_pages)) - 1:
+                if warnings_out is not None:
+                    reason = "no cursor progress" if stalled else f"{max_pages}-page (500/page) pagination cap"
+                    warnings_out.append(f"Hyperliquid userNonFundingLedgerUpdates: {reason} at {latest}.")
+                if continuation_out is not None:
+                    continuation_out.append(max(cursor_start, latest))
                 break
+            cursor_start = latest  # Inclusive boundary: retain every distinct record at this timestamp.
 
-            max_ts = max(page_ts_list)
-            min_ts = min(page_ts_list)
-            if max_ts > cursor_start and min_ts < max_ts:
-                cursor_start = max_ts
-            else:
-                cursor_start = max(cursor_start, max_ts) + 1
-
-        if truncated and warnings_out is not None:
-            warnings_out.append(
-                f"Hyperliquid userNonFundingLedgerUpdates reached {max_pages}-page (500/page) pagination cap."
-            )
         return list(collected.values())
 
-    async def fetch_full_snapshot(self, *, since_ms: int = 0, funding_since_ms: int | None = None) -> dict[str, Any]:
+    async def fetch_full_snapshot(
+        self, *, since_ms: int = 0, funding_since_ms: int | None = None, ledger_since_ms: int | None = None,
+    ) -> dict[str, Any]:
         warnings: list[str] = []
         failed_fields: list[str] = []
         clearinghouse = await self.get_clearinghouse_state()
@@ -515,7 +517,11 @@ class HyperliquidReadOnlyClient:
             # Keep current settlements visible while a high-volume wallet is catching up.
             recent = await self.get_user_funding(since_ms=recent_start, max_pages=6, warnings_out=warnings)
             funding = list({funding_record_key(r): r for r in (*funding, *recent)}.values())
-        ledger_updates = await self.get_ledger_updates(since_ms=since_ms, warnings_out=warnings)
+        ledger_resume: list[int] = []
+        ledger_updates = await self.get_ledger_updates(
+            since_ms=since_ms if ledger_since_ms is None else ledger_since_ms,
+            warnings_out=warnings, continuation_out=ledger_resume,
+        )
 
         spot_meta, spot_contexts = await _opt_aux("spot_meta", self.get_spot_markets(), ({}, []))
         subaccounts = await _opt_aux("subaccounts", self.get_subaccounts(), [])
@@ -545,6 +551,7 @@ class HyperliquidReadOnlyClient:
             "funding_history": funding,
             "_funding_resume_ms": resume[0] if resume else None,
             "ledger_updates": ledger_updates,
+            "_ledger_resume_ms": ledger_resume[0] if ledger_resume else None,
             "subaccounts": subaccounts,
             "warnings": warnings,
         }

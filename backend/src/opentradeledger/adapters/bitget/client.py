@@ -851,17 +851,75 @@ class BitgetReadOnlyClient:
 
         return list(dedup.values())
 
+    async def _fetch_transfer_bills(
+        self, path: str, source: str, since_ms: int, now_ms: int, out: list[dict[str, Any]],
+        warnings: list[str],
+    ) -> None:
+        classic = source == "v2_spot_bill"
+        id_field = "billId" if classic else "orderId"
+        cursor_param = "idLessThan" if classic else "cursor"
+        start = since_ms
+        while start <= now_ms:
+            end = min(now_ms, start + BG_WINDOW_MS)
+            params = {"startTime": start, "endTime": end, "limit": 100}
+            try:
+                while True:
+                    result = await self.get(path, params)
+                    rows = result.get("list") if isinstance(result, dict) else result
+                    if not isinstance(rows, list):
+                        raise ValueError("missing transfer list")
+                    for row in rows:
+                        if not isinstance(row, dict) or not (row.get(id_field) or row.get("id")):
+                            raise ValueError("missing transfer ID")
+                        amount = row.get("size") if row.get("size") is not None else row.get("amount")
+                        ts = row.get("cTime") if classic else row.get("createdTime")
+                        if (not row.get("coin") or not finite_amount(amount) or not finite_amount(ts)
+                                or not row.get("businessType" if classic else "status")):
+                            raise ValueError("invalid transfer fields")
+                        out.append({**row, "_source": source})
+                    if len(rows) < 100:
+                        break
+                    # Both APIs return newer IDs first. UTA takes the smallest orderId;
+                    # Classic takes the oldest billId. A full page is never proof of EOF.
+                    cursor = min(int(row[id_field]) for row in rows)
+                    if cursor_param in params and cursor >= params[cursor_param]:
+                        raise ValueError("transfer pagination did not advance")
+                    params[cursor_param] = cursor
+            except (BitgetApiError, ValueError, KeyError, TypeError) as exc:
+                if _is_fatal_bitget_error(exc):
+                    raise
+                warning = f"{source}: {exc}"
+                if warning not in warnings:
+                    warnings.append(warning)
+                if isinstance(exc, BitgetApiError) and exc.status_code in (401, 403):
+                    return
+            start = end + 1
+
     async def fetch_financial_bills(
         self,
         *,
         since_sec: int,
         account_mode: str = "UTA",
         include_tax_ledger: bool = False,
+        transfer_since_sec: int | None = None,
+        warnings_out: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch Bitget rebates, UTA futures tax ledger, funding records, and external deposits/withdrawals."""
         now_ms = self._clock_ms()
         t_cur = max(0, int(since_sec) * 1000)
         out: list[dict[str, Any]] = []
+
+        transfer_warnings: list[str] = []
+        transfer_start = t_cur if transfer_since_sec is None else max(0, int(transfer_since_sec) * 1000)
+        sources = (("/api/v3/account/deposit-records", "v3_deposit"),
+                   ("/api/v3/account/withdrawal-records", "v3_withdraw")) if account_mode == "UTA" else (
+                       ("/api/v2/spot/account/bills", "v2_spot_bill"),)
+        for path, source in sources:
+            await self._fetch_transfer_bills(path, source, transfer_start, now_ms, out, transfer_warnings)
+        if warnings_out is not None:
+            warnings_out.extend(transfer_warnings)
+        elif transfer_warnings:
+            logger.warning("%s", "; ".join(transfer_warnings))
 
         if account_mode == "UTA":
             # 1. Recent UTA futures financial records & Funding Account financial records (rebate_rewards)
@@ -896,53 +954,32 @@ class BitgetReadOnlyClient:
                 )
             out.extend(uta_tax_rows)
 
-            # 3. On-chain deposits & withdrawals (and full-history funding/tax windows on backfill)
+            # Supplement recent funding and tax records during a full backfill.
             c_start = t_cur
-            while c_start < now_ms:
+            while include_tax_ledger and c_start < now_ms:
                 c_end = min(now_ms, c_start + BG_WINDOW_MS)
-                dep_res = await self._safe_get(
-                    "/api/v3/account/deposit-records",
+                ff_win = await self._paginate_uta_cursor(
+                    "/api/v3/account/funding-financial-records",
                     [("startTime", c_start), ("endTime", c_end), ("limit", 100)],
+                    max_pages=5,
+                )
+                for r in ff_win:
+                    out.append({**r, "_source": "v3_funding_fin"})
+
+                tax_res = await self._safe_get(
+                    "/api/v2/tax/spot-record",
+                    [("startTime", c_start), ("endTime", c_end), ("limit", 500)],
                     default={},
                 )
-                dep_rows = (dep_res.get("list") or []) if isinstance(dep_res, dict) else (dep_res if isinstance(dep_res, list) else [])
-                for d in dep_rows or []:
-                    if isinstance(d, dict):
-                        out.append({**dict(d), "_source": "v3_deposit"})
-
-                wd_res = await self._safe_get(
-                    "/api/v3/account/withdrawal-records",
-                    [("startTime", c_start), ("endTime", c_end), ("limit", 100)],
-                    default={},
+                tax_rows = (
+                    (tax_res.get("recordList") or tax_res.get("list") or [])
+                    if isinstance(tax_res, dict)
+                    else (tax_res if isinstance(tax_res, list) else [])
                 )
-                wd_rows = (wd_res.get("list") or []) if isinstance(wd_res, dict) else (wd_res if isinstance(wd_res, list) else [])
-                for w in wd_rows or []:
-                    if isinstance(w, dict):
-                        out.append({**dict(w), "_source": "v3_withdraw"})
-
-                if include_tax_ledger:
-                    ff_win = await self._paginate_uta_cursor(
-                        "/api/v3/account/funding-financial-records",
-                        [("startTime", c_start), ("endTime", c_end), ("limit", 100)],
-                        max_pages=5,
-                    )
-                    for r in ff_win:
-                        out.append({**r, "_source": "v3_funding_fin"})
-
-                    tax_res = await self._safe_get(
-                        "/api/v2/tax/spot-record",
-                        [("startTime", c_start), ("endTime", c_end), ("limit", 500)],
-                        default={},
-                    )
-                    tax_rows = (
-                        (tax_res.get("recordList") or tax_res.get("list") or [])
-                        if isinstance(tax_res, dict)
-                        else (tax_res if isinstance(tax_res, list) else [])
-                    )
-                    for tx in tax_rows or []:
-                        if isinstance(tx, dict):
-                            out.append({**dict(tx), "_source": "v2_spot_tax"})
-                    await asyncio.sleep(0.28)
+                for tx in tax_rows or []:
+                    if isinstance(tx, dict):
+                        out.append({**dict(tx), "_source": "v2_spot_tax"})
+                await asyncio.sleep(0.28)
 
                 c_start = c_end + 1
             return out
@@ -960,14 +997,6 @@ class BitgetReadOnlyClient:
             for r in rows_m or []:
                 if isinstance(r, dict):
                     out.append({**dict(r), "_source": "v2_mix_bill"})
-            res_s = await self._safe_get(
-                "/api/v2/spot/account/bills",
-                [("startTime", c_start), ("endTime", c_end), ("limit", 100)],
-                default=[],
-            )
-            for r in res_s or []:
-                if isinstance(r, dict):
-                    out.append({**dict(r), "_source": "v2_spot_bill"})
             c_start = c_end + 1
         return out
 

@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.hyperliquid.accounting import _compute_hl_principal
 from opentradeledger.adapters.hyperliquid.client import HyperliquidApiError, funding_record_key, resolve_hyperliquid_spot_price
 from opentradeledger.core.venue_primitives import STABLECOINS, dec
 
@@ -71,18 +72,33 @@ async def sync_hyperliquid_venue(
     now_s: int,
     force_full: bool = False,
 ) -> VenueSyncOutcome:
-    _ = now_s
     existing_snap = store.venue_scope("hyperliquid").get_kv("snapshot") or {}
-    _, _, fp_before = extract_hyperliquid_snapshot_activity(existing_snap) if existing_snap else (0.0, False, ())
+    prev_equity, _, fp_before = extract_hyperliquid_snapshot_activity(existing_snap) if existing_snap else (0.0, False, ())
     last_sync_ms = int(existing_snap.get("_last_sync_ms") or 0)
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if (last_sync_ms > 0 and not force_full) else 0
     if existing_snap and not existing_snap.get("_funding_identity_v2"):
         since_ms = 0  # Re-read available history once to repair collapsed settlements.
     resume = existing_snap.get("_funding_resume_ms")
+    windows = {"since_ms": since_ms}
     if resume and not force_full:
-        raw_snap = await client.fetch_full_snapshot(since_ms=since_ms, funding_since_ms=int(resume))
-    else:
-        raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+        windows["funding_since_ms"] = int(resume)
+    ledger_cursor = existing_snap.get("_ledger_resume_ms")
+    if ledger_cursor is not None:
+        windows["ledger_since_ms"] = int(ledger_cursor)
+    elif since_ms:
+        last_review = int(existing_snap.get("_ledger_review_sec") or 0)
+        if not existing_snap.get("_ledger_coverage_checked"):
+            windows["ledger_since_ms"] = 0  # Revisit capital history from older clients.
+        elif now_s - last_review >= 300:
+            _, prior_inflow, missing_values = _compute_hl_principal(
+                existing_snap.get("ledger_updates") or [], str(existing_snap.get("wallet_address") or ""),
+            )
+            if missing_values or (prev_equity > 0 and not prior_inflow):
+                windows["ledger_since_ms"] = 0
+    raw_snap = await client.fetch_full_snapshot(**windows)
+    raw_snap["_ledger_review_sec"] = (now_s if windows.get("ledger_since_ms", since_ms) == 0
+                                     else existing_snap.get("_ledger_review_sec", 0))
+    raw_snap["_ledger_coverage_checked"] = True
     raw_snap["_funding_identity_v2"] = True
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]

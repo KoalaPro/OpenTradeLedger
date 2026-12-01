@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.fill_history_retry import fill_history_retry
 from opentradeledger.adapters.htx.client import (
     HtxApiError,
+    normalize_htx_closed_trades,
     htx_financial_key,
     htx_match_realized_pnl,
     htx_match_unique_key,
@@ -44,7 +46,7 @@ def _activity_counts(snap: dict[str, Any]) -> tuple[int, int, int]:
 def extract_htx_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool, tuple[int, ...]]:
     tickers = snap.get("tickers") if isinstance(snap.get("tickers"), dict) else {}
     equity_usd = 0.0
-    for acc in snap.get("swap_accounts") or []:
+    for acc in [*(snap.get("swap_accounts") or []), *(snap.get("isolated_accounts") or [])]:
         if isinstance(acc, dict):
             equity_usd += htx_swap_equity(acc)
 
@@ -78,12 +80,16 @@ async def sync_htx_venue(
     now_s: int,
     force_full: bool = False,
 ) -> VenueSyncOutcome:
-    _ = now_s
     existing_snap = store.venue_scope("htx").get_kv("snapshot") or {}
     fp_before = _activity_counts(existing_snap) if existing_snap else ()
     last_sync_ms = int(existing_snap.get("_htx_history_synced_ms") or 0)
     since_ms = max(0, last_sync_ms - 36 * 3600 * 1000) if (last_sync_ms > 0 and not force_full) else 0
+    since_ms, retry = fill_history_retry(
+        existing_snap, since_ms, now_s, 90,
+        lambda: normalize_htx_closed_trades(existing_snap.get("matches") or []),
+    )
     raw_snap = await client.fetch_full_snapshot(since_ms=since_ms, previous_snapshot=existing_snap)
+    raw_snap["_fill_history_retry"] = retry
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
     if not existing_snap:
@@ -98,7 +104,7 @@ async def sync_htx_venue(
                 for w in raw_warnings:
                     if w.startswith(f"{fk}:") and "malformed" in w.lower():
                         raise HtxApiError(w)
-    if existing_snap and "swap_accounts" in failed_fields:
+    if existing_snap and {"swap_accounts", "isolated_accounts"}.intersection(failed_fields):
         # Only carry forward cached balances that are safe to value.
         extract_htx_snapshot_activity(raw_snap)
     snap = store.upsert_plugin_snapshot("htx", raw_snap, merge_specs=HTX_MERGE_SPECS)

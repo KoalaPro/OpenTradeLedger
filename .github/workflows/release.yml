@@ -19,10 +19,48 @@ jobs:
     name: Sync GitHub Release & Build OTA Bundle
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Select the requested release tag
+        id: target
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          tag="v${REQUESTED_TAG#v}"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Expected a release tag such as v1.4.2 or v1.4.2-rc.1" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ steps.target.outputs.tag }}
           fetch-depth: 0
+
+      - name: Verify checked out commit and package versions
+        env:
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${TARGET_TAG}^{commit}")"
+          python3 - <<'PYVERIFY'
+          import ast, json, os, pathlib, tomllib
+
+          expected = os.environ["TARGET_TAG"][1:]
+          pkg = pathlib.Path("backend/src/opentradeledger/__init__.py")
+          version = next(ast.literal_eval(node.value) for node in ast.parse(pkg.read_text()).body
+                         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets))
+          lock = json.loads(pathlib.Path("web/package-lock.json").read_text())
+          versions = {
+              "backend runtime": version,
+              "pyproject.toml": tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"],
+              "web/package.json": json.loads(pathlib.Path("web/package.json").read_text())["version"],
+              "web/package-lock.json": lock["version"],
+              "locked web package": lock["packages"][""]["version"],
+          }
+          for file, actual in versions.items():
+              if actual != expected:
+                  raise SystemExit(f"{file}: expected {expected}, found {actual}")
+          PYVERIFY
 
       - name: Set up Node.js 22 for frontend static bundle
         uses: actions/setup-node@v4
@@ -47,18 +85,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TARGET_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
         run: |
           python3 - <<'PY'
           from datetime import datetime, timezone
-          import hashlib, io, json, os, pathlib, re, tarfile, urllib.error, urllib.parse, urllib.request
+          import hashlib, io, json, os, pathlib, re, subprocess, tarfile, urllib.error, urllib.parse, urllib.request
 
           repo = os.environ["REPO"]
           token = os.environ["GITHUB_TOKEN"]
           tag = os.environ["TARGET_TAG"].strip()
-          if not tag.startswith("v"):
-              tag = f"v{tag}"
-          ver = tag.lstrip("vV")
+          ver = tag[1:]
 
           # Build OTA archive using pure Python stdlib (zero third-party pip deps required)
           project_root = pathlib.Path(".")
@@ -127,6 +163,9 @@ jobs:
               "User-Agent": "OpenTradeLedger-Release-Sync",
           }
 
+          # An older release may be repaired without replacing the latest stable release.
+          tags = subprocess.check_output(["git", "tag", "--sort=-v:refname"], text=True).splitlines()
+          newest_stable = next((t for t in tags if re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", t)), None)
           payload = json.dumps(
               {
                   "tag_name": tag,
@@ -134,7 +173,7 @@ jobs:
                   "body": full_body,
                   "draft": False,
                   "prerelease": "-" in tag,
-                  "make_latest": "false" if "-" in tag else "true",
+                  "make_latest": "true" if tag == newest_stable else "false",
               }
           ).encode("utf-8")
 

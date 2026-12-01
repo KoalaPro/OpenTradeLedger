@@ -559,23 +559,42 @@ class HtxReadOnlyClient:
 
         async def isolated_accounts() -> list[dict[str, Any]]:
             rows = await self.swap_query("/linear-swap-api/v1/swap_account_info", {})
-            if not isinstance(rows, list) or any(not isinstance(r, dict) or not r.get("contract_code") for r in rows):
+            if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
                 raise HtxApiError("Malformed HTX isolated account discovery")
-            return rows
 
-        for row in await _opt("isolated_accounts", isolated_accounts(), []):
+            # The isolated endpoint names a separate margin wallet by contract.
+            # A USDT aggregate and cross-account contract_detail are not isolated wallets.
+            unique = {}
+            for row in rows:
+                if (str(row.get("margin_mode") or "isolated").lower() != "isolated"
+                        or str(row.get("margin_account") or "").upper() == "USDT"):
+                    continue
+                contract = str(row.get("contract_code") or "").strip().upper()
+                account = str(row.get("margin_account") or contract).strip().upper()
+                if account != contract or "-" not in account:
+                    raise HtxApiError("Malformed HTX isolated margin account")
+                htx_swap_equity(row)
+                unique[account] = row
+            return list(unique.values())
+
+        isolated_wallets = await _opt("isolated_accounts", isolated_accounts(), [])
+        for row in isolated_wallets:
             discover(row, "isolated")
 
         # A settled or delisted contract may be absent from both current positions
         # and account metadata. Its account-wide fees, settlements or transfers still identify it.
         financials: list[dict[str, Any]] = []
+        incomplete_financial_accounts: list[str] = []
         queried: set[str] = set()
         pending = {"USDT", *contracts["isolated"]}
         while pending:
             account = "USDT" if "USDT" in pending else min(pending)
             queried.add(account)
+            warnings_before = len(warnings)
             rows = await _opt(f"financials[{account}]", self.get_swap_financial_records(
                 margin_account=account, since_ms=since_ms, warnings_out=warnings), [])
+            if len(warnings) != warnings_before:
+                incomplete_financial_accounts.append(account)
             for row in rows:
                 row.setdefault("margin_account", account)
                 discover(row, "cross" if account == "USDT" else "isolated")
@@ -600,7 +619,9 @@ class HtxReadOnlyClient:
 
         out_snap: dict[str, Any] = {
             "venue_id": "htx",
-            "_htx_history_synced_ms": history_start if history_ok else int(previous.get("_htx_history_synced_ms") or 0),
+            "_htx_history_synced_ms": history_start if history_ok else 0,
+            "_incomplete_financial_accounts": incomplete_financial_accounts,
+            "isolated_accounts": isolated_wallets,
             "swap_accounts": swap_accounts,
             "spot_balances": spot_balances,
             "positions": positions,
@@ -665,6 +686,8 @@ def htx_match_realized_pnl(m: dict[str, Any]) -> float:
 def normalize_htx_closed_trades(
     matches: list[dict[str, Any]],
     financials: Optional[list[dict[str, Any]]] = None,
+    *,
+    incomplete_financial_accounts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Reconstructs closed USDT-M swap trades on HTX from `swap_cross_matchresults` & `swap_financial_record`."""
     funding_by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -734,6 +757,7 @@ def normalize_htx_closed_trades(
         ex_reb: float,
         en_known: bool,
         ex_known: bool,
+        entry_history_complete: bool,
         en_makers: bool,
         en_takers: bool,
         ex_makers: bool,
@@ -765,7 +789,10 @@ def normalize_htx_closed_trades(
         en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
         ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_makers else "MARKET_TAKER")
 
-        net_known = en_known and ex_known
+        fee_known = en_known and ex_known
+        funding_known = (entry_history_complete and account not in incomplete_financial_accounts
+                         and "*" not in incomplete_financial_accounts)
+        net_known = fee_known and funding_known
         if not net_known:
             book_pnl = net_pnl = 0.0
         records.append(
@@ -785,7 +812,9 @@ def normalize_htx_closed_trades(
                 "funding_pnl_usd": round(funding_pnl, 4),
                 "funding_by_day": dated_cash(funding_receipts),
                 "book_pnl_usd": round(book_pnl, 4),
-                "total_fee_known": net_known,
+                "total_fee_known": fee_known,
+                "funding_pnl_known": funding_known,
+                "fill_quantity_complete": entry_history_complete,
                 "net_pnl_known": net_known,
                 "total_fee_usd": total_fee,
                 "total_rebate_usd": total_rebate,
@@ -922,6 +951,7 @@ def normalize_htx_closed_trades(
             en_reb=en_reb,
             ex_reb=ex_reb,
             en_known=lot["entry_fees_known"],
+            entry_history_complete=lot["entry_history_complete"],
             ex_known=all(x["fee_known"] for x in exits),
             en_makers=bool(lot["maker_notional"] > 0),
             en_takers=bool(lot["taker_notional"] > 0),
@@ -979,6 +1009,7 @@ def normalize_htx_closed_trades(
                     "maker_notional": 0.0,
                     "taker_notional": 0.0,
                     "entry_fees_known": True,
+                    "entry_history_complete": True,
                     "event_fills": [],
                     "exits": [],
                 },
@@ -1006,6 +1037,8 @@ def normalize_htx_closed_trades(
         if lot and rem_open_q > 1e-12:
             # Oversized explicit closes indicate that earlier inventory is missing.
             if qty > rem_open_q + 1e-9:
+                lot["entry_fees_known"] = False
+                lot["entry_history_complete"] = False
                 lot["event_fills"].clear()
             lot["event_fills"].append(event_fill(ts, qty, px, False, charged, oid_str,
                                                 gross=offset_pl if any(m.get(k) not in (None, "") for k in
@@ -1013,14 +1046,14 @@ def normalize_htx_closed_trades(
                                                 qty_unit=unit, role=role_str))
             lot["exits"].append(
                 {
-                    "qty": min(qty, rem_open_q) if qty > rem_open_q + 1e-9 else qty,
+                    "qty": qty,
                     "px": px,
-                    "notional": ex_notional * (rem_open_q / qty) if qty > rem_open_q + 1e-9 else ex_notional,
+                    "notional": ex_notional,
                     "fee_known": charged is not None,
-                    "fee_paid": fee_paid * (rem_open_q / qty) if qty > rem_open_q + 1e-9 else fee_paid,
-                    "maker_rebate": maker_rebate * (rem_open_q / qty) if qty > rem_open_q + 1e-9 else maker_rebate,
+                    "fee_paid": fee_paid,
+                    "maker_rebate": maker_rebate,
                     "offset_pl": offset_pl,
-                    "vol": vol * (rem_open_q / qty) if qty > rem_open_q + 1e-9 else vol,
+                    "vol": vol,
                     "has_turnover": turnover > 0,
                     "is_maker": is_maker,
                     "ts": ts,
@@ -1053,6 +1086,7 @@ def normalize_htx_closed_trades(
                 en_reb=0.0,
                 ex_reb=maker_rebate + (fee_paid * rebate_ratios.get(account, 0.0)),
                 en_known=False,
+                entry_history_complete=False,
                 ex_known=charged is not None,
                 en_makers=False,
                 en_takers=False,

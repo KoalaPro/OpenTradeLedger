@@ -831,7 +831,7 @@ export function TradesPage({
                   <div className="flex justify-between">
                     <span className="text-[var(--fg-2)]">{t('wf_funding')}</span>
                     <span className="sensitive">
-                      {Math.abs(selected.funding_pnl_usd) > 0.0001
+                      {selected.funding_pnl_known === false ? t('lifecycle_unknown') : Math.abs(selected.funding_pnl_usd) > 0.0001
                         ? cur.signedMoney(selected.funding_pnl_usd, selectedHasBatches ? 4 : 2)
                         : cur.money(0)}
                     </span>

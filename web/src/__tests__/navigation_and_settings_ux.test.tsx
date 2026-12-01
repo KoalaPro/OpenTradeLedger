@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { TradeDrilldownDrawer } from '../components/TradeDrilldownDrawer'
@@ -161,13 +161,17 @@ describe('Navigation, Drilldown, Archive/Purge, Drafts & Settings UX', () => {
 
     render(<App />)
     await screen.findByTestId('trades-page')
-    fireEvent.click(screen.getByRole('button', { name: '7天' }))
-    await waitFor(() => expect(screen.getAllByTestId(/^trade-row-/)).toHaveLength(1))
-    fireEvent.click(screen.getByRole('button', { name: /Gate QCOM_USDT/ }))
-    await screen.findByText(/2 笔交割/)
-    fireEvent.click(screen.getByRole('button', { name: '去合约页查看' }))
-    await waitFor(() => expect(screen.getAllByTestId(/^trade-row-/)).toHaveLength(2))
-    expect((screen.getByRole('combobox', { name: '全部标的' }) as HTMLSelectElement).value).toBe('QCOM_USDT')
+    // The boot animation can remount the page while the drilldown request is pending.
+    const tradesPage = () => within(screen.getByTestId('trades-page'))
+    const rangePicker = within(screen.getByTestId('topbar-range-slot'))
+    fireEvent.click(rangePicker.getByRole('button', { name: '7天' }))
+    await waitFor(() => expect(tradesPage().getAllByTestId(/^trade-row-/)).toHaveLength(1))
+    fireEvent.click(tradesPage().getByLabelText('Gate QCOM_USDT · 查看历史成交', { selector: 'button' }))
+    const drawer = within(await screen.findByTestId('trade-drilldown-drawer'))
+    await drawer.findByText(/2 笔交割/)
+    fireEvent.click(drawer.getByRole('button', { name: '去合约页查看' }))
+    await waitFor(() => expect(tradesPage().getAllByTestId(/^trade-row-/)).toHaveLength(2))
+    expect((tradesPage().getByLabelText('全部标的', { selector: 'select' }) as HTMLSelectElement).value).toBe('QCOM_USDT')
   })
 
   it('3b. TradeDrilldownDrawer shows fallback notice when 7d is empty and passes "all" to onOpenInTrades', async () => {

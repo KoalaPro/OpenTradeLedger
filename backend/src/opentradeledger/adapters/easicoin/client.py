@@ -138,6 +138,7 @@ class EasiCoinReadOnlyClient:
         self._time_offset_ms: int = 0
         self._last_time_sync_mono: float = 0.0
         self._transfer_warnings: list[str] = []
+        self.trade_history_warnings: dict[str, str] = {}
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=credentials.base_url,
@@ -432,74 +433,76 @@ class EasiCoinReadOnlyClient:
             out["_warnings"] = warnings
         return out
 
-    async def fetch_closed_pnl(self, *, since_sec: int, max_pages: int = 30) -> list[dict[str, Any]]:
+    async def _trade_history(
+        self, stream: str, path: str, time_field: str, id_field: str, since_sec: int, max_pages: int,
+    ) -> list[dict[str, Any]]:
+        self.trade_history_warnings.pop(stream, None)
         out: list[dict[str, Any]] = []
         cursor = ""
         seen_cursors: set[str] = set()
-        for _ in range(max_pages):
+        seen_ids: set[str] = set()
+        expected = 0
+        oldest = float("inf")
+        pages_without_progress = 0
+        while True:
             params: list[tuple[str, Optional[str | int]]] = [("coin", "USDT"), ("limit", 100)]
             if cursor:
                 params.append(("cursor", cursor))
-            res = await self.raw_get("/futures/private/v1/position/closed-pnl", params)
-            data = (res or {}).get("data") or {}
-            rows = list(data.get("list") or [])
-            if not rows:
+            try:
+                res = await self.raw_get(path, params)
+            except EasiCoinApiError as exc:
+                if stream != "orders" or _is_fatal_easicoin_error(exc):
+                    raise
+                self.trade_history_warnings[stream] = f"{stream}: {exc}"
                 break
-            for r in rows:
-                out.append(dict(r))
-            oldest = min(int(float(r.get("created_at") or 0)) for r in rows)
-            next_cur = str(data.get("next_page_cursor") or "").strip()
-            if not next_cur or next_cur in seen_cursors or (oldest > 0 and oldest < since_sec):
+            data = res.get("data") if isinstance(res, dict) else None
+            rows = data.get("list") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                self.trade_history_warnings[stream] = f"{stream}: malformed history page"
                 break
-            seen_cursors.add(next_cur)
-            cursor = next_cur
+            if str(data.get("total")).isdecimal():
+                expected = max(expected, int(data["total"]))
+            for row in rows:
+                rid = str(row.get(id_field) or "")
+                if rid and rid in seen_ids:
+                    continue
+                if rid:
+                    seen_ids.add(rid)
+                out.append(row)
+            page_oldest = min((int(float(row.get(time_field) or 0)) for row in rows), default=0)
+            if 0 < page_oldest < since_sec:
+                break
+            next_cursor = str(data.get("next_page_cursor") or "").strip()
+            if not next_cursor:
+                if len(out) < expected:
+                    self.trade_history_warnings[stream] = f"{stream}: incomplete history ({len(out)}/{expected})"
+                break
+            if not rows or next_cursor in seen_cursors:
+                self.trade_history_warnings[stream] = f"{stream}: incomplete history (cursor did not advance)"
+                break
+            if 0 < page_oldest < oldest:
+                oldest = page_oldest
+                pages_without_progress = 0
+            else:
+                pages_without_progress += 1
+                if pages_without_progress >= max_pages:
+                    self.trade_history_warnings[stream] = f"{stream}: pagination limit without timestamp progress"
+                    break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
         return out
+
+    async def fetch_closed_pnl(self, *, since_sec: int, max_pages: int = 30) -> list[dict[str, Any]]:
+        return await self._trade_history("closed_pnl", "/futures/private/v1/position/closed-pnl",
+                                         "created_at", "order_id", since_sec, max_pages)
 
     async def fetch_trade_fills(self, *, since_sec: int, max_pages: int = 50) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        cursor = ""
-        seen_cursors: set[str] = set()
-        for _ in range(max_pages):
-            params: list[tuple[str, Optional[str | int]]] = [("coin", "USDT"), ("limit", 100)]
-            if cursor:
-                params.append(("cursor", cursor))
-            res = await self.raw_get("/futures/private/v1/trade/fills", params)
-            data = (res or {}).get("data") or {}
-            rows = list(data.get("list") or [])
-            if not rows:
-                break
-            for r in rows:
-                out.append(dict(r))
-            oldest = min(int(float(r.get("exec_time") or 0)) for r in rows)
-            next_cur = str(data.get("next_page_cursor") or "").strip()
-            if not next_cur or next_cur in seen_cursors or (oldest > 0 and oldest < since_sec):
-                break
-            seen_cursors.add(next_cur)
-            cursor = next_cur
-        return out
+        return await self._trade_history("fills", "/futures/private/v1/trade/fills",
+                                         "exec_time", "exec_id", since_sec, max_pages)
 
     async def fetch_orders_history(self, *, since_sec: int, max_pages: int = 20) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        cursor = ""
-        seen_cursors: set[str] = set()
-        for _ in range(max_pages):
-            params: list[tuple[str, Optional[str | int]]] = [("coin", "USDT"), ("limit", 100)]
-            if cursor:
-                params.append(("cursor", cursor))
-            res = await self._safe_get("/futures/private/v1/trade/orders", params, default={})
-            data = (res or {}).get("data") or {}
-            rows = list(data.get("list") or [])
-            if not rows:
-                break
-            for r in rows:
-                out.append(dict(r))
-            oldest = min(int(float(r.get("created_time") or 0)) for r in rows)
-            next_cur = str(data.get("next_page_cursor") or "").strip()
-            if not next_cur or next_cur in seen_cursors or (oldest > 0 and oldest < since_sec):
-                break
-            seen_cursors.add(next_cur)
-            cursor = next_cur
-        return out
+        return await self._trade_history("orders", "/futures/private/v1/trade/orders",
+                                         "created_time", "order_id", since_sec, max_pages)
 
     async def fetch_transfers(self, *, since_sec: int, max_windows: int = 13) -> list[dict[str, Any]]:
         self._transfer_warnings = []

@@ -59,12 +59,44 @@
 
 ## Quick Start
 
+### Docker Compose
+
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/KoalaPro/OpenTradeLedger/main/docker-compose.yml
 docker compose up -d
 ```
 
 Open **http://127.0.0.1:8012** to explore Demo Mode immediately, or see [README.md](README.md) for full NAS GUI deployment instructions.
+
+### Run from source
+
+Install Python 3.11 or later, Node.js 22 and npm. The commands below use a macOS or Linux shell.
+
+1. Download **Source code (zip)** from the latest stable release. Extract the archive and enter the directory containing `pyproject.toml` and `web/`. For example, use `cd OpenTradeLedger-1.4.2` if that is the extracted folder name. The `opentradeledger-ota.tar.gz` asset is for upgrading an existing installation through Settings. [Download the release source](https://github.com/KoalaPro/OpenTradeLedger/releases/latest)
+2. To use the main branch with Git, obtain the source and enter the project directory with these commands.
+
+```bash
+git clone https://github.com/KoalaPro/OpenTradeLedger.git
+cd OpenTradeLedger
+```
+
+3. From the project directory, install the backend, build the frontend and start the demo.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+(cd web && npm ci && npm run build)
+python scripts/run_server.py --demo --host 127.0.0.1 --port 8012
+```
+
+4. Leave the terminal running and open the ledger in a browser on the same computer. If you choose another port at startup, use that port in the address. [Open the local ledger](http://127.0.0.1:8012)
+
+To start a personal ledger directly, stop the demo with `Ctrl+C` and run the following from the same directory. Settings, encrypted credentials and history are stored in `./data`.
+
+```bash
+python scripts/run_server.py --host 127.0.0.1 --port 8012 --data-dir ./data
+```
 
 ---
 

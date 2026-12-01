@@ -114,6 +114,7 @@ def build_kucoin_venue_ledger(
         if isinstance(x, dict) and _is_completed_kucoin_cashflow(x)
     )
     principal_usd = round(dep - wd, 2)
+    warnings = snap.get("warnings") or []
 
     open_positions: list[dict[str, Any]] = []
     for pos in snap.get("positions") or []:
@@ -256,6 +257,12 @@ def build_kucoin_venue_ledger(
             "connected": True,
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
+            "net_principal_incomplete": any(w.startswith((
+                "deposits:", "withdrawals:", "KuCoin /api/v1/deposits", "KuCoin /api/v1/withdrawals",
+            )) for w in warnings),
+            "trade_history_incomplete": snap.get("_position_history_complete") is False or any(
+                w.startswith(("history_positions:", "KuCoin history-positions")) for w in warnings
+            ),
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(fut_equity, 2),
             "available_margin_usd": round(avail_margin, 2),

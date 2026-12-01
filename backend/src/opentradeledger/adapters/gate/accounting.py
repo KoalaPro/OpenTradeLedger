@@ -1184,6 +1184,8 @@ def build_gate_venue_ledger(
     gate_net_principal_usd = Decimal("0")
     has_valued_external_flow = False
     c2c_in_usd = Decimal("0")
+    unpriced_principal_assets: set[str] = set()
+    unclassified_credit_codes: set[str] = set()
     fiat_buy_incomplete = net_incomplete = scope.get_kv("spot_window_backfill_v3") is not True
     daily_ext_flow: dict[str, Decimal] = defaultdict(Decimal)
     launchpad_net_usdt = Decimal("0")
@@ -1206,6 +1208,7 @@ def build_gate_venue_ledger(
             else:
                 value = transfer_usd(ccy_sb, chg, sb_row.get("time"), transfer_prices)
             if value is None:
+                unpriced_principal_assets.add(ccy_sb)
                 net_incomplete = True
                 if kind == "buy":
                     fiat_buy_incomplete = True
@@ -1222,6 +1225,7 @@ def build_gate_venue_ledger(
             continue
         if cd == "3503" and tp in {"unknown", ""} and chg > 0 and book_status_ok(sb_row):
             # The public AccountBook code table does not identify this credit.
+            unclassified_credit_codes.add(cd)
             net_incomplete = True
 
         if ccy_sb != "USDT":
@@ -1640,6 +1644,8 @@ def build_gate_venue_ledger(
             "fiat_buy_usd": reported_fiat_buys(c2c_in_usd, fiat_buy_incomplete),
             "fiat_buy_incomplete": fiat_buy_incomplete,
             "net_principal_incomplete": net_incomplete,
+            "net_principal_unpriced_assets": sorted(unpriced_principal_assets),
+            "net_principal_unclassified_codes": sorted(unclassified_credit_codes),
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(gate_futures_equity_usd, 2),

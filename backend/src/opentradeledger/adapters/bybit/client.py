@@ -21,7 +21,7 @@ import httpx
 
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
-from opentradeledger.core.venue_primitives import normalize_internal_record_to_public_trade, sum_fees
+from opentradeledger.core.venue_primitives import norm_ms, normalize_internal_record_to_public_trade, sum_fees
 
 from opentradeledger.adapters.balance_validation import InvalidWalletSnapshot, finite_amount, optional_amounts, wallet_rows
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError, assert_readonly_request
@@ -31,9 +31,11 @@ SEVEN_DAYS_MS = 7 * 86_400 * 1000
 TRADE_HISTORY_RETENTION_MS = 730 * 86_400_000
 TRADE_HISTORY_CLOCK_MARGIN_MS = 15 * 60_000
 THIRTY_DAYS_MS = 30 * 86_400 * 1000 - 1000
+TRANSFER_HISTORY_WINDOWS = 13
 
 BYBIT_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/v5/market/time",
+    "/v5/market/kline",
     "/v5/market/tickers",
     "/v5/market/instruments-info",
     "/v5/user/query-api",
@@ -211,7 +213,7 @@ class BybitReadOnlyClient:
         assert_readonly_request(method, path, BYBIT_ALLOWED_GET_PATHS)
         clean_params = {k: str(v) for k, v in (params or {}).items() if v is not None and v != ""}
         query_string = urlencode(sorted(clean_params.items())) if clean_params else ""
-        headers = self.build_headers(query_string)
+        headers = {} if path == "/v5/market/kline" else self.build_headers(query_string)
         url = f"{self.base_url}{path}" + (f"?{query_string}" if query_string else "")
 
         if self._client is None:
@@ -277,6 +279,8 @@ class BybitReadOnlyClient:
                     raise BybitApiError(f"{path}: invalid position row")
                 if history_rows is not None and not isinstance(row, dict):
                     raise BybitApiError(f"{path}: invalid history row")
+                if list_key == "rows" and (not row.get("coin") or not finite_amount(row.get("amount"))):
+                    raise BybitApiError(f"{path}: invalid transfer row")
                 if isinstance(row, dict):
                     rid = id_fn(row)
                     if rid not in collected:
@@ -333,53 +337,34 @@ class BybitReadOnlyClient:
         id_fn: Callable[[dict[str, Any]], str],
         limit: int = 50,
         since_ms: int = 0,
+        received: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Paginates Bybit v5 asset deposit/withdrawal history via cursor + 30-day windows up to 1 year."""
-        eff_limit = min(50, max(1, int(limit)))
-        merged: dict[str, dict[str, Any]] = {}
-
-        first_rows = await self._paginate_cursor(
-            path,
-            base_params,
-            list_key="rows",
-            id_fn=id_fn,
-            limit=eff_limit,
-        )
-        for r in first_rows:
-            merged[id_fn(r)] = r
-
-        if self.max_windows <= 1:
-            return list(merged.values())
-
+        """Archive each verified cashflow page, including pages before an upstream error."""
+        history = received if received is not None else {}
+        page_limit = min(50, max(1, limit))
+        await self._paginate_cursor(path, base_params, list_key="rows", id_fn=id_fn,
+                                    history_rows=history, limit=page_limit)
         now_ms = self._clock_ms()
-        if since_ms > 0 and now_ms - since_ms <= THIRTY_DAYS_MS - 60_000:
-            return list(merged.values())
-
-        w_end = now_ms - THIRTY_DAYS_MS + 60_000
-        max_30d_windows = min(13, self.max_windows)
-        for _ in range(1, max_30d_windows):
-            if since_ms > 0 and w_end < since_ms:
+        end = now_ms - THIRTY_DAYS_MS + 60_000
+        floor = max(0, since_ms)
+        for _ in range(1, min(TRANSFER_HISTORY_WINDOWS, self.max_windows)):
+            if end < floor:
                 break
-            w_start = max(since_ms, w_end - THIRTY_DAYS_MS) if since_ms > 0 else (w_end - THIRTY_DAYS_MS)
-            win_rows = await self._paginate_cursor(
-                path,
-                {**base_params, "startTime": w_start, "endTime": w_end},
-                list_key="rows",
-                id_fn=id_fn,
-                limit=eff_limit,
+            start = max(floor, end - THIRTY_DAYS_MS)
+            before_count = len(history)
+            rows = await self._paginate_cursor(
+                path, {**base_params, "startTime": start, "endTime": end}, list_key="rows",
+                id_fn=id_fn, history_rows=history, limit=page_limit,
             )
-            if win_rows:
-                new_in_win = 0
-                for r in win_rows:
-                    rid = id_fn(r)
-                    if rid not in merged:
-                        merged[rid] = r
-                        new_in_win += 1
-                if new_in_win == 0:
-                    break
-            w_end = w_start - 1
-
-        return list(merged.values())
+            # The API filters some dates at second precision. A boundary repeat is valid,
+            # but repeated records outside the requested window cannot establish coverage.
+            if rows and len(history) == before_count and all(
+                not start - 999 <= norm_ms(row.get("successAt") or row.get("createdTime") or row.get("createTime")) <= end + 999
+                for row in rows
+            ):
+                raise BybitApiError(f"{path}: repeated transfers outside requested window")
+            end = start - 1
+        return list(history.values())
 
     async def get_api_key_info(self) -> dict[str, Any]:
         return await self.request_readonly("GET", "/v5/user/query-api")
@@ -476,32 +461,51 @@ class BybitReadOnlyClient:
             limit=min(50, limit),
         )
 
-    async def get_deposits(self, limit: int = 50, since_ms: int = 0) -> list[dict[str, Any]]:
+    async def get_deposits(
+        self, limit: int = 50, since_ms: int = 0, *, received: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         return await self._paginate_30d_windows(
             "/v5/asset/deposit/query-record",
             {},
             id_fn=lambda r: str(r.get("id") or r.get("txID") or f"{r.get('successAt')}_{r.get('amount')}"),
             limit=min(50, limit),
-            since_ms=since_ms,
+            since_ms=since_ms, received=received,
         )
 
-    async def get_internal_deposits(self, limit: int = 50, since_ms: int = 0) -> list[dict[str, Any]]:
+    async def get_internal_deposits(
+        self, limit: int = 50, since_ms: int = 0, *, received: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         return await self._paginate_30d_windows(
             "/v5/asset/deposit/query-internal-record",
             {},
             id_fn=lambda r: str(r.get("id") or f"{r.get('createdTime')}_{r.get('amount')}"),
             limit=min(50, limit),
-            since_ms=since_ms,
+            since_ms=since_ms, received=received,
         )
 
-    async def get_withdrawals(self, limit: int = 50, since_ms: int = 0) -> list[dict[str, Any]]:
+    async def get_withdrawals(
+        self, limit: int = 50, since_ms: int = 0, *, received: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         return await self._paginate_30d_windows(
             "/v5/asset/withdraw/query-record",
             {},
             id_fn=lambda r: str(r.get("withdrawId") or r.get("txID") or f"{r.get('createTime')}_{r.get('amount')}"),
             limit=min(50, limit),
-            since_ms=since_ms,
+            since_ms=since_ms, received=received,
         )
+
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        symbol = f"{asset}USDT"
+        result = await self.request_readonly("GET", "/v5/market/kline", {
+            "category": "spot", "symbol": symbol, "interval": "1", "start": open_ms,
+            "end": open_ms + 59_999, "limit": 1,
+        })
+        if result.get("symbol") != symbol or result.get("category") != "spot":
+            return None
+        for row in result.get("list") or []:
+            if isinstance(row, list) and len(row) >= 5 and str(row[0]) == str(open_ms):
+                return str(row[4])
+        return None
 
     async def get_spot_tickers(self) -> dict[str, float]:
         res = await self.request_readonly("GET", "/v5/market/tickers", {"category": "spot"})
@@ -571,9 +575,9 @@ class BybitReadOnlyClient:
         executions = await history("executions", self.get_executions)
         fee_rates = await _opt("fee_rates", self.get_fee_rate("linear"), [])
         tx_logs = await history("tx_logs", self.get_transaction_log)
-        deposits = await _opt("deposits", self.get_deposits(since_ms=since_ms), [])
-        internal_deposits = await _opt("internal_deposits", self.get_internal_deposits(since_ms=since_ms), [])
-        withdrawals = await _opt("withdrawals", self.get_withdrawals(since_ms=since_ms), [])
+        deposits = await history("deposits", self.get_deposits)
+        internal_deposits = await history("internal_deposits", self.get_internal_deposits)
+        withdrawals = await history("withdrawals", self.get_withdrawals)
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
         gross_fee_sum = sum(
@@ -607,6 +611,8 @@ class BybitReadOnlyClient:
             "observed_rebate_ratio": round(observed_rebate_ratio, 6),
             "warnings": warnings,
         }
+        if self.max_windows < TRANSFER_HISTORY_WINDOWS:
+            out_snap["_transfer_window_limited"] = True
         if invalid_wallet_fields:
             out_snap["_invalid_wallet_fields"] = invalid_wallet_fields
         if failed_fields:
