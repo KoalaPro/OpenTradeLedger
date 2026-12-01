@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
-from opentradeledger.adapters.bitget.accounting import bitget_uta_equity
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
+from opentradeledger.adapters.bitget.accounting import bitget_principal_flows, bitget_uta_equity
 from opentradeledger.adapters.bitget.client import valid_funding_assets
 
 if TYPE_CHECKING:
@@ -80,6 +81,8 @@ async def sync_bitget_venue(
         key_fn=_bill_key,
         ts_fn=lambda r: float(r.get("ts") or r.get("createdTime") or r.get("cTime") or r.get("updatedTime") or 0),
     )
+    points = ((coin, when) for coin, quantity, when in bitget_principal_flows(scope.load_records("bills")) if quantity)
+    await update_transfer_prices(scope, points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     prev_live = scope.get_kv("live_bundle")
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]

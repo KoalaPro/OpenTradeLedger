@@ -564,3 +564,114 @@ def test_ambiguous_exit_orders_do_not_mix_positions_or_traders(feed):
     assert all(p["orders"] == [] and not p["orders_complete"] for p in items[A]["close_summary"]["positions"])
     other, = items[B]["close_summary"]["positions"]
     assert other["orders_complete"] and len(other["orders"]) == 2 and other["pnl_usd"] == -3
+
+
+def test_revised_anonymous_order_and_later_id_are_one_trade(feed):
+    feed.add()
+    leg = fill(feed.at + 1, "0.02", "SELL", "LONG")
+    feed.orders[A].append(leg)
+    feed.poll()
+    leg.update(executedQty="0.03", avgPrice="91000", totalPnl="2")
+    feed.restart()
+    feed.poll()
+    leg.update(orderId="finally-public")
+    feed.poll()
+    assert len(feed.pushes) == 1
+    assert feed.service.get_status()["items"][0]["recent_orders"][0]["executed_qty"] == 0.03
+    feed.orders[A].append(fill(feed.at + 2, "0.03", "SELL", "LONG"))
+    feed.poll()
+    assert len(feed.pushes) == 2
+
+
+def test_same_ms_order_inserted_before_a_revised_peer_keeps_its_own_amount(feed):
+    feed.add()
+    at = feed.at + 1
+    first = fill(at, "0.02", "SELL", "LONG")
+    second = fill(at, "0.04", "SELL", "LONG")
+    feed.orders[A] += [first, second]
+    feed.poll()
+    third = fill(at, "0.06", "SELL", "LONG", orderId="new")
+    first["avgPrice"] = "90123"
+    feed.orders[A][-2:] = [third, second, first]
+    feed.poll()
+    assert len(feed.pushes) == 2
+    assert "数量 0.06 " in feed.pushes[-1][2] and "笔合并" not in feed.pushes[-1][2]
+
+
+def test_legacy_hash_cursor_accepts_correction_without_hiding_late_order(feed):
+    import hashlib
+    from opentradeledger.core.copy_watcher import WATCHER_META_KEY
+
+    def old_key(o):
+        fields = (o["orderTime"], o["symbol"], o["side"], o["positionSide"], o["type"],
+                  float(o["executedQty"]), float(o["avgPrice"]), float(o["totalPnl"]))
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest() + ":1"
+
+    feed.add()
+    old = fill(feed.at + 3, "0.02", "SELL", "LONG")
+    feed.orders[A].append(old)
+    feed.poll()
+    state = feed.store.get_meta(WATCHER_META_KEY)
+    state["watermarks"][A] = {"floor_ms": feed.at, "seen": {old_key(o): o["orderTime"] for o in feed.orders[A]}}
+    feed.store.set_meta(WATCHER_META_KEY, state)
+    feed.restart()
+    old.update(executedQty="0.06", orderId="later-id")
+    feed.orders[A].append(fill(feed.at + 2, "0.08", "SELL", "LONG"))
+    feed.poll()
+    feed.poll()
+    assert len(feed.pushes) == 2 and "数量 0.08 " in feed.pushes[-1][2]
+
+
+def test_bark_unknown_receipt_retries_with_same_notification_id(feed):
+    requests = []
+    other_route = feed.route
+    async def scenario():
+        def timeout_once(req):
+            if req.url.host == "api.day.app":
+                requests.append(req.url.params.get("id"))
+                if len(requests) == 1:
+                    raise httpx.ReadTimeout("response lost", request=req)
+            return other_route(req)
+        await feed.client.aclose()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(timeout_once)) as client:
+            feed.client = client
+            feed.restart()
+            await feed.service.add_targets(A)
+            feed.orders[A].append(fill(feed.at + 1))
+            await feed.service.poll_once(force_trades=True)
+            feed.restart()
+            await feed.service.poll_once(force_trades=True)
+            feed.orders[A].append(fill(feed.at + 2))
+            await feed.service.poll_once(force_trades=True)
+    asyncio.run(scenario())
+    assert len(requests) == 3 and requests[0] and requests[0] == requests[1] != requests[2]
+
+
+def test_two_similar_real_fills_show_milliseconds_and_quantity(feed):
+    feed.add()
+    at = (feed.at // 1000 + 1) * 1000
+    for offset, quantity in ((121, "0.010000011"), (122, "0.010000022")):
+        feed.orders[A].append(fill(at + offset, quantity, "SELL", "LONG"))
+        feed.poll()
+        body = feed.pushes[-1][2]
+        assert f".{offset})" in body and f"数量 {quantity} " in body
+    assert len(feed.pushes) == 2
+
+
+def test_retry_of_old_pending_alert_acquires_a_stable_bark_id(feed):
+    from opentradeledger.core.copy_watcher import WATCHER_META_KEY
+
+    feed.add()
+    feed.orders[A].append(fill(feed.at + 1))
+    feed.reject.add("binance-copy-trade")
+    feed.poll()
+    state = feed.store.get_meta(WATCHER_META_KEY)
+    state["snapshots"][A]["pending_trades"][0]["bark_params"].pop("id")
+    feed.store.set_meta(WATCHER_META_KEY, state)
+    ids = []
+    for _ in range(2):
+        feed.restart()
+        feed.poll()
+        pending = feed.store.get_meta(WATCHER_META_KEY)["snapshots"][A]["pending_trades"]
+        ids.append(pending[0]["bark_params"].get("id"))
+    assert ids[0] and ids[0] == ids[1]

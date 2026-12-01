@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
 from opentradeledger.core.position_lifecycle import dated_cash, trade_daily_amounts
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -82,6 +84,67 @@ def extract_bitget_spot_prices(store: "LedgerStore") -> dict[str, float]:
     return out
 
 
+def _v3_withdrawal_quantity(row: Mapping[str, Any], coin: str, amount: Decimal) -> Decimal:
+    """Return what leaves the ledger as principal after the network charge."""
+    if row.get("size") in (None, ""):
+        return abs(amount)
+    size = abs(dec(row["size"]))
+    # A Lightning invoice specifies the recipient's amount; its fee is separate.
+    chain = str(row.get("chain") or "").lower()
+    if coin == "BTC" and ("lightning" in chain or chain == "ln"):
+        return size
+    fee_coin = str(row.get("feeCoin") or row.get("feeCurrency") or coin).strip().upper()
+    fee = abs(dec(row.get("fee")))
+    return size - fee if fee_coin == coin and fee <= size else size
+
+
+def _bill_type(row: Mapping[str, Any]) -> str:
+    return str(row.get("businessType") or row.get("spotTaxType") or row.get("futureTaxType")
+               or row.get("type") or row.get("billType") or "").strip().lower()
+
+
+def _bill_timestamp(row: Mapping[str, Any]) -> Any:
+    return row.get("ts") or row.get("createdTime") or row.get("cTime") or row.get("ctime") or row.get("updatedTime")
+
+
+def bitget_principal_flows(bills: Sequence[Mapping[str, Any]]) -> Iterator[tuple[str, Decimal, Any]]:
+    has_native = any(row.get("_source") in ("v3_deposit", "v3_withdraw") for row in bills)
+    seen = set()
+    for row in bills:
+        source = row.get("_source")
+        coin = str(row.get("coin") or row.get("currency") or "USDT").strip().upper()
+        amount = dec(row.get("amount") or row.get("size") or row.get("change"))
+        when = _bill_timestamp(row)
+        if not amount:
+            continue
+        status = str(row.get("status") or "success").strip().lower()
+        if has_native:
+            if status not in ("success", "completed", "done"):
+                continue
+            if source == "v3_deposit":
+                yield coin, abs(amount), when
+            elif source == "v3_withdraw":
+                yield coin, -_v3_withdrawal_quantity(row, coin, amount), when
+            continue
+        if status in ("fail", "failed", "pending", "canceled", "cancelled"):
+            continue
+        kind = _bill_type(row)
+        if any(k in kind for k in ("rebate", "commission_return", "invite", "cashback")):
+            continue
+        if amount > 0 and any(k in kind for k in ("deposit", "p2p_in", "fiat_buy", "c2c_buy")):
+            quantity = amount
+        elif ("freeze" not in kind and any(k in kind for k in ("withdraw", "p2p_out", "fiat_sell", "c2c_sell"))
+              and (amount < 0 or str(row.get("groupType") or "").lower() != "withdraw")):
+            quantity = -abs(amount)
+        else:
+            continue
+        # Classic financial and tax records can report the same transfer.
+        key = coin, int(norm_sec(when) // 120), quantity
+        if key not in seen:
+            seen.add(key)
+            yield coin, quantity, when
+
+
 def _build_bitget_closed_records(
     *,
     bitget_positions_history: Sequence[Mapping[str, Any]],
@@ -90,6 +153,7 @@ def _build_bitget_closed_records(
     bitget_orders: Sequence[Mapping[str, Any]],
     bitget_bills: Sequence[Mapping[str, Any]],
     bitget_fee_rates: Mapping[str, Mapping[str, Any]] | None,
+    transfer_prices: Mapping[str, Any],
     spot_tickers: Mapping[str, Any],
     journals: Mapping[str, Mapping[str, Any]],
     now_f: float,
@@ -117,30 +181,24 @@ def _build_bitget_closed_records(
         px = dec(spot_tickers.get(cu))
         return amt * px if px > 0 else Decimal("0")
 
-    has_v3_dep_wd = any(str(bl.get("_source") or "") in ("v3_deposit", "v3_withdraw") for bl in bitget_bills)
-    rebate_dedup: dict[tuple[int, str], tuple[float, Decimal]] = {}
-    flow_dedup: set[tuple[str, int, str]] = set()
-    inflow_usd = Decimal("0")
-    outflow_usd = Decimal("0")
     has_ext_flow = False
-    latest_rebate_sec = 0
+    net_principal = Decimal(0)
+    unpriced_assets = set()
+    for coin, quantity, when in bitget_principal_flows(bitget_bills):
+        has_ext_flow = True
+        value = transfer_usd(coin, quantity, when, transfer_prices)
+        if value is None:
+            unpriced_assets.add(coin)
+        else:
+            net_principal += value
 
+    rebate_dedup: dict[tuple[int, str], tuple[float, Decimal]] = {}
+    latest_rebate_sec = 0
     for bl in bitget_bills:
-        src_b = str(bl.get("_source") or "")
-        b_tp = str(
-            bl.get("businessType")
-            or bl.get("spotTaxType")
-            or bl.get("futureTaxType")
-            or bl.get("type")
-            or bl.get("billType")
-            or ""
-        ).strip().lower()
-        grp_tp = str(bl.get("groupType") or "").strip().lower()
+        b_tp = _bill_type(bl)
         coin_b = str(bl.get("coin") or bl.get("currency") or "USDT").upper()
         amt_b = dec(bl.get("amount") or bl.get("size") or bl.get("change"))
-        ts_b = norm_sec(
-            bl.get("ts") or bl.get("createdTime") or bl.get("cTime") or bl.get("ctime") or bl.get("updatedTime")
-        )
+        ts_b = norm_sec(_bill_timestamp(bl))
         val_b = _bg_coin_usd(coin_b, amt_b)
 
         if any(k in b_tp for k in ("rebate", "commission_return", "invite", "cashback")) and val_b > 0:
@@ -149,34 +207,6 @@ def _build_bitget_closed_records(
                 rebate_dedup[r_key] = (ts_b, val_b)
             if int(ts_b) > latest_rebate_sec:
                 latest_rebate_sec = int(ts_b)
-            continue
-
-        if has_v3_dep_wd:
-            if src_b == "v3_deposit":
-                if str(bl.get("status") or "success").lower() in ("success", "completed", "done") and abs(val_b) > 0:
-                    inflow_usd += abs(val_b)
-                    has_ext_flow = True
-            elif src_b == "v3_withdraw":
-                if str(bl.get("status") or "success").lower() in ("success", "completed", "done") and abs(val_b) > 0:
-                    outflow_usd += abs(val_b)
-                    has_ext_flow = True
-        else:
-            if any(k in b_tp for k in ("deposit", "p2p_in", "fiat_buy", "c2c_buy")) and val_b > 0:
-                fk = ("in", int(ts_b // 120), f"{abs(val_b):.2f}")
-                if fk not in flow_dedup:
-                    flow_dedup.add(fk)
-                    inflow_usd += abs(val_b)
-                    has_ext_flow = True
-            elif (
-                any(k in b_tp for k in ("withdraw", "p2p_out", "fiat_sell", "c2c_sell"))
-                and "freeze" not in b_tp
-                and (val_b < 0 or (grp_tp != "withdraw" and val_b != 0))
-            ):
-                fk = ("out", int(ts_b // 120), f"{abs(val_b):.2f}")
-                if fk not in flow_dedup:
-                    flow_dedup.add(fk)
-                    outflow_usd += abs(val_b)
-                    has_ext_flow = True
 
     rebate_events = sorted(rebate_dedup.values(), key=lambda x: x[0])
     total_rebate_pool_usd = sum((v for _, v in rebate_events), Decimal("0"))
@@ -766,7 +796,8 @@ def _build_bitget_closed_records(
         "unmatched_rebate_usd": unmatched_rebate_usd,
         "bgb_discount_saved_usd": total_bgb_saved,
         "has_ext_flow": has_ext_flow,
-        "ext_net_principal_usd": inflow_usd - outflow_usd,
+        "ext_net_principal_usd": net_principal,
+        "unpriced_assets": sorted(unpriced_assets),
         "copy_sessions": bg_sessions,
     }
     return records, bg_meta
@@ -1012,6 +1043,7 @@ def build_bitget_venue_ledger(
         bitget_fills=fills,
         bitget_orders=orders,
         bitget_bills=bills,
+        transfer_prices=scope.get_kv(PRICE_KEY, {}),
         bitget_fee_rates=bg_fee_rates,
         spot_tickers=bg_spot_tickers,
         journals=journals,
@@ -1296,6 +1328,8 @@ def build_bitget_venue_ledger(
             "connected": True,
             "equity_usd": eq_2dp,
             "net_principal_usd": prin_2dp,
+            "net_principal_incomplete": bool(bg_meta["unpriced_assets"]),
+            "net_principal_unpriced_assets": bg_meta["unpriced_assets"],
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(bg_futures_equity_usd, 2),
             "available_margin_usd": f2(bg_futures_available_usd, 2),

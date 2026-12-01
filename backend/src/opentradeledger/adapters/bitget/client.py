@@ -52,6 +52,7 @@ _ALLOWED_GET_PATHS = frozenset(
     {
         # Public market quotes
         "/api/v2/spot/market/tickers",
+        "/api/v3/market/history-candles",
         "/api/v2/mix/market/tickers",
         # Unified Account (UTA v3)
         "/api/v3/account/assets",
@@ -297,6 +298,17 @@ class BitgetReadOnlyClient:
             if failed_fields is not None and field_name and field_name not in failed_fields:
                 failed_fields.append(field_name)
             return default
+
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        rows = await self._safe_get("/api/v3/market/history-candles", [
+            ("category", "SPOT"), ("symbol", asset + "USDT"), ("interval", "1m"),
+            ("startTime", open_ms - 1), ("endTime", open_ms + 60_000), ("limit", 2),
+        ], signed=False)
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, list) and len(row) >= 5 and str(row[0]) == str(open_ms):
+                    return str(row[4])
+        return None
 
     async def fetch_live_overview_bundle(self) -> dict[str, Any]:
         """Auto-detect UTA v3 vs Classic v2 and fetch live account assets (UTA + Funding), positions, and quotes."""

@@ -66,3 +66,45 @@ async def test_upgrade_rechecks_spot_history_even_if_old_incremental_scan_was_ma
     # A long offline interval must not create a gap between two successful reads.
     await sync_gate_venue(client, store, now_s=now + 45 * 86400)
     assert client.fetch_spot_account_book.call_args.kwargs["since_sec"] <= now + 300
+
+
+@pytest.mark.asyncio
+async def test_upgrade_values_archived_gate_transfer_at_last_closed_minute(tmp_path):
+    from unittest.mock import AsyncMock
+    from opentradeledger.adapters.gate.sync import sync_gate_venue
+    from opentradeledger.adapters.registry import build_default_registry
+    from opentradeledger.core.store import LedgerStore
+
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope("gate")
+    now = 1_740_000_000
+    stamped = now - 120_000
+    previous = stamped // 60 * 60 - 60
+    scope.upsert_records("spot_account_book", [
+        {"id": "sample", "currency": "ETH", "time": stamped, "change": ".1", "type": "deposit"},
+    ], key_fn=lambda row: row["id"], ts_fn=lambda row: row["time"])
+    scope.set_kv("spot_window_backfill_v3", True)
+    scope.set_kv("backfill_completed", True)
+    requests = []
+
+    def candles(req):
+        assert req.url.path == "/api/v4/spot/candlesticks" and "KEY" not in req.headers
+        assert req.url.params["from"] == str(previous) and req.url.params["currency_pair"] == "ETH_USDT"
+        requests.append(req)
+        return httpx.Response(200, json=[[str(previous), "30", "2000", "2400", "1900", "2100", "3", "true"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(candles)) as http:
+        client = GateReadOnlyClient(GateManualCredentials("mock", "mock"), client=http)
+        for method in ("fetch_futures_closes", "fetch_futures_trades", "fetch_futures_finished_orders",
+                       "fetch_partner_rebates", "fetch_spot_account_book", "fetch_stock_transactions"):
+            setattr(client, method, AsyncMock(return_value=[]))
+        client.fetch_stock_orders_and_deals = AsyncMock(return_value=([], []))
+        client.fetch_contract_specs = AsyncMock(return_value={})
+        client.fetch_live_overview_bundle = AsyncMock(return_value={
+            "wallet_total": {"total": {"amount": "400"}}, "spot_stock_bundle": {"tickers": {"ETH": "3000"}}})
+        for at in (now, now + 60):
+            await sync_gate_venue(client, store, now_s=at)
+            card = build_default_registry().get("gate").build_venue_ledger(store, journals={}, now_s=at).exchange_card
+            assert card["net_principal_usd"] == 200
+            assert not card["net_principal_incomplete"]
+        assert len(requests) == 1

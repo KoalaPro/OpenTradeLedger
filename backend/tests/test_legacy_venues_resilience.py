@@ -385,8 +385,10 @@ def test_bybit_mexc_gate_easicoin_deposit_withdraw_status_and_multicoin_principa
         },
     )
 
-    # Gate: deposits 1000 USDC (1:1) + 0.5 ETH (@3000 = 1500 U) = 2500.00 U principal; equity = 2500.00 U -> 0 fake profit!
+    # The archived pre-deposit candle independently values the ETH contribution.
     g_scope = store.venue_scope("gate")
+    minute_ms = (1732000100 // 60 - 1) * 60_000
+    g_scope.set_kv("transfer_minute_closes", {f"ETH:{minute_ms}": "3000"})
     g_scope.set_kv(
         "live_bundle",
         {
@@ -411,7 +413,7 @@ def test_bybit_mexc_gate_easicoin_deposit_withdraw_status_and_multicoin_principa
         ts_fn=lambda r: float(r["time"]),
     )
 
-    # EasiCoin: transfers 500 USDC + 0.5 ETH (@3000 = 1500 U) into SPOT = 2000.00 U principal; equity = 2000.00 U!
+    # EasiCoin: the ETH holding has a live quote, while its internal transfer lacks a historical valuation.
     ec_scope = store.venue_scope("easicoin")
     ec_scope.set_kv(
         "live_bundle",
@@ -468,8 +470,10 @@ def test_bybit_mexc_gate_easicoin_deposit_withdraw_status_and_multicoin_principa
     assert cards["gate"]["net_principal_usd"] == pytest.approx(2500.0, abs=0.01)
     assert cards["gate"]["net_pnl_usd"] == pytest.approx(0.0, abs=0.01)
 
-    assert cards["easicoin"]["net_principal_usd"] == pytest.approx(2000.0, abs=0.01)
-    assert cards["easicoin"]["net_pnl_usd"] == pytest.approx(0.0, abs=0.01)
+    assert cards["easicoin"]["equity_usd"] == pytest.approx(2000.0, abs=0.01)
+    assert cards["easicoin"]["net_principal_usd"] == pytest.approx(500.0, abs=0.01)
+    assert cards["easicoin"]["net_pnl_usd"] == pytest.approx(1500.0, abs=0.01)
+    assert cards["easicoin"]["net_principal_incomplete"]
 
     assert cards["mexc"]["net_principal_usd"] == pytest.approx(800.0, abs=0.01)
     assert cards["mexc"]["net_pnl_usd"] == pytest.approx(0.0, abs=0.01)

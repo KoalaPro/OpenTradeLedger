@@ -16,6 +16,7 @@ from opentradeledger.adapters.base import (
 from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
 from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids
 from opentradeledger.adapters.okx.client import validate_snapshot_funding
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.venue_primitives import (
@@ -142,21 +143,23 @@ def build_okx_venue_ledger(
     )
     has_valued_external_flow = False
 
-    def external_asset_usd(ccy: str, amount: Decimal) -> Decimal:
+    transfer_prices = store.venue_scope("okx").get_kv(PRICE_KEY, {})
+
+    def external_asset_usd(ccy: str, amount: Decimal, timestamp: Any) -> Decimal:
         nonlocal net_incomplete, has_valued_external_flow
-        price = Decimal(1) if ccy in STABLECOINS else dec(px_map.get(ccy))
-        if amount and price <= 0:
+        value = transfer_usd(ccy, amount, timestamp, transfer_prices)
+        if value is None:
             net_incomplete = True
             return Decimal(0)
         if amount:
             has_valued_external_flow = True
-        return amount * price
+        return value
 
     ext_asset_flow = Decimal(0)
     for kind in ("deposits", "withdrawals"):
         for row in snap.get(kind) or []:
             if str(row.get("state") or "2") == "2":
-                value = external_asset_usd(str(row.get("ccy") or "").strip().upper(), dec(row.get("amt")))
+                value = external_asset_usd(str(row.get("ccy") or "").strip().upper(), dec(row.get("amt")), row.get("ts"))
                 ext_asset_flow += value if kind == "deposits" else -value
     fiat_buy_usd = Decimal(0)
     buys = {"117", "c2c_buy", "p2p_buy", "fiat_buy", "otc_buy"}
@@ -180,7 +183,7 @@ def build_okx_venue_ledger(
             if is_buy:
                 fiat_buy_usd += value
         elif any(token in ab_type for token in ("uid", "sub")):
-            ext_asset_flow += external_asset_usd(ccy, quantity)
+            ext_asset_flow += external_asset_usd(ccy, quantity, ab.get("ts"))
     principal_usd = float(round(ext_asset_flow, 2))
 
     # Trading-account and funding-account bill types use different code tables.

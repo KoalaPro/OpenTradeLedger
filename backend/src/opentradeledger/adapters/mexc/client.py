@@ -269,6 +269,23 @@ class MexcReadOnlyClient:
             )
         return body
 
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        try:
+            rows = await self.spot_request("GET", "/api/v3/klines", [
+                ("symbol", asset + "USDT"), ("interval", "1m"),
+                ("startTime", open_ms), ("endTime", open_ms + 59_999), ("limit", 1),
+            ], signed=False)
+        except MexcApiError as exc:
+            if exc.status_code == 400:
+                return None
+            raise
+        if isinstance(rows, list):
+            for row in rows:
+                if (isinstance(row, list) and len(row) >= 7 and str(row[0]) == str(open_ms)
+                        and str(row[6]) in (str(open_ms + 59_999), str(open_ms + 60_000))):
+                    return str(row[4])
+        return None
+
     async def fetch_live_overview_bundle(self) -> dict[str, Any]:
         """Fetch live Spot + Futures balances, open positions, open orders, referCode, MX deduct status, and tickers."""
         warnings: list[str] = []

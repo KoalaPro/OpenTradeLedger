@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
+from opentradeledger.core.venue_primitives import dec
 from opentradeledger.adapters.binance.client import BinanceApiError, valid_spot_balances, valid_wallet_balances
 
 if TYPE_CHECKING:
@@ -148,6 +150,14 @@ async def sync_binance_venue(
             key_fn=lambda r, i: str(r.get("cf_key") or f"{r.get('cf_type')}_{r.get('time_ms')}_{i}"),
             ts_fn=lambda r: float(r.get("time_ms") or 0),
         )
+    # Revisit saved flows on upgrade and on the five-minute cashflow schedule.
+    if cf_due or not (isinstance(prev_live, dict) and prev_live.get("_transfer_prices_checked")):
+        flow_points = (
+            (str(row.get("asset") or ""), row.get("time_ms")) for row in scope.load_records("cashflows")
+            if row.get("cf_type") in {"DEPOSIT", "WITHDRAW"}
+            or (row.get("cf_type") == "PAY" and dec(row.get("amount")) < 0)
+        )
+        await update_transfer_prices(scope, flow_points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     if fresh_bnb_px:
         cached_bnb_px.update(fresh_bnb_px)
         scope.set_kv("bnb_prices", cached_bnb_px)
@@ -159,6 +169,7 @@ async def sync_binance_venue(
             warnings.append(str(pw))
     warnings.extend(c2c_warnings)
     live["_c2c_history_backfilled"] = c2c_done
+    live["_transfer_prices_checked"] = True
     if warnings:
         live["_warnings"] = warnings
     has_prev_pm = isinstance(prev_live, dict) and bool(prev_live.get("pm_account"))

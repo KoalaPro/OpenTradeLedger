@@ -24,10 +24,13 @@ def card_for(store):
     return bundle.exchange_card
 
 
-def test_principal_uses_settled_external_transfers_and_wallet_debit_once(tmp_path):
+def test_principal_uses_settled_external_transfers_and_receiver_amount(tmp_path):
     store = LedgerStore(tmp_path)
     scope = store.venue_scope("mexc")
-    scope.set_kv("live_bundle", {"refer_code": "test", "spot_tickers": {"ETH": "2000"}})
+    scope.set_kv("live_bundle", {"refer_code": "test", "spot_tickers": {"ETH": "5000"}})
+    timestamp = NOW * 1000
+    previous_minute = timestamp // 60_000 * 60_000 - 60_000
+    scope.set_kv("transfer_minute_closes", {f"ETH:{previous_minute}": "2000"})
     rows = [
         {"_source": "fut_transfer", "state": "SUCCESS", "type": "IN", "amount": "900", "currency": "USDT"},
         {"_source": "spot_deposit", "status": 5, "coin": "USDT-PLASMA", "amount": "90", "network": "PLASMA"},
@@ -41,9 +44,10 @@ def test_principal_uses_settled_external_transfers_and_wallet_debit_once(tmp_pat
         {"_source": "spot_withdraw", "status": 9, "coin": "USDT", "amount": "44"},
         {"_source": "spot_deposit", "status": 5, "coin": "UNKNOWN", "amount": "5"},
     ]
-    scope.upsert_records("transfers", rows, key_fn=lambda r, i: str(i), ts_fn=lambda r: 0)
+    scope.upsert_records("transfers", [dict(r, _time_ms=timestamp) for r in rows],
+                         key_fn=lambda r, i: str(i), ts_fn=lambda r: timestamp)
     card = card_for(store)
-    assert card["net_principal_usd"] == 120
+    assert card["net_principal_usd"] == 120.2
     assert card["net_principal_incomplete"] is True
     assert card["net_principal_basis"] == "observed_transfers"
     assert card["net_principal_unpriced_assets"] == ["UNKNOWN"]

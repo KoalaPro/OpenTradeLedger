@@ -14,6 +14,8 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import (
     US_EQUITY_TICKERS,
@@ -44,27 +46,6 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 PENDING_REBATE_WINDOW_SEC = 43_200
-
-
-def _external_flow_kind(tp: str, code: str, change: Decimal) -> str:
-    # Gate's account-book code supersedes the deprecated type on P2P rows.
-    if code in {"305", "315"}:
-        return "buy" if change > 0 else ""
-    if code == "303":
-        return "sell" if change < 0 else ""
-    if code in {"301", "302", "304", "308", "309", "310", "311", "312", "313", "314", "110106"}:
-        return ""
-    if tp in ("c2c_om", "c2c_in") and change > 0:
-        return "buy"
-    if tp == "c2c_out" or (tp == "c2c_om" and change < 0):
-        return "sell"
-    if tp in ("deposit", "push_rcvd", "pay_in") or (
-        code in {"3008", "3020", "3026", "3027", "3028", "3516", "3520"} and change > 0
-    ):
-        return "in"
-    if tp in ("withdraw", "push_dctd", "pay_out") or (code in {"3001", "3019", "3501", "3519"} and change < 0):
-        return "out"
-    return ""
 
 
 def pair_futures_trades_with_rebates(
@@ -1198,33 +1179,7 @@ def build_gate_venue_ledger(
     # Gate Whole-Account Conservation Law
     px_map = {**(global_spot_prices or {}), **extract_gate_spot_prices(store)}
 
-    def _gate_ccy_usd_px(ccy_raw: str) -> Decimal:
-        cu = (ccy_raw or "").strip().upper()
-        if not cu:
-            return Decimal("0")
-        if cu in USD_CASH_ASSETS:
-            return Decimal("1")
-        raw_px = px_map.get(cu)
-        if raw_px is not None:
-            dp = dec(raw_px, "0")
-            if dp > 0:
-                return dp
-        return Decimal("0")
-
-    def _gate_book_status_ok(row: Mapping[str, Any]) -> bool:
-        raw_st = row.get("status") if row.get("status") not in (None, "") else row.get("state")
-        if raw_st in (None, ""):
-            return True
-        return str(raw_st).strip().lower() not in {
-            "cancelled",
-            "canceled",
-            "cancel",
-            "failed",
-            "fail",
-            "rejected",
-            "reject",
-            "pending",
-        }
+    transfer_prices = scope.get_kv(PRICE_KEY, {})
 
     gate_net_principal_usd = Decimal("0")
     has_valued_external_flow = False
@@ -1241,16 +1196,15 @@ def build_gate_venue_ledger(
         tp = str(sb_row.get("type") or "")
         cd = str(sb_row.get("code") or "")
         chg = dec(sb_row.get("change"))
-        kind = _external_flow_kind(tp, cd, chg)
+        kind = external_flow_kind(tp, cd, chg)
         if kind:
-            if not _gate_book_status_ok(sb_row):
+            if not book_status_ok(sb_row):
                 continue
             if kind in {"buy", "sell"}:
                 # The spot book records the delivered currency and quantity only.
                 value = fiat_order_usd(ccy_sb, chg)
             else:
-                price = _gate_ccy_usd_px(ccy_sb)
-                value = chg * price if price > 0 else None
+                value = transfer_usd(ccy_sb, chg, sb_row.get("time"), transfer_prices)
             if value is None:
                 net_incomplete = True
                 if kind == "buy":
@@ -1266,7 +1220,7 @@ def build_gate_venue_ledger(
             if ts > 0:
                 daily_ext_flow[fmt_bj(ts, "%Y-%m-%d")] += flow
             continue
-        if cd == "3503" and tp in {"unknown", ""} and chg > 0 and _gate_book_status_ok(sb_row):
+        if cd == "3503" and tp in {"unknown", ""} and chg > 0 and book_status_ok(sb_row):
             # The public AccountBook code table does not identify this credit.
             net_incomplete = True
 
@@ -1423,7 +1377,7 @@ def build_gate_venue_ledger(
             continue
         day_sb = fmt_bj(ts_sb, "%Y-%m-%d")
 
-        if _external_flow_kind(tp, cd, chg):
+        if external_flow_kind(tp, cd, chg):
             continue
 
         if ccy_d != "USDT":

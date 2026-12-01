@@ -7,6 +7,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.adapters.base import (
@@ -58,7 +59,6 @@ def extract_mexc_spot_prices(store: "LedgerStore") -> dict[str, float]:
     return out
 
 
-_STABLE_COINS = {"USDT", "USDC", "USDE", "FDUSD", "USD"}
 _NETWORK_SUFFIXES = {
     "ALGO", "APT", "APTOS", "ARB", "ARBITRUM", "AVAX", "BASE", "BEP20", "BSC",
     "ERC20", "ETH", "MATIC", "OP", "PLASMA", "POLYGON", "SOL", "SUI", "TON", "TRC20", "TRX",
@@ -78,6 +78,27 @@ def _spot_transfer_coin(row: Mapping[str, Any], tickers: Mapping[str, Any]) -> s
     return coin
 
 
+def mexc_principal_flow(row: Mapping[str, Any], tickers: Mapping[str, Any]) -> tuple[str, Decimal, Any] | None:
+    source = row.get("_source")
+    if source not in ("spot_deposit", "spot_withdraw"):
+        return None
+    deposit = source == "spot_deposit"
+    settled = ("5", "12", "SUCCESS", "COMPLETED") if deposit else ("7", "SUCCESS", "COMPLETED")
+    amount = abs(dec(row.get("amount")))
+    if not amount or str(row.get("status") or "").strip().upper() not in settled:
+        return None
+    coin = _spot_transfer_coin(row, tickers)
+    when = row.get("_time_ms") or row.get("insertTime") or row.get("applyTime")
+    if deposit:
+        return coin, amount, when
+    # Wallet debit includes the fee. Only funds delivered leave the ledger as principal.
+    fee_coin = str(row.get("feeCurrency") or row.get("feeCoin") or coin).strip().upper()
+    fee = abs(dec(row.get("transactionFee")))
+    if fee_coin in (coin, str(row.get("coin") or "").strip().upper()) and fee <= amount:
+        amount -= fee
+    return coin, -amount, when
+
+
 def _build_mexc_closed_records(
     *,
     mexc_positions_history: Sequence[Mapping[str, Any]],
@@ -86,6 +107,7 @@ def _build_mexc_closed_records(
     mexc_orders: Sequence[Mapping[str, Any]],
     mexc_transfers: Sequence[Mapping[str, Any]],
     mexc_contract_specs: Mapping[str, Mapping[str, Any]] | None,
+    transfer_prices: Mapping[str, Any],
     spot_tickers: Mapping[str, Any] | None,
     journals: Mapping[str, Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -130,20 +152,15 @@ def _build_mexc_closed_records(
             if r_val > 0:
                 kickback_rebates.append((norm_sec(tr.get("_time_ms") or tr.get("createTime")), r_val))
             continue
-        if src_t in ("spot_deposit", "spot_withdraw"):
-            is_deposit = src_t == "spot_deposit"
-            success = ("5", "12", "SUCCESS", "COMPLETED") if is_deposit else ("7", "SUCCESS", "COMPLETED")
-            if str(tr.get("status") or "").strip().upper() not in success:
-                continue
-            coin = _spot_transfer_coin(tr, tickers)
-            amount = abs(dec(tr.get("amount")))
-            price = Decimal("1") if coin in _STABLE_COINS else dec(tickers.get(coin))
-            if amount > 0 and price > 0:
-                has_ext_flow = True
-                # MEXC withdrawal amount is the wallet debit including its network fee.
-                ext_net_principal_usd += amount * price if is_deposit else -amount * price
-            elif amount > 0:
+        flow = mexc_principal_flow(tr, tickers)
+        if flow is not None:
+            coin, quantity, when = flow
+            has_ext_flow = True
+            value = transfer_usd(coin, quantity, when, transfer_prices)
+            if value is None:
                 unpriced_assets.add(coin or "?")
+            else:
+                ext_net_principal_usd += value
             continue
         if src_t != "fut_transfer" or str(tr.get("state") or "SUCCESS").upper() != "SUCCESS":
             continue
@@ -901,6 +918,7 @@ def build_mexc_venue_ledger(
         mexc_deals=deals,
         mexc_orders=orders,
         mexc_transfers=transfers,
+        transfer_prices=scope.get_kv(PRICE_KEY, {}),
         mexc_contract_specs=mx_contract_specs,
         spot_tickers=mx_spot_tickers,
         journals=journals,

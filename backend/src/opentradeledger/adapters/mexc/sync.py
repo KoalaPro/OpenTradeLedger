@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
+from opentradeledger.adapters.mexc.accounting import mexc_principal_flow
 from opentradeledger.adapters.mexc.client import SPOT_HISTORY_DAYS, valid_futures_assets, valid_spot_balances
 
 if TYPE_CHECKING:
@@ -99,6 +101,11 @@ async def sync_mexc_venue(
                 live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
 
+    tickers = live.get("spot_tickers") or {}
+    flows = (mexc_principal_flow(row, tickers) for row in scope.load_records("transfers"))
+    points = ((flow[0], flow[2]) for flow in flows if flow is not None and flow[1])
+    await update_transfer_prices(scope, points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
+
     syms = (
         {str(p.get("symbol") or "").strip().upper() for p in pos_hist if p.get("symbol")}
         | {str(d.get("symbol") or "").strip().upper() for d in deals if d.get("symbol")}
@@ -117,7 +124,6 @@ async def sync_mexc_venue(
     scope.set_kv("backfill_completed", True)
 
     eq_val = 0.0
-    tickers = live.get("spot_tickers") or {}
     for fa_m in live.get("futures_assets") or []:
         c_m = str(fa_m.get("currency") or "").upper()
         eq_m = float(fa_m.get("equity") or fa_m.get("cashBalance") or 0.0)

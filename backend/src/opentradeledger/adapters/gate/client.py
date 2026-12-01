@@ -189,6 +189,23 @@ class GateReadOnlyClient:
             raise GateApiHttpError(resp.status_code, subpath, payload)
         return payload
 
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        start = open_ms // 1000
+        try:
+            rows = await self._request("GET", "/spot/candlesticks", [
+                ("currency_pair", f"{asset}_USDT"), ("interval", "1m"), ("from", start), ("to", start + 59),
+            ], signed=False)
+        except GateApiHttpError as exc:
+            if exc.status_code == 400:
+                return None
+            raise
+        if isinstance(rows, list):
+            for row in rows:
+                if (isinstance(row, list) and len(row) >= 6 and str(row[0]) == str(start)
+                        and (len(row) < 8 or str(row[7]).lower() == "true")):
+                    return str(row[2])
+        return None
+
     async def raw_get(
         self,
         subpath: str,

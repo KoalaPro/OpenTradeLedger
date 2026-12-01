@@ -664,6 +664,13 @@ def _build_easicoin_closed_records(
     return consolidated
 
 
+def _transfer_completed(row: Mapping[str, Any]) -> bool:
+    status = row.get("transfer_status")
+    if status in (None, ""):
+        status = row.get("status")
+    return str(status).strip().lower() in {"1", "success", "completed", "ok"}
+
+
 def _reconcile_easicoin_rebates_and_principal(
     *,
     ec_closed_records: list[dict[str, Any]],
@@ -672,10 +679,8 @@ def _reconcile_easicoin_rebates_and_principal(
     ec_spot_usdt_usd: Decimal,
     ec_futures_equity_usd: Decimal,
     ec_unrealized_usd: Decimal,
-    has_easicoin: bool,
     now_f: float,
-    ec_px_map: Mapping[str, Decimal] | None = None,
-) -> tuple[Decimal, Decimal, Decimal]:
+) -> tuple[Decimal, Decimal, Decimal, str]:
     leg_fee_events: list[tuple[float, Decimal]] = []
     total_ec_fees = Decimal("0")
     ec_closed_book_sum = Decimal("0")
@@ -694,94 +699,89 @@ def _reconcile_easicoin_rebates_and_principal(
     latest_rebate_tx_sec = 0.0
     fees_at_latest_rebate_tx = Decimal("0")
     running_observed_rate = Decimal("0")
-    px_lookup = ec_px_map or {}
+    trading_wallets = {"TRADING", "SPOT", "CONTRACT", "FUTURES"}
+    internal_net = Decimal("0")
+    external_net = Decimal("0")
+    internal_seen = external_seen = False
 
-    if easicoin_transfers:
-        ec_capital_tx_net_usd = Decimal("0")
-        valid_txs: list[tuple[float, str, str, str, Decimal, str]] = []
-        for etx in easicoin_transfers:
-            raw_st = etx.get("transfer_status") if etx.get("transfer_status") not in (None, "") else etx.get("status")
-            if raw_st not in (None, ""):
-                if str(raw_st).strip().lower() not in ("1", "success", "completed", "ok"):
-                    continue
-            coin_tx = str(etx.get("coin") or "").strip().upper()
-            if not coin_tx:
-                continue
-            px_tx = Decimal("1") if coin_tx in USD_CASH_ASSETS else dec(px_lookup.get(coin_tx), "0")
-            if px_tx <= 0:
-                continue
-            amt_tx = abs(dec(etx.get("amount"))) * px_tx
-            if amt_tx <= 0:
-                continue
-            fw = str(etx.get("from_wallet") or "").strip().upper()
-            tw = str(etx.get("to_wallet") or "").strip().upper()
-            tx_type = str(etx.get("type") or etx.get("transfer_type") or "").strip().lower()
+    for etx in sorted(easicoin_transfers, key=lambda row: norm_sec(row.get("time"))):
+        coin_tx = str(etx.get("coin") or "").strip().upper()
+        # This transfer endpoint carries a coin quantity, without a historical USD quote.
+        if coin_tx not in USD_CASH_ASSETS:
+            continue
+        amt_tx = abs(dec(etx.get("amount")))
+        if amt_tx <= 0:
+            continue
+        fw = str(etx.get("from_wallet") or "").strip().upper()
+        tw = str(etx.get("to_wallet") or "").strip().upper()
+        tx_type = str(etx.get("type") or etx.get("transfer_type") or "").strip().lower()
+        if fw == "FUNDING" and tw in trading_wallets:
+            internal_seen = True
             ts_tx = norm_sec(etx.get("time"))
-            valid_txs.append((ts_tx, fw, tw, coin_tx, amt_tx, tx_type))
-
-        valid_txs.sort(key=lambda row: row[0])
-        for ts_tx, fw, tw, coin_tx, amt_tx, tx_type in valid_txs:
-            if fw == "FUNDING" and tw in ("TRADING", "SPOT", "CONTRACT", "FUTURES"):
-                if coin_tx == "USDT":
-                    cum_fees_at_tx = sum(
-                        (fee_v for f_ts, fee_v in leg_fee_events if (ts_tx <= 0 or f_ts <= ts_tx + 60.0)),
-                        Decimal("0"),
-                    )
-                    max_plausible_rebate = cum_fees_at_tx * Decimal("0.98")
-                    unclaimed_cap = max(Decimal("0"), max_plausible_rebate - claimed_rebate_transfers_usd)
-                    if cum_fees_at_tx > 0 and amt_tx <= (unclaimed_cap + Decimal("0.05")):
-                        claimed_rebate_transfers_usd += amt_tx
+            if coin_tx == "USDT":
+                cum_fees_at_tx = sum(
+                    (fee_v for f_ts, fee_v in leg_fee_events if (ts_tx <= 0 or f_ts <= ts_tx + 60.0)),
+                    Decimal("0"),
+                )
+                max_plausible_rebate = cum_fees_at_tx * Decimal("0.98")
+                unclaimed_cap = max(Decimal("0"), max_plausible_rebate - claimed_rebate_transfers_usd)
+                if cum_fees_at_tx > 0 and amt_tx <= (unclaimed_cap + Decimal("0.05")):
+                    claimed_rebate_transfers_usd += amt_tx
+                    if ts_tx >= latest_rebate_tx_sec:
+                        latest_rebate_tx_sec = ts_tx
+                        fees_at_latest_rebate_tx = cum_fees_at_tx
+                    running_observed_rate = min(Decimal("0.95"), claimed_rebate_transfers_usd / cum_fees_at_tx)
+                else:
+                    est_earned = cum_fees_at_tx * running_observed_rate if running_observed_rate > 0 else Decimal("0")
+                    reb_part = max(Decimal("0"), min(amt_tx, est_earned - claimed_rebate_transfers_usd))
+                    prin_part = amt_tx - reb_part
+                    if reb_part > 0:
+                        claimed_rebate_transfers_usd += reb_part
                         if ts_tx >= latest_rebate_tx_sec:
                             latest_rebate_tx_sec = ts_tx
                             fees_at_latest_rebate_tx = cum_fees_at_tx
-                        running_observed_rate = min(Decimal("0.95"), claimed_rebate_transfers_usd / cum_fees_at_tx)
-                    else:
-                        est_earned = cum_fees_at_tx * running_observed_rate if running_observed_rate > 0 else Decimal("0")
-                        reb_part = max(Decimal("0"), min(amt_tx, est_earned - claimed_rebate_transfers_usd))
-                        prin_part = amt_tx - reb_part
-                        if reb_part > 0:
-                            claimed_rebate_transfers_usd += reb_part
-                            if ts_tx >= latest_rebate_tx_sec:
-                                latest_rebate_tx_sec = ts_tx
-                                fees_at_latest_rebate_tx = cum_fees_at_tx
-                        ec_capital_tx_net_usd += prin_part
-                else:
-                    ec_capital_tx_net_usd += amt_tx
-            elif tw == "FUNDING" and fw in ("TRADING", "SPOT", "CONTRACT", "FUTURES"):
-                ec_capital_tx_net_usd -= amt_tx
-            elif not fw and tx_type in ("deposit", "in"):
-                ec_capital_tx_net_usd += amt_tx
-            elif not tw and tx_type in ("withdraw", "withdrawal", "out"):
-                ec_capital_tx_net_usd -= amt_tx
+                    internal_net += prin_part
+            else:
+                internal_net += amt_tx
+        elif tw == "FUNDING" and fw in trading_wallets:
+            internal_seen = True
+            internal_net -= amt_tx
+        elif not fw and tx_type == "deposit":
+            external_seen = True
+            external_net += amt_tx
+        elif not tw and tx_type in ("withdraw", "withdrawal"):
+            external_seen = True
+            external_net -= amt_tx
+        elif not fw and tx_type == "in":
+            internal_seen = True
+            internal_net += amt_tx
+        elif not tw and tx_type == "out":
+            internal_seen = True
+            internal_net -= amt_tx
 
-        if running_observed_rate > 0:
-            est_total_reb = total_ec_fees * running_observed_rate
-            untransferred_rebate = min(
-                ec_funding_usdt_usd,
-                max(Decimal("0"), est_total_reb - claimed_rebate_transfers_usd + Decimal("0.05")),
-            )
-        elif total_ec_fees > 0 and Decimal("0") < ec_funding_usdt_usd <= (total_ec_fees * Decimal("0.98")):
-            untransferred_rebate = ec_funding_usdt_usd
-        else:
-            untransferred_rebate = Decimal("0")
-
-        ec_observed_rebate_pool_usd = claimed_rebate_transfers_usd + untransferred_rebate
-        ec_principal_usd = max(Decimal("0"), ec_capital_tx_net_usd + (ec_funding_usdt_usd - untransferred_rebate))
-    elif has_easicoin:
-        if total_ec_fees > 0 and Decimal("0") < ec_funding_usdt_usd <= (total_ec_fees * Decimal("0.98")):
-            untransferred_rebate = ec_funding_usdt_usd
-        else:
-            untransferred_rebate = Decimal("0")
-        ec_observed_rebate_pool_usd = untransferred_rebate
-        ec_principal_usd = max(
-            Decimal("0"),
-            (ec_futures_equity_usd - ec_unrealized_usd - ec_closed_book_sum)
-            + (ec_funding_usdt_usd - untransferred_rebate)
-            + ec_spot_usdt_usd,
+    if running_observed_rate > 0:
+        est_total_reb = total_ec_fees * running_observed_rate
+        untransferred_rebate = min(
+            ec_funding_usdt_usd,
+            max(Decimal("0"), est_total_reb - claimed_rebate_transfers_usd + Decimal("0.05")),
         )
+    elif total_ec_fees > 0 and Decimal("0") < ec_funding_usdt_usd <= (total_ec_fees * Decimal("0.98")):
+        untransferred_rebate = ec_funding_usdt_usd
     else:
-        ec_observed_rebate_pool_usd = Decimal("0")
-        ec_principal_usd = Decimal("0")
+        untransferred_rebate = Decimal("0")
+
+    ec_observed_rebate_pool_usd = claimed_rebate_transfers_usd + untransferred_rebate
+    principal_basis = "equity_estimate"
+    if external_seen:
+        ec_principal_usd = external_net
+        principal_basis = "observed_transfers"
+    else:
+        # Internal funding-wallet movements help estimate contributions and rebates.
+        # With no usable movements, infer contributed stablecoins from balances and trades.
+        trading_principal = internal_net if internal_seen else (
+            ec_futures_equity_usd - ec_unrealized_usd - ec_closed_book_sum + ec_spot_usdt_usd
+        )
+        ec_principal_usd = max(Decimal("0"), trading_principal + ec_funding_usdt_usd - untransferred_rebate)
 
     settled_fee_denom = (
         fees_at_latest_rebate_tx
@@ -878,7 +878,7 @@ def _reconcile_easicoin_rebates_and_principal(
         rec["realized_net_pnl_usd"] = f2(raw_closed_pnl + rec_settled, 4)
         rec["expected_net_pnl_usd"] = f2(raw_closed_pnl + rec_eff, 4)
 
-    return ec_principal_usd, ec_observed_rebate_pool_usd, ec_live_rebate_rate
+    return ec_principal_usd, ec_observed_rebate_pool_usd, ec_live_rebate_rate, principal_basis
 
 
 def build_easicoin_venue_ledger(
@@ -1016,16 +1016,16 @@ def build_easicoin_venue_ledger(
     if not has_easicoin:
         return None
 
-    ec_principal_usd, ec_observed_rebate_pool_usd, ec_live_rebate_rate = _reconcile_easicoin_rebates_and_principal(
+    # Pending, failed, and unverified legacy rows remain archived for later reconciliation.
+    transfers = [tr for tr in transfers if _transfer_completed(tr)]
+    ec_principal_usd, ec_observed_rebate_pool_usd, ec_live_rebate_rate, principal_basis = _reconcile_easicoin_rebates_and_principal(
         ec_closed_records=ec_closed_records,
         easicoin_transfers=transfers,
         ec_funding_usdt_usd=ec_funding_usdt_usd,
         ec_spot_usdt_usd=ec_spot_usdt_usd,
         ec_futures_equity_usd=ec_futures_equity_usd,
         ec_unrealized_usd=ec_unrealized_usd,
-        has_easicoin=has_easicoin,
         now_f=now_s,
-        ec_px_map=ec_px_map,
     )
 
     public_trades = [
@@ -1158,7 +1158,7 @@ def build_easicoin_venue_ledger(
     ec_closed_sum_usd = sum((dec(r["realized_net_pnl_usd"]) for r in ec_closed_records), Decimal("0"))
     ec_futures_net_usd = ec_closed_sum_usd + ec_unrealized_usd
 
-    if ec_total_equity_usd > 0 or ec_principal_usd > 0:
+    if ec_total_equity_usd > 0 or ec_principal_usd != 0:
         ec_net_pnl_usd = ec_total_equity_usd - ec_principal_usd
         ec_adj_usd = ec_net_pnl_usd - (ec_futures_net_usd + ec_stock_net_usd + ec_non_usdt_tokens_usd)
     else:
@@ -1167,7 +1167,7 @@ def build_easicoin_venue_ledger(
 
     eq_2dp = f2(ec_total_equity_usd, 2)
     prin_2dp = f2(ec_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (ec_total_equity_usd > 0 or ec_principal_usd > 0) else f2(ec_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (ec_total_equity_usd > 0 or ec_principal_usd != 0) else f2(ec_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1254,6 +1254,8 @@ def build_easicoin_venue_ledger(
             "connected": True,
             "equity_usd": eq_2dp,
             "net_principal_usd": prin_2dp,
+            "net_principal_basis": principal_basis,
+            "net_principal_incomplete": True,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(ec_futures_equity_usd, 2),
             "available_margin_usd": f2(ec_futures_available_usd, 2),

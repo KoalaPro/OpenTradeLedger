@@ -41,6 +41,7 @@ OKX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/api/v5/public/time",
     "/api/v5/public/instruments",
     "/api/v5/market/tickers",
+    "/api/v5/market/history-candles",
     "/api/v5/account/config",
     "/api/v5/account/balance",
     "/api/v5/account/positions",
@@ -206,7 +207,8 @@ class OkxReadOnlyClient:
         assert_readonly_request(method, path, OKX_ALLOWED_GET_PATHS)
         clean_params = {k: str(v) for k, v in (params or {}).items() if v is not None and v != ""}
         request_path = f"{path}?{urlencode(sorted(clean_params.items()))}" if clean_params else path
-        headers = {} if path.startswith("/api/v5/public/") else self.build_headers(request_path)
+        public = path.startswith("/api/v5/public/") or path == "/api/v5/market/history-candles"
+        headers = {} if public else self.build_headers(request_path)
         url = f"{self.base_url}{request_path}"
 
         if self._client is not None:
@@ -463,6 +465,23 @@ class OkxReadOnlyClient:
 
     async def get_instruments(self, inst_type: str) -> list[dict[str, Any]]:
         return await self.request_readonly("GET", "/api/v5/public/instruments", {"instType": inst_type})
+
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        try:
+            rows = await self.request_readonly("GET", "/api/v5/market/history-candles", {
+                "instId": asset + "-USDT", "bar": "1m", "after": open_ms + 60_000, "limit": 1,
+            })
+        except ValueError:
+            # A temporary non-JSON response cannot establish a historical price.
+            return None
+        except OkxApiError as exc:
+            if exc.code in {"51001", "51000"}:
+                return None
+            raise
+        for row in rows:
+            if isinstance(row, list) and len(row) >= 9 and str(row[0]) == str(open_ms) and str(row[8]) == "1":
+                return str(row[4])
+        return None
 
     async def get_spot_tickers(self) -> dict[str, float]:
         rows = await self.request_readonly("GET", "/api/v5/market/tickers", {"instType": "SPOT"})

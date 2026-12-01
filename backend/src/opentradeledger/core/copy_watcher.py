@@ -11,16 +11,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import logging
 import math
 import random
 import re
 import time
+from uuid import uuid4
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
@@ -152,7 +154,7 @@ class LeadTradeActivity:
     close_summary: dict[str, Any]
 
 
-def _order_keys(orders: Sequence[LeadOrderRecord]) -> dict[str, LeadOrderRecord]:
+def _legacy_order_keys(orders: Sequence[LeadOrderRecord]) -> dict[str, LeadOrderRecord]:
     """Prefer upstream IDs. Without IDs only multiplicity distinguishes identical fills."""
     occurrences: Counter[str] = Counter()
     result = {}
@@ -177,25 +179,108 @@ def _order_keys(orders: Sequence[LeadOrderRecord]) -> dict[str, LeadOrderRecord]
     return result
 
 
+def _order_group(order: LeadOrderRecord) -> str:
+    # Public order time has millisecond precision. A bucket may contain several genuine orders.
+    return f"{order.order_time_ms}:{order.symbol}:{order.side}:{order.position_side}:{order.order_type}"
+
+
+def _order_signature(order: LeadOrderRecord) -> list[float]:
+    return [order.executed_qty, order.avg_price, order.realized_pnl]
+
+
+def _match_order_group(
+    group: str, orders: list[LeadOrderRecord], slots: list, known_ids: set,
+) -> list[tuple[LeadOrderRecord, str]]:
+    # Match strong evidence first so that an anonymous correction cannot use another order's slot.
+    remaining = dict(enumerate(orders))
+    available = dict(enumerate(slots))
+    for rule in ("order_id", "same_fill", "anonymous", "id_changed_visibility"):
+        for idx, order in list(remaining.items()):
+            signature = _order_signature(order)
+            for slot, (upstream_id, previous) in available.items():
+                if upstream_id and order.order_id and upstream_id != order.order_id:
+                    continue
+                if rule == "order_id" and not (order.order_id and order.order_id == upstream_id):
+                    continue
+                if rule == "same_fill" and signature != previous:
+                    continue
+                if rule == "anonymous" and (order.order_id or upstream_id):
+                    continue
+                # A known ID at another timestamp is its own event, never an upgrade of this peer.
+                if order.order_id and not upstream_id and (order.symbol, order.order_id) in known_ids:
+                    continue
+                slots[slot] = [order.order_id or upstream_id, signature]
+                break
+            else:
+                continue
+            del available[slot], remaining[idx]
+
+    new = []
+    for order in remaining.values():
+        slot = len(slots)
+        slots.append([order.order_id, _order_signature(order)])
+        if order.order_id and (order.symbol, order.order_id) in known_ids:
+            continue
+        new.append((order, f"{group}:{slot}"))
+    return new
+
+
 def _advance_cursor(
-    cursor: Any, orders: Sequence[LeadOrderRecord], now_ms: int
-) -> tuple[dict, list[LeadOrderRecord]]:
-    batch = _order_keys(orders)
-    if not isinstance(cursor, dict):
-        # Older ledgers only know the timestamp. Treat its already visible ties as acknowledged.
-        floor = int(cursor or max((o.order_time_ms for o in orders), default=now_ms))
-        seen = {key: o.order_time_ms for key, o in batch.items() if o.order_time_ms == floor}
-    else:
-        floor, seen = cursor["floor_ms"], dict(cursor["seen"])
+    cursor: Any, orders: Sequence[LeadOrderRecord], now_ms: int, previous_orders: Sequence[dict] = (),
+) -> tuple[dict, list[tuple[LeadOrderRecord, str]]]:
+    initial = not isinstance(cursor, dict)
+    floor = int(cursor or max((o.order_time_ms for o in orders), default=now_ms)) if initial else cursor["floor_ms"]
+    buckets = {} if initial else dict(cursor.get("buckets", {}))
+    legacy = {} if initial else dict(cursor.get("seen", {}))
+    if legacy:
+        # Restore old hashes using the snapshot from before the poll, then exact matches in the public window.
+        previous = []
+        for row in previous_orders:
+            try:
+                previous.append(LeadOrderRecord(**row))
+            except (TypeError, KeyError):
+                # Older snapshots may predate the order details used in the hash.
+                continue
+        for batch in (previous, orders):
+            for key, order in _legacy_order_keys(batch).items():
+                if key in legacy:
+                    buckets.setdefault(_order_group(order), []).append([order.order_id, _order_signature(order)])
+                    del legacy[key]
+
+    # Very old entries missing from the saved 15-row snapshot may have only an opaque hash and time.
+    old_at = defaultdict(list)
+    for key, ts in legacy.items():
+        if re.fullmatch(r"[0-9a-f]{64}:\d+", key):
+            old_at[ts].append(key)
+    by_group = defaultdict(list)
+    ids_seen = set()
+    for order in orders:
+        identity = (order.symbol, order.order_id)
+        if order.order_time_ms < floor or (order.order_id and identity in ids_seen):
+            continue
+        if order.order_id:
+            ids_seen.add(identity)
+        by_group[_order_group(order)].append(order)
+
+    known_ids = {(group.split(":")[1], record_id)
+                 for group, rows in buckets.items() for record_id, _ in rows if record_id}
     fresh = []
-    for key, order in batch.items():
-        if order.order_time_ms >= floor and key not in seen:
-            fresh.append(order)
-            seen[key] = order.order_time_ms
-    # A late order can precede hundreds of already-seen orders in the same window.
-    floor = max(floor, max(seen.values(), default=now_ms) - ORDER_HISTORY_WINDOW_MS)
-    seen = {key: ts for key, ts in seen.items() if ts >= floor}
-    return {"floor_ms": floor, "seen": seen}, sorted(fresh, key=lambda o: o.order_time_ms)
+    for group, rows in by_group.items():
+        ts = rows[0].order_time_ms
+        matches = _match_order_group(group, rows, buckets.setdefault(group, []), known_ids)
+        for event in matches:
+            if old_at[ts]:
+                # An old anonymous hash exposes only its timestamp. Use each such receipt once.
+                del legacy[old_at[ts].pop()]
+            elif not initial or ts > floor:
+                fresh.append(event)
+
+    newest = max([floor, *legacy.values(), *(int(group.split(":", 1)[0]) for group in buckets)])
+    floor = max(floor, (newest if buckets or legacy else now_ms) - ORDER_HISTORY_WINDOW_MS)
+    buckets = {group: rows for group, rows in buckets.items() if int(group.split(":", 1)[0]) >= floor}
+    return {"floor_ms": floor, "buckets": buckets, "seen": {k: ts for k, ts in legacy.items() if ts >= floor}}, sorted(
+        fresh, key=lambda e: e[0].order_time_ms
+    )
 
 
 def extract_portfolio_ids(raw: str) -> tuple[str, ...]:
@@ -1294,20 +1379,23 @@ class CopyWatcherService:
 
     @staticmethod
     def _trade_messages(
-        snap: PortfolioSlotSnapshot, act: LeadTradeActivity, fresh: Sequence[LeadOrderRecord]
+        snap: PortfolioSlotSnapshot, act: LeadTradeActivity, fresh: Sequence[tuple[LeadOrderRecord, str]]
     ) -> list[dict]:
-        groups: dict[tuple[str, str, str], list[LeadOrderRecord]] = {}
-        for order in fresh:
-            groups.setdefault((order.symbol, order.position_side, order.action_zh), []).append(order)
+        groups: dict[tuple[str, str, str], list[tuple[LeadOrderRecord, str]]] = {}
+        for order, event_key in fresh:
+            groups.setdefault((order.symbol, order.position_side, order.action_zh), []).append((order, event_key))
         positions = {(p.symbol, p.position_side): p for p in act.inferred_positions}
         messages = []
-        for (symbol, side, action), legs in groups.items():
-            qty = sum(o.executed_qty for o in legs)
-            avg = sum(o.executed_qty * o.avg_price for o in legs) / qty
+        for (symbol, side, action), events in groups.items():
+            legs = [order for order, _ in events]
+            collapse_key = json.dumps(["copy-trade", snap.portfolio_id, sorted(key for _, key in events)])
+            bark_id = hashlib.sha256(collapse_key.encode()).hexdigest()
+            qty = sum(Decimal(str(o.executed_qty)) for o in legs)
+            avg = sum(o.executed_qty * o.avg_price for o in legs) / float(qty)
             pnl = sum(o.realized_pnl for o in legs)
             parts = [
                 f"({len(legs)}笔合并) " if len(legs) > 1 else "",
-                f"数量 {qty:g} 均价 {_fmt_smart_price(avg)}",
+                f"数量 {qty:f} 均价 {_fmt_smart_price(avg)}",
             ]
             if abs(pnl) >= 0.5:
                 parts.append(f"｜已实现 {pnl:+.0f}U")
@@ -1318,13 +1406,13 @@ class CopyWatcherService:
                 )
             elif side in ("LONG", "SHORT"):
                 parts.append(f"｜未推算到在途{'多' if side == 'LONG' else '空'}仓")
-            parts.append(f" ({legs[-1].time_bj})")
+            parts.append(f" ({legs[-1].time_bj}.{legs[-1].order_time_ms % 1000:03})")
             messages.append(
                 {
                     "title": f"📊 {snap.nickname} {symbol} {action}",
                     "body": "".join(parts),
                     "url": snap.app_deeplink,
-                    "bark_params": {"sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
+                    "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
                 }
             )
         return messages
@@ -1371,6 +1459,11 @@ class CopyWatcherService:
     @staticmethod
     def _bind_pending(row: dict, destination: str, wall_ms: int, cooldown_sec: float) -> None:
         if row.get("pending_destination") == destination:
+            for message in row.get("pending_trades", []):
+                params = message.setdefault("bark_params", {})
+                if not params.get("id"):
+                    # Persist an ID before retrying a notification queued by an older release.
+                    params["id"] = uuid4().hex
             return
         # A pending notification belongs to the device selected when the event was observed.
         if row.get("slot_pending"):
@@ -1441,7 +1534,9 @@ class CopyWatcherService:
         )
         self._bind_pending(row, destination, wall_ms, cooldown_sec)
         if act is not None:
-            cursor, fresh = _advance_cursor(state["watermarks"].get(pid), act.orders, wall_ms)
+            cursor, fresh = _advance_cursor(
+                state["watermarks"].get(pid), act.orders, wall_ms, state["snapshots"].get(pid, {}).get("recent_orders", [])
+            )
             state["watermarks"][pid] = cursor
             if enabled and has_bark and current.get("trade_alert", True):
                 row.setdefault("pending_trades", []).extend(self._trade_messages(snap, act, fresh))

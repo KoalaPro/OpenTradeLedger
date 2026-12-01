@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
+from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.gate.client import GateApiHttpError
-from opentradeledger.core.venue_primitives import fmt_bj
+from opentradeledger.core.venue_primitives import dec, fmt_bj
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -96,6 +98,14 @@ async def sync_gate_venue(
         key_fn=lambda r, i: str(r.get("id") or f"{r.get('time')}_{r.get('type')}_{i}"),
         ts_fn=lambda r: float(r.get("time") or 0),
     )
+    flow_points = (
+        (str(row.get("currency") or ""), row.get("time"))
+        for row in scope.load_records("spot_account_book")
+        if book_status_ok(row) and external_flow_kind(
+            str(row.get("type") or ""), str(row.get("code") or ""), dec(row.get("change"))
+        ) in {"in", "out"}
+    )
+    await update_transfer_prices(scope, flow_points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     scope.upsert_records(
         "stock_orders",
         [o for o in stk_orders if o.get("id")],

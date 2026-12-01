@@ -364,6 +364,26 @@ class BinanceReadOnlyClient:
                 failed_fields.append(field_name)
             return default
 
+    async def fetch_transfer_close(self, asset: str, open_ms: int) -> str | None:
+        end_ms = open_ms + 59_999
+        try:
+            rows = await self.raw_get(
+                "/api/v3/klines",
+                [("symbol", asset + "USDT"), ("interval", "1m"), ("startTime", open_ms),
+                 ("endTime", end_ms), ("limit", 1)],
+                signed=False,
+            )
+        except BinanceApiError as exc:
+            if exc.status_code == 400:
+                return None
+            raise
+        if isinstance(rows, list):
+            for row in rows:
+                if (isinstance(row, list) and len(row) >= 7 and str(row[0]) == str(open_ms)
+                        and str(row[6]) == str(end_ms)):
+                    return str(row[4])
+        return None
+
     async def fetch_bnb_daily_prices(self, *, full_history: bool = False) -> dict[str, str]:
         limit = 450 if full_history else 14
         rows = await self._safe_get(

@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.cycle_evidence import event_fill
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash, trade_daily_amounts
 from opentradeledger.adapters.base import (
@@ -810,10 +811,8 @@ def _build_binance_closed_records(
 def _reconcile_binance_principal(
     *,
     binance_cashflows: Sequence[Mapping[str, Any]],
-    spot_tickers: Mapping[str, Any],
+    transfer_prices: Mapping[str, Any],
     pm_transfer_usd: Decimal,
-    px_by_day: Mapping[str, Decimal],
-    dated_bnb: Sequence[tuple[str, Decimal]],
     bnb_daily_prices: Mapping[str, Any],
     now_s: float,
     c2c_backfilled: bool,
@@ -821,15 +820,6 @@ def _reconcile_binance_principal(
     fiat_buy_usd = Decimal("0")
     net_flow_usd = Decimal("0")
     fiat_buy_incomplete = net_incomplete = not c2c_backfilled
-
-    def _asset_usd(asset: str, amt: Decimal, ts_s: float) -> Decimal:
-        a_u = asset.upper()
-        if a_u in ("USDT", "USDC", "FDUSD", "USD1", "BUSD", "USD"):
-            return amt
-        if a_u == "BNB" and ((ts_s > 0 and dated_bnb) or px_by_day.get("LIVE")):
-            return amt * _bnb_usd_at(ts_s, px_by_day, dated_bnb)
-        tk_px = dec(spot_tickers.get(a_u))
-        return amt * tk_px if tk_px > 0 else Decimal("0")
 
     has_ext_flow = False
     for cf in binance_cashflows:
@@ -855,7 +845,7 @@ def _reconcile_binance_principal(
                 else:
                     fiat_buy_usd += value
         elif (tp in ("WITHDRAW", "DEPOSIT") and amt > 0) or (tp == "PAY" and amt < 0):
-            value = _asset_usd(asset, abs(amt), ts_s) or None
+            value = transfer_usd(asset, abs(amt), cf.get("time_ms"), transfer_prices)
         else:
             continue
         has_ext_flow = True
@@ -1339,10 +1329,8 @@ def build_binance_venue_ledger(
 
     bn_principal_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete = _reconcile_binance_principal(
         binance_cashflows=binance_cashflows,
-        spot_tickers=bn_spot_tickers,
+        transfer_prices=scope.get_kv(PRICE_KEY, {}),
         pm_transfer_usd=bn_meta["pm_transfer_usd"],
-        px_by_day=bn_meta["px_by_day"],
-        dated_bnb=bn_meta["dated_bnb"],
         bnb_daily_prices=bn_bnb_prices if isinstance(bn_bnb_prices, Mapping) else {},
         now_s=now_s,
         c2c_backfilled=bn_lb.get("_c2c_history_backfilled") is True,
