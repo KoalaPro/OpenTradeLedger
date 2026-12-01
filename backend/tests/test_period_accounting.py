@@ -240,3 +240,16 @@ def test_only_settled_positive_fiat_orders_increase_cumulative_purchases(ledger)
     dash = ledger.get_dashboard()
     assert dash["summary"]["fiat_buy_usd"] == 75
     assert dash["summary"]["net_principal_usd"] == 10055
+
+
+@pytest.mark.parametrize("backfilled", [False, True])
+def test_dashboard_marks_partial_fiat_amount_until_archive_finishes(ledger, backfilled):
+    snap = ledger.store.venue_scope("okx").get_kv("snapshot")
+    snap["_funding_history_backfilled"] = backfilled
+    snap["asset_bills"] = [{"billId": "fixture-buy", "ccy": "USDT", "type": "117", "balChg": "17"}]
+    ledger.store.upsert_plugin_snapshot("okx", snap, merge_history=False)
+    dash = ledger.get_dashboard()
+    for item in (dash["summary"], *dash["exchanges"]):
+        assert item["fiat_buy_usd"] == 17
+        assert item["fiat_buy_incomplete"] is (not backfilled)
+        assert item["net_principal_incomplete"] is (not backfilled)

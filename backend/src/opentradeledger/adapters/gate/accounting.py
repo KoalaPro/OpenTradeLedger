@@ -14,6 +14,7 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import (
     US_EQUITY_TICKERS,
     classify_spot_stock_token,
@@ -43,6 +44,27 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 PENDING_REBATE_WINDOW_SEC = 43_200
+
+
+def _external_flow_kind(tp: str, code: str, change: Decimal) -> str:
+    # Gate's account-book code supersedes the deprecated type on P2P rows.
+    if code in {"305", "315"}:
+        return "buy" if change > 0 else ""
+    if code == "303":
+        return "sell" if change < 0 else ""
+    if code in {"301", "302", "304", "308", "309", "310", "311", "312", "313", "314", "110106"}:
+        return ""
+    if tp in ("c2c_om", "c2c_in") and change > 0:
+        return "buy"
+    if tp == "c2c_out" or (tp == "c2c_om" and change < 0):
+        return "sell"
+    if tp in ("deposit", "push_rcvd", "pay_in") or (
+        code in {"3008", "3020", "3026", "3027", "3028", "3516", "3520"} and change > 0
+    ):
+        return "in"
+    if tp in ("withdraw", "push_dctd", "pay_out") or (code in {"3001", "3019", "3501", "3519"} and change < 0):
+        return "out"
+    return ""
 
 
 def pair_futures_trades_with_rebates(
@@ -1204,47 +1226,49 @@ def build_gate_venue_ledger(
             "pending",
         }
 
-    deposit_in_usd = Decimal("0")
-    push_in_usd = Decimal("0")
+    gate_net_principal_usd = Decimal("0")
+    has_valued_external_flow = False
     c2c_in_usd = Decimal("0")
-    outflow_usd = Decimal("0")
+    fiat_buy_incomplete = net_incomplete = scope.get_kv("spot_window_backfill_v3") is not True
+    daily_ext_flow: dict[str, Decimal] = defaultdict(Decimal)
     launchpad_net_usdt = Decimal("0")
     has_launchpad_flow = False
     earn_ledger_usdt = Decimal("0")
     cv_net_usdt = Decimal("0")
-
-    _GATE_CARD_PAY_IN_CODES = ("3008", "3020", "3026", "3027", "3028", "3516", "3520")
-    _GATE_CARD_PAY_OUT_CODES = ("3001", "3019", "3501", "3519")
 
     for sb_row in spot_account_book:
         ccy_sb = str(sb_row.get("currency") or "").strip().upper()
         tp = str(sb_row.get("type") or "")
         cd = str(sb_row.get("code") or "")
         chg = dec(sb_row.get("change"))
-        is_ext_in_dep = tp == "deposit"
-        is_ext_in_push = tp in ("push_rcvd", "pay_in") or (cd in _GATE_CARD_PAY_IN_CODES and chg > 0)
-        is_ext_in_c2c = tp in ("c2c_om", "c2c_in") and chg > 0
-        is_ext_out = (
-            tp in ("withdraw", "push_dctd", "c2c_out", "pay_out")
-            or (tp == "c2c_om" and chg < 0)
-            or (cd in _GATE_CARD_PAY_OUT_CODES and chg < 0)
-        )
-        if is_ext_in_dep or is_ext_in_push or is_ext_in_c2c or is_ext_out:
+        kind = _external_flow_kind(tp, cd, chg)
+        if kind:
             if not _gate_book_status_ok(sb_row):
                 continue
-            px_sb = _gate_ccy_usd_px(ccy_sb)
-            if px_sb <= 0:
+            if kind in {"buy", "sell"}:
+                # The spot book records the delivered currency and quantity only.
+                value = fiat_order_usd(ccy_sb, chg)
+            else:
+                price = _gate_ccy_usd_px(ccy_sb)
+                value = chg * price if price > 0 else None
+            if value is None:
+                net_incomplete = True
+                if kind == "buy":
+                    fiat_buy_incomplete = True
                 continue
-            chg_usd = chg * px_sb
-            if is_ext_in_dep:
-                deposit_in_usd += chg_usd
-            elif is_ext_in_push:
-                push_in_usd += chg_usd
-            elif is_ext_in_c2c:
-                c2c_in_usd += chg_usd
-            elif is_ext_out:
-                outflow_usd += abs(chg_usd)
+            if kind == "buy":
+                c2c_in_usd += value
+            flow = -abs(value) if kind in {"out", "sell"} else value
+            gate_net_principal_usd += flow
+            if flow:
+                has_valued_external_flow = True
+            ts = norm_sec(sb_row.get("time"))
+            if ts > 0:
+                daily_ext_flow[fmt_bj(ts, "%Y-%m-%d")] += flow
             continue
+        if cd == "3503" and tp in {"unknown", ""} and chg > 0 and _gate_book_status_ok(sb_row):
+            # The public AccountBook code table does not identify this credit.
+            net_incomplete = True
 
         if ccy_sb != "USDT":
             continue
@@ -1272,7 +1296,6 @@ def build_gate_venue_ledger(
                 }
             )
 
-    gate_net_principal_usd = deposit_in_usd + push_in_usd + c2c_in_usd - outflow_usd
     gate_manual_book_usd = sum((dec(r["gate_book_pnl_usd"]) for r in internal_records), Decimal("0")) + gate_open_upl
     gate_manual_settled_reb_usd = sum((dec(r["settled_rebate_usd"]) for r in internal_records), Decimal("0"))
     gate_manual_net_usd = gate_manual_book_usd + gate_manual_settled_reb_usd
@@ -1299,7 +1322,10 @@ def build_gate_venue_ledger(
     else:
         non_usdt_tokens_usd = Decimal("0")
 
-    if gate_net_principal_usd > 0:
+    use_equity_and_flows = gate_net_principal_usd > 0 or (
+        has_valued_external_flow and (has_valid_wt_total or gate_total_equity_usd > 0)
+    )
+    if use_equity_and_flows:
         gate_only_net_pnl_usd = gate_total_equity_usd - gate_net_principal_usd
         fx_and_voucher_adj_usd = gate_only_net_pnl_usd - (
             gate_manual_net_usd + copy_all_net_usd + gate_stock_net_usd + earn_all_usd + non_usdt_tokens_usd
@@ -1316,7 +1342,7 @@ def build_gate_venue_ledger(
 
     eq_2dp = f2(gate_total_equity_usd, 2)
     prin_2dp = f2(gate_net_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if gate_net_principal_usd > 0 else f2(gate_only_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if use_equity_and_flows else f2(gate_only_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1376,7 +1402,6 @@ def build_gate_venue_ledger(
 
     # Gate EOD Telescoping Daily PnL
     today_bj_str = fmt_bj(now_s, "%Y-%m-%d")
-    daily_ext_flow: dict[str, Decimal] = defaultdict(Decimal)
     daily_realized_ledger: dict[str, Decimal] = defaultdict(Decimal)
     daily_comp_realized: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     daily_copy_prin_flow: dict[str, Decimal] = defaultdict(Decimal)
@@ -1398,25 +1423,7 @@ def build_gate_venue_ledger(
             continue
         day_sb = fmt_bj(ts_sb, "%Y-%m-%d")
 
-        if (
-            tp in ("deposit", "push_rcvd", "pay_in")
-            or (tp in ("c2c_om", "c2c_in") and chg > 0)
-            or (cd in _GATE_CARD_PAY_IN_CODES and chg > 0)
-        ):
-            if _gate_book_status_ok(sb_row):
-                px_d = _gate_ccy_usd_px(ccy_d)
-                if px_d > 0:
-                    daily_ext_flow[day_sb] += chg * px_d
-            continue
-        if (
-            tp in ("withdraw", "push_dctd", "c2c_out", "pay_out")
-            or (tp == "c2c_om" and chg < 0)
-            or (cd in _GATE_CARD_PAY_OUT_CODES and chg < 0)
-        ):
-            if _gate_book_status_ok(sb_row):
-                px_d = _gate_ccy_usd_px(ccy_d)
-                if px_d > 0:
-                    daily_ext_flow[day_sb] -= abs(chg * px_d)
+        if _external_flow_kind(tp, cd, chg):
             continue
 
         if ccy_d != "USDT":
@@ -1519,7 +1526,7 @@ def build_gate_venue_ledger(
                 daily_comp[d_key][c_k] += c_v
 
     cum_prin_at_anchor = sum((v for d_k, v in daily_ext_flow.items() if d_k <= anchor_day), Decimal("0"))
-    if anchor_day in eod_snap_by_day and cum_prin_at_anchor > 0:
+    if anchor_day in eod_snap_by_day and any(day <= anchor_day for day in daily_ext_flow):
         target_cum_at_anchor = eod_snap_by_day[anchor_day]["total"] - cum_prin_at_anchor
     else:
         target_cum_at_anchor = gate_only_net_pnl_usd
@@ -1676,7 +1683,9 @@ def build_gate_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": eq_2dp,
-            "fiat_buy_usd": f2(c2c_in_usd, 2),
+            "fiat_buy_usd": reported_fiat_buys(c2c_in_usd, fiat_buy_incomplete),
+            "fiat_buy_incomplete": fiat_buy_incomplete,
+            "net_principal_incomplete": net_incomplete,
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(gate_futures_equity_usd, 2),

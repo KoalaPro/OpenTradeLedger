@@ -59,8 +59,6 @@ PLACEHOLDER_HINTS = ("your_", "example", "placeholder", "dummy", "test_key", "mo
 def _should_scan(path: Path) -> bool:
     if path.name in {"privacy_audit.py", "package-lock.json"}:
         return False
-    if path.name.startswith("test_"):
-        return False
     if path.suffix.lower() in TEXT_EXTENSIONS:
         return True
     if path.name in {"Dockerfile", "Makefile", ".env", ".env.example"}:

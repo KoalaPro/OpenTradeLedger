@@ -35,6 +35,7 @@ async def test_private_alerts_only_for_new_booked_exits(tmp_path, monkeypatch, v
     client.fetch_um_commission_rates.return_value = {}
     client.fetch_bnb_daily_prices.return_value = {}
     client.fetch_cashflows.return_value = []
+    client.fetch_c2c_history.return_value = ([], [])
     client.fetch_um_income.return_value = [{"symbol": "ETHUSDT", "time": START, "incomeType": "COMMISSION", "income": "-1"}]
     monkeypatch.setattr(adapter, "create_client", lambda _: client)
     messages = []

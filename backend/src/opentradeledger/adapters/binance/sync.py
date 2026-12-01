@@ -84,13 +84,30 @@ async def sync_binance_venue(
         if do_full or not cached_cr:
             fresh_cr = await client.fetch_um_commission_rates(sym_list, account_mode=acc_mode) or {}
 
+    prev_live = scope.get_kv("live_bundle")
+    c2c_done = isinstance(prev_live, dict) and prev_live.get("_c2c_history_backfilled") is True
     last_cf_sync = int(scope.get_kv("cashflow_sync_sec", 0) or 0)
-    cf_done = bool(scope.get_kv("copy_cf_v1", False))
-    cfs: list[dict[str, Any]] | None = None
-    cf_full = do_full or (not cf_done)
-    if do_full or (not cf_done) or (now_s - last_cf_sync) >= 300:
+    # Older installations finished their other cashflows but read only one C2C page.
+    legacy_cf_done = scope.get_kv("copy_cf_v1")
+    other_cf_done = bool(scope.get_kv("non_c2c_cashflows_backfilled", legacy_cf_done))
+    cf_full = do_full or not other_cf_done
+    cf_due = cf_full or (now_s - last_cf_sync) >= 300
+    cfs: list[dict[str, Any]] = []
+    if cf_due:
         cf_since = (now_s - FULL_BACKFILL_LOOKBACK_SEC) if cf_full else since_sec
-        cfs = await client.fetch_cashflows(since_sec=cf_since, do_full=cf_full)
+        cfs = await client.fetch_cashflows(since_sec=cf_since, do_full=cf_full, include_c2c=False)
+
+    c2c_warnings: list[str] = []
+    if cf_due or not c2c_done:
+        # Cover downtime longer than seven days, or recheck the entire API history
+        # after any partial read. The client bounds queries to the C2C retention.
+        c2c_since = (now_s - FULL_BACKFILL_LOOKBACK_SEC) if do_full or not c2c_done else min(since_sec, last_cf_sync)
+        c2c, c2c_warnings = await client.fetch_c2c_history(since_sec=c2c_since)
+        c2c_done = not c2c_warnings
+        if c2c and not c2c_done:
+            cached_keys = {row.get("cf_key") for row in scope.load_records("cashflows")}
+            c2c = [row for row in c2c if row["cf_key"] not in cached_keys]
+        cfs.extend(c2c)
 
     cached_bnb_px = scope.get_kv("bnb_prices", {})
     if not isinstance(cached_bnb_px, dict):
@@ -124,26 +141,24 @@ async def sync_binance_venue(
         if fresh_cr:
             cached_cr.update(fresh_cr)
             scope.set_kv("commission_rates", cached_cr)
-    if cfs is not None:
+    if cfs:
         scope.upsert_records(
             "cashflows",
             cfs,
             key_fn=lambda r, i: str(r.get("cf_key") or f"{r.get('cf_type')}_{r.get('time_ms')}_{i}"),
             ts_fn=lambda r: float(r.get("time_ms") or 0),
         )
-        scope.set_kv("cashflow_sync_sec", now_s)
-        if cf_full:
-            scope.set_kv("copy_cf_v1", True)
     if fresh_bnb_px:
         cached_bnb_px.update(fresh_bnb_px)
         scope.set_kv("bnb_prices", cached_bnb_px)
-    prev_live = scope.get_kv("live_bundle")
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]
     warnings = [str(w) for w in (live.get("_warnings") or ()) if w]
     for pw in getattr(client, "_pagination_warnings", None) or ():
         if pw and str(pw) not in warnings:
             warnings.append(str(pw))
+    warnings.extend(c2c_warnings)
+    live["_c2c_history_backfilled"] = c2c_done
     if warnings:
         live["_warnings"] = warnings
     has_prev_pm = isinstance(prev_live, dict) and bool(prev_live.get("pm_account"))
@@ -174,6 +189,12 @@ async def sync_binance_venue(
             if fk in prev_live and prev_live[fk]:
                 live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
+    if cf_due:
+        scope.set_kv("cashflow_sync_sec", now_s)
+    if cf_full or (legacy_cf_done and not c2c_done):
+        scope.set_kv("non_c2c_cashflows_backfilled", True)
+    if legacy_cf_done is not c2c_done:
+        scope.set_kv("copy_cf_v1", c2c_done)
     scope.set_kv("backfill_completed", True)
 
     eq_val = sum(float(wb.get("balance") or 0.0) for wb in (live.get("wallet_balances") or []))

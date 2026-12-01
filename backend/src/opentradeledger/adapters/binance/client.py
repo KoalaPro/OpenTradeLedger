@@ -42,6 +42,12 @@ INCOME_WINDOW_MS = 14 * 86400 * 1000
 UM_TRADE_WINDOW_MS = 7 * 86400 * 1000 - 1000
 CAPITAL_WINDOW_MS = 89 * 86400 * 1000
 SAPI_30D_WINDOW_MS = 29 * 86400 * 1000
+C2C_HISTORY_MS = 180 * 86400 * 1000
+C2C_PATH = "/sapi/v1/c2c/orderMatch/listUserOrderHistory"
+C2C_UNSETTLED_STATUSES = {
+    "PENDING", "TRADING", "BUYER_PAYED", "DISTRIBUTING",
+    "IN_APPEAL", "CANCELLED", "CANCELLED_BY_SYSTEM",
+}
 SAPI_150D_WINDOW_MS = 150 * 86400 * 1000
 _MISSING = object()
 
@@ -87,7 +93,7 @@ _ALLOWED_GET_PATHS = frozenset(
         "/sapi/v1/bnbBurn",
         "/sapi/v1/capital/deposit/hisrec",
         "/sapi/v1/capital/withdraw/history",
-        "/sapi/v1/c2c/orderMatch/listUserOrderHistory",
+        C2C_PATH,
         "/sapi/v1/convert/tradeFlow",
         "/sapi/v1/pay/transactions",
         # Binance Stocks & Tokenized Equities (strictly read-only GET)
@@ -1050,7 +1056,87 @@ class BinanceReadOnlyClient:
                 await asyncio.sleep(0.02)
         return out
 
-    async def fetch_cashflows(self, *, since_sec: int, do_full: bool = False) -> list[dict[str, Any]]:
+    async def _read_c2c_window(
+        self, side: str, start: int, end: int, events: dict[str, dict[str, Any]],
+    ) -> None:
+        seen: set[str] = set()
+        expected_total = None
+        page = 1
+        while True:
+            payload = await self.raw_get(C2C_PATH, [
+                ("tradeType", side), ("startTimestamp", start), ("endTimestamp", end),
+                ("rows", 100), ("page", page),
+            ])
+            if (
+                not isinstance(payload, dict) or payload.get("code") != "000000"
+                or payload.get("success") is not True or not isinstance(payload.get("data"), list)
+            ):
+                raise ValueError("missing successful C2C response")
+            total = payload.get("total")
+            if type(total) is not int or total < 0 or (expected_total is not None and total != expected_total):
+                raise ValueError("invalid or changing order total")
+            expected_total = total
+            before = len(seen)
+            for row in payload["data"]:
+                if not isinstance(row, dict):
+                    raise ValueError("invalid order")
+                order_id = str(row.get("orderNumber") or "").strip()
+                try:
+                    timestamp = int(row.get("createTime"))
+                except (ValueError, TypeError):
+                    raise ValueError("invalid order timestamp") from None
+                status = str(row.get("orderStatus") or "")
+                if not order_id or row.get("tradeType") != side or not start <= timestamp <= end:
+                    raise ValueError("invalid order identity, side or timestamp")
+                seen.add(order_id)
+                if status in C2C_UNSETTLED_STATUSES:
+                    continue
+                if status not in ("COMPLETED", "4"):
+                    raise ValueError("unknown order status")
+                if not row.get("asset") or not has_amount(row, "amount") or float(row["amount"]) <= 0:
+                    raise ValueError("invalid completed order amount or asset")
+                key = f"c2c_{order_id}"
+                events[key] = {
+                    "cf_key": key, "cf_type": f"C2C_{side}", "time_ms": timestamp,
+                    "asset": str(row["asset"]).upper(), "amount": str(row["amount"]),
+                    "fiat_price": str(row.get("totalPrice") or "0"),
+                    "fee": str(row.get("commission") or "0"), "raw": dict(row),
+                }
+            if len(seen) == total:
+                return
+            if len(seen) == before or len(seen) > total:
+                raise ValueError(f"received {len(seen)} distinct orders of {total} on page {page}")
+            page += 1
+
+    async def fetch_c2c_history(self, *, since_sec: int) -> tuple[list[dict[str, Any]], list[str]]:
+        """Read BUY and SELL, including partial rows if a window cannot be verified."""
+        end = self._now_ms()
+        start = max(0, int(since_sec) * 1000, end - C2C_HISTORY_MS)
+        events: dict[str, dict[str, Any]] = {}
+        warnings = []
+        while start <= end:
+            window_end = min(end, start + SAPI_30D_WINDOW_MS)
+            for side in ("BUY", "SELL"):
+                context = f"Binance C2C {side} [{start}, {window_end}]"
+                try:
+                    await self._read_c2c_window(side, start, window_end, events)
+                except ValueError as exc:
+                    warnings.append(f"{context}: {exc}")
+                except BinanceApiError as exc:
+                    # A blocked endpoint must not be hammered once per side and window.
+                    warnings.append(f"{context}: request failed (HTTP {exc.status_code})")
+                    return list(events.values()), warnings
+                except (httpx.TransportError, TimeoutError) as exc:
+                    warnings.append(f"{context}: {type(exc).__name__}")
+                    return list(events.values()), warnings
+            start = window_end + 1
+            if self._owns_client and start <= end:
+                await asyncio.sleep(0.04)
+        return list(events.values()), warnings
+
+    async def fetch_cashflows(
+        self, *, since_sec: int, do_full: bool = False, include_c2c: bool = True,
+    ) -> list[dict[str, Any]]:
         """Fetch external deposits, withdrawals, C2C trades, Pay crypto-boxes, and BNB converts."""
         now_ms = self._now_ms()
         start_ms = max(0, int(since_sec) * 1000)
@@ -1111,36 +1197,13 @@ class BinanceReadOnlyClient:
                 await asyncio.sleep(0.05)
 
         # 2. C2C Fiat Buy / Sell & Convert (29d windows)
+        if include_c2c:
+            c2c, warnings = await self.fetch_c2c_history(since_sec=since_sec)
+            events.extend(c2c)
+            self._pagination_warnings.extend(warnings)
         t0 = start_ms
         while t0 < now_ms:
             t1 = min(now_ms, t0 + SAPI_30D_WINDOW_MS)
-            for tr_type in ("BUY", "SELL"):
-                c2c_res = await self._safe_get(
-                    "/sapi/v1/c2c/orderMatch/listUserOrderHistory",
-                    [
-                        ("tradeType", tr_type),
-                        ("startTimestamp", t0),
-                        ("endTimestamp", t1),
-                        ("rows", 100),
-                    ],
-                    default={},
-                )
-                for row in (c2c_res.get("data") if isinstance(c2c_res, dict) else None) or []:
-                    if str(row.get("orderStatus") or "") in ("COMPLETED", "4"):
-                        ono = str(row.get("orderNumber") or "")
-                        ct = int(row.get("createTime") or 0)
-                        events.append(
-                            {
-                                "cf_key": f"c2c_{ono or ct}",
-                                "cf_type": f"C2C_{tr_type}",
-                                "time_ms": ct,
-                                "asset": str(row.get("asset") or "").upper(),
-                                "amount": str(row.get("amount") or "0"),
-                                "fiat_price": str(row.get("totalPrice") or "0"),
-                                "fee": str(row.get("commission") or "0"),
-                                "raw": dict(row),
-                            }
-                        )
             cv_res = await self._safe_get(
                 "/sapi/v1/convert/tradeFlow",
                 [("startTime", t0), ("endTime", t1), ("limit", 100)],

@@ -16,6 +16,7 @@ from opentradeledger.adapters.base import (
 from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
 from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids
 from opentradeledger.adapters.okx.client import validate_snapshot_funding
+from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.venue_primitives import (
     STABLECOINS,
@@ -135,30 +136,52 @@ def build_okx_venue_ledger(
         equity_usd += _coin_usd(ccy_f, q_f)
         raw_spot_rows.append((ccy_f, q_f, 0.0, "FUNDING"))
 
-    dep = sum(
-        _coin_usd(str(x.get("ccy") or ""), float(x.get("amt") or 0.0))
-        for x in (snap.get("deposits") or [])
-        if str(x.get("state") or "2") == "2"
+    fiat_buy_incomplete = snap.get("_funding_history_backfilled") is not True
+    net_incomplete = fiat_buy_incomplete or any(
+        str(w).startswith(("deposits:", "withdrawals:")) for w in snap.get("warnings") or []
     )
-    wd = sum(
-        _coin_usd(str(x.get("ccy") or ""), float(x.get("amt") or 0.0))
-        for x in (snap.get("withdrawals") or [])
-        if str(x.get("state") or "2") == "2"
-    )
-    fiat_buy_usd = 0.0
-    ext_asset_flow = 0.0
+    has_valued_external_flow = False
+
+    def external_asset_usd(ccy: str, amount: Decimal) -> Decimal:
+        nonlocal net_incomplete, has_valued_external_flow
+        price = Decimal(1) if ccy in STABLECOINS else dec(px_map.get(ccy))
+        if amount and price <= 0:
+            net_incomplete = True
+            return Decimal(0)
+        if amount:
+            has_valued_external_flow = True
+        return amount * price
+
+    ext_asset_flow = Decimal(0)
+    for kind in ("deposits", "withdrawals"):
+        for row in snap.get(kind) or []:
+            if str(row.get("state") or "2") == "2":
+                value = external_asset_usd(str(row.get("ccy") or "").strip().upper(), dec(row.get("amt")))
+                ext_asset_flow += value if kind == "deposits" else -value
+    fiat_buy_usd = Decimal(0)
+    buys = {"117", "c2c_buy", "p2p_buy", "fiat_buy", "otc_buy"}
+    sells = {"c2c_sell", "p2p_sell", "fiat_sell", "otc_sell"}
     for ab in snap.get("asset_bills") or []:
         ab_type = str(ab.get("type") or "").strip().lower()
-        if ab_type in {"", "1", "2", "6", "transfer", "internal_transfer"}:
-            continue
+        ccy = str(ab.get("ccy") or "").strip().upper()
+        quantity = dec(ab.get("balChg"))
         # 117 is a fulfilled fiat order. Placing/cancelling a hold (116/118)
         # does not establish a purchase. On-chain movements use the lists above.
-        if ab_type == "117" or any(tok in ab_type for tok in ("c2c", "p2p", "fiat", "otc", "uid", "sub")):
-            change = _coin_usd(str(ab.get("ccy") or ""), float(ab.get("balChg") or 0.0))
-            ext_asset_flow += change
-            if change > 0 and ab_type in {"117", "c2c_buy", "p2p_buy", "fiat_buy", "otc_buy"}:
-                fiat_buy_usd += change
-    principal_usd = round(dep - wd + ext_asset_flow, 2)
+        if (ab_type in buys or ab_type in sells) and quantity:
+            value = fiat_order_usd(ccy, quantity)
+            is_buy = ab_type in buys and quantity > 0
+            if value is None:
+                net_incomplete = True
+                if is_buy:
+                    fiat_buy_incomplete = True
+                continue
+            ext_asset_flow += value
+            has_valued_external_flow = True
+            if is_buy:
+                fiat_buy_usd += value
+        elif any(token in ab_type for token in ("uid", "sub")):
+            ext_asset_flow += external_asset_usd(ccy, quantity)
+    principal_usd = float(round(ext_asset_flow, 2))
 
     # Trading-account and funding-account bill types use different code tables.
     daily_comp: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
@@ -298,7 +321,7 @@ def build_okx_venue_ledger(
     earn_interest_usd = float(bill_totals["okx_earn_spot"])
     closed_disc_sum = sum(float(t["total_discount_saved_usd"]) for t in trades)
     futures_stream_usd = round(closed_book_sum + closed_reb_sum + open_upl_sum, 2)
-    net_pnl = round(equity_2dp - principal_usd, 2) if principal_usd != 0 else round(
+    net_pnl = round(equity_2dp - principal_usd, 2) if has_valued_external_flow else round(
         closed_book_sum + closed_reb_sum + wallet_rebates_usd + earn_interest_usd, 2
     )
 
@@ -411,7 +434,9 @@ def build_okx_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": equity_2dp,
-            "fiat_buy_usd": round(fiat_buy_usd, 2) if fiat_buy_usd or snap.get("_funding_history_backfilled") else None,
+            "fiat_buy_usd": reported_fiat_buys(fiat_buy_usd, fiat_buy_incomplete),
+            "fiat_buy_incomplete": fiat_buy_incomplete,
+            "net_principal_incomplete": net_incomplete,
             "net_principal_usd": principal_usd,
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(okx_futures_equity_usd, 2),

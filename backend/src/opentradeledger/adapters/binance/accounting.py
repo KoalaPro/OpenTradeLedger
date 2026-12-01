@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.cycle_evidence import event_fill
+from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash, trade_daily_amounts
 from opentradeledger.adapters.base import (
     AdapterMeta,
@@ -813,19 +814,19 @@ def _reconcile_binance_principal(
     pm_transfer_usd: Decimal,
     px_by_day: Mapping[str, Decimal],
     dated_bnb: Sequence[tuple[str, Decimal]],
-) -> tuple[Decimal, Decimal]:
+    bnb_daily_prices: Mapping[str, Any],
+    now_s: float,
+    c2c_backfilled: bool,
+) -> tuple[Decimal, Decimal, bool, bool]:
     fiat_buy_usd = Decimal("0")
-    if not binance_cashflows:
-        return max(Decimal("0"), pm_transfer_usd), fiat_buy_usd
-
-    inflow_usd = Decimal("0")
-    outflow_usd = Decimal("0")
+    net_flow_usd = Decimal("0")
+    fiat_buy_incomplete = net_incomplete = not c2c_backfilled
 
     def _asset_usd(asset: str, amt: Decimal, ts_s: float) -> Decimal:
         a_u = asset.upper()
         if a_u in ("USDT", "USDC", "FDUSD", "USD1", "BUSD", "USD"):
             return amt
-        if a_u == "BNB":
+        if a_u == "BNB" and ((ts_s > 0 and dated_bnb) or px_by_day.get("LIVE")):
             return amt * _bnb_usd_at(ts_s, px_by_day, dated_bnb)
         tk_px = dec(spot_tickers.get(a_u))
         return amt * tk_px if tk_px > 0 else Decimal("0")
@@ -833,27 +834,39 @@ def _reconcile_binance_principal(
     has_ext_flow = False
     for cf in binance_cashflows:
         tp = str(cf.get("cf_type") or "").upper()
-        asset = str(cf.get("asset") or "USDT").upper()
+        asset = str(cf.get("asset") or "").upper()
         amt = dec(cf.get("amount"))
         ts_s = norm_sec(cf.get("time_ms"))
-        if tp in ("DEPOSIT", "C2C_BUY") and amt > 0:
-            value = _asset_usd(asset, amt, ts_s)
-            inflow_usd += value
+        if tp in ("C2C_BUY", "C2C_SELL") and amt > 0:
+            raw = cf.get("raw") if isinstance(cf.get("raw"), Mapping) else {}
+            bnb_price = None
+            if asset == "BNB" and ts_s > 0:
+                order_day = datetime.fromtimestamp(ts_s, timezone.utc).date()
+                if order_day < datetime.fromtimestamp(now_s, timezone.utc).date():
+                    bnb_price = bnb_daily_prices.get(order_day.isoformat())
+            value = fiat_order_usd(
+                asset, amt, fiat_currency=str(raw.get("fiat") or cf.get("fiat") or ""),
+                fiat_total=raw.get("totalPrice") or cf.get("fiat_price"),
+                fiat_unit_price=raw.get("unitPrice"), historical_asset_price=bnb_price,
+            )
             if tp == "C2C_BUY":
-                fiat_buy_usd += value
-            has_ext_flow = True
-        elif tp in ("WITHDRAW", "C2C_SELL") and amt > 0:
-            outflow_usd += _asset_usd(asset, abs(amt), ts_s)
-            has_ext_flow = True
-        elif tp == "PAY":
-            val = _asset_usd(asset, amt, ts_s)
-            if val < 0:
-                outflow_usd += abs(val)
-                has_ext_flow = True
+                if value is None:
+                    fiat_buy_incomplete = True
+                else:
+                    fiat_buy_usd += value
+        elif (tp in ("WITHDRAW", "DEPOSIT") and amt > 0) or (tp == "PAY" and amt < 0):
+            value = _asset_usd(asset, abs(amt), ts_s) or None
+        else:
+            continue
+        has_ext_flow = True
+        if value is None:
+            net_incomplete = True
+        else:
+            net_flow_usd += value if tp in ("C2C_BUY", "DEPOSIT") else -value
 
     if not has_ext_flow:
-        return max(Decimal("0"), pm_transfer_usd), fiat_buy_usd
-    return max(Decimal("0"), inflow_usd - outflow_usd), fiat_buy_usd
+        net_flow_usd = max(Decimal("0"), pm_transfer_usd)
+    return net_flow_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete
 
 
 def _build_binance_copy_trading(
@@ -1267,7 +1280,7 @@ def build_binance_venue_ledger(
     binance_fills = scope.load_records("fills", desc=False)
     binance_orders = scope.load_records("orders", desc=True)
     binance_cashflows = scope.load_records("cashflows", desc=False)
-    if not bn_lb and not binance_income and not binance_fills:
+    if not bn_lb and not binance_income and not binance_fills and not binance_cashflows:
         return None
     bn_lb = bn_lb if isinstance(bn_lb, dict) else {}
 
@@ -1320,16 +1333,19 @@ def build_binance_venue_ledger(
     else:
         bn_total_equity_usd = bn_futures_equity_usd + bn_spot_usdt_usd + bn_raw_spot_tokens_usd + bn_iso_stk_eq
 
-    has_binance = bool(bn_uid or bn_total_equity_usd > 0 or bn_closed_records or binance_income)
+    has_binance = bool(bn_uid or bn_total_equity_usd > 0 or bn_closed_records or binance_income or binance_cashflows)
     if not has_binance:
         return None
 
-    bn_principal_usd, fiat_buy_usd = _reconcile_binance_principal(
+    bn_principal_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete = _reconcile_binance_principal(
         binance_cashflows=binance_cashflows,
         spot_tickers=bn_spot_tickers,
         pm_transfer_usd=bn_meta["pm_transfer_usd"],
         px_by_day=bn_meta["px_by_day"],
         dated_bnb=bn_meta["dated_bnb"],
+        bnb_daily_prices=bn_bnb_prices if isinstance(bn_bnb_prices, Mapping) else {},
+        now_s=now_s,
+        c2c_backfilled=bn_lb.get("_c2c_history_backfilled") is True,
     )
     bn_copy = _build_binance_copy_trading(
         bn_wallet_rows=bn_wallet_rows,
@@ -1366,7 +1382,7 @@ def build_binance_venue_ledger(
     bn_futures_net_usd = bn_raw_closed_sum + bn_non_copy_unmatched_reb_usd + bn_meta["unmatched_funding_usd"] + bn_unrealized_usd
     bn_copy_net_usd = bn_copy["_raw_combined_pnl"] if has_bn_copy else Decimal("0")
 
-    if bn_total_equity_usd > 0 or bn_principal_usd > 0:
+    if bn_total_equity_usd > 0 or bn_principal_usd != 0:
         bn_net_pnl_usd = bn_total_equity_usd - bn_principal_usd
         bn_raw_adj_usd = bn_net_pnl_usd - (bn_futures_net_usd + bn_copy_net_usd + bn_stock_net_usd + bn_non_usdt_tokens_usd)
     else:
@@ -1443,7 +1459,7 @@ def build_binance_venue_ledger(
 
     eq_2dp = f2(bn_total_equity_usd, 2)
     prin_2dp = f2(bn_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (bn_total_equity_usd > 0 or bn_principal_usd > 0) else f2(bn_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (bn_total_equity_usd > 0 or bn_principal_usd != 0) else f2(bn_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1600,7 +1616,9 @@ def build_binance_venue_ledger(
             "color_token": meta.color_token,
             "connected": True,
             "equity_usd": eq_2dp,
-            "fiat_buy_usd": f2(fiat_buy_usd, 2),
+            "fiat_buy_usd": reported_fiat_buys(fiat_buy_usd, fiat_buy_incomplete),
+            "fiat_buy_incomplete": fiat_buy_incomplete,
+            "net_principal_incomplete": net_incomplete,
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(bn_eff_futures_eq, 2),

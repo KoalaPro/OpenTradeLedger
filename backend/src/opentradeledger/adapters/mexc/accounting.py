@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -57,6 +58,26 @@ def extract_mexc_spot_prices(store: "LedgerStore") -> dict[str, float]:
     return out
 
 
+_STABLE_COINS = {"USDT", "USDC", "USDE", "FDUSD", "USD"}
+_NETWORK_SUFFIXES = {
+    "ALGO", "APT", "APTOS", "ARB", "ARBITRUM", "AVAX", "BASE", "BEP20", "BSC",
+    "ERC20", "ETH", "MATIC", "OP", "PLASMA", "POLYGON", "SOL", "SUI", "TON", "TRC20", "TRX",
+}
+
+
+def _spot_transfer_coin(row: Mapping[str, Any], tickers: Mapping[str, Any]) -> str:
+    coin = str(row.get("coin") or row.get("asset") or "").strip().upper()
+    base, sep, network_code = coin.rpartition("-")
+    if not sep or coin in tickers:
+        return coin
+    # Multi-network records may omit network (e.g. USDT-ARB). Preserve the
+    # full ticker of other hyphenated assets unless the network confirms it.
+    network = str(row.get("network") or row.get("netWork") or "").upper()
+    if network_code in _NETWORK_SUFFIXES or network_code in re.findall(r"[A-Z0-9]+", network):
+        return base
+    return coin
+
+
 def _build_mexc_closed_records(
     *,
     mexc_positions_history: Sequence[Mapping[str, Any]],
@@ -94,13 +115,9 @@ def _build_mexc_closed_records(
 
     contract_hold_earn_usd = Decimal("0")
     daily_contract_hold: dict[str, Decimal] = defaultdict(Decimal)
-    cap_in_usd = Decimal("0")
-    cap_out_usd = Decimal("0")
-    mx_cap_in_qty = Decimal("0")
-    mx_cap_out_qty = Decimal("0")
-    spot_dep_usd = Decimal("0")
-    spot_wd_usd = Decimal("0")
+    ext_net_principal_usd = Decimal("0")
     has_ext_flow = False
+    unpriced_assets: set[str] = set()
     kickback_rebates: list[tuple[float, Decimal]] = []
 
     for tr in mexc_transfers:
@@ -113,62 +130,32 @@ def _build_mexc_closed_records(
             if r_val > 0:
                 kickback_rebates.append((norm_sec(tr.get("_time_ms") or tr.get("createTime")), r_val))
             continue
-        if src_t == "spot_deposit":
-            raw_d_st = tr.get("status")
-            if raw_d_st in (None, "") or str(raw_d_st).strip().upper() in ("5", "SUCCESS", "COMPLETED"):
-                d_cur = str(tr.get("coin") or tr.get("asset") or "USDT").upper()
-                d_amt = abs(dec(tr.get("amount")))
-                d_px = Decimal("1") if d_cur in ("USDT", "USDC", "USDE", "FDUSD", "USD") else dec(tickers.get(d_cur))
-                spot_dep_usd += d_amt * d_px
-            continue
-        if src_t == "spot_withdraw":
-            raw_w_st = tr.get("status")
-            if raw_w_st in (None, "") or str(raw_w_st).strip().upper() in ("6", "SUCCESS", "COMPLETED"):
-                w_cur = str(tr.get("coin") or tr.get("asset") or "USDT").upper()
-                w_amt = abs(dec(tr.get("amount")))
-                w_px = Decimal("1") if w_cur in ("USDT", "USDC", "USDE", "FDUSD", "USD") else dec(tickers.get(w_cur))
-                spot_wd_usd += w_amt * w_px
+        if src_t in ("spot_deposit", "spot_withdraw"):
+            is_deposit = src_t == "spot_deposit"
+            success = ("5", "12", "SUCCESS", "COMPLETED") if is_deposit else ("7", "SUCCESS", "COMPLETED")
+            if str(tr.get("status") or "").strip().upper() not in success:
+                continue
+            coin = _spot_transfer_coin(tr, tickers)
+            amount = abs(dec(tr.get("amount")))
+            price = Decimal("1") if coin in _STABLE_COINS else dec(tickers.get(coin))
+            if amount > 0 and price > 0:
+                has_ext_flow = True
+                # MEXC withdrawal amount is the wallet debit including its network fee.
+                ext_net_principal_usd += amount * price if is_deposit else -amount * price
+            elif amount > 0:
+                unpriced_assets.add(coin or "?")
             continue
         if src_t != "fut_transfer" or str(tr.get("state") or "SUCCESS").upper() != "SUCCESS":
             continue
-        cur_t = str(tr.get("currency") or "USDT").upper()
-        amt_t = abs(dec(tr.get("amount")))
-        tp_t = str(tr.get("type") or "").upper()
-        txid_t = str(tr.get("txid") or "")
-        ts_t = norm_sec(tr.get("createTime") or tr.get("_time_ms"))
-        if amt_t <= 0:
-            continue
-        if tp_t == "IN" and txid_t.startswith("ContractHold_"):
-            val_ch = amt_t if cur_t in ("USDT", "USDC", "USD") else amt_t * (dec(tickers.get(cur_t)) or Decimal("0"))
+        if str(tr.get("type") or "").upper() == "IN" and str(tr.get("txid") or "").startswith("ContractHold_"):
+            cur_t = str(tr.get("currency") or "USDT").upper()
+            amt_t = abs(dec(tr.get("amount")))
+            val_ch = amt_t if cur_t in ("USDT", "USDC", "USD") else amt_t * dec(tickers.get(cur_t))
             contract_hold_earn_usd += val_ch
+            ts_t = norm_sec(tr.get("createTime") or tr.get("_time_ms"))
             if ts_t > 0:
                 daily_contract_hold[fmt_bj(ts_t, "%Y-%m-%d")] += val_ch
-        elif cur_t in ("USDT", "USDC", "USDE", "FDUSD", "USD"):
-            has_ext_flow = True
-            if tp_t == "IN":
-                cap_in_usd += amt_t
-            elif tp_t == "OUT":
-                cap_out_usd += amt_t
-        elif cur_t == "MX":
-            has_ext_flow = True
-            if tp_t == "IN":
-                mx_cap_in_qty += amt_t
-            elif tp_t == "OUT":
-                mx_cap_out_qty += amt_t
-        else:
-            px_ot = dec(tickers.get(cur_t))
-            if px_ot > 0:
-                has_ext_flow = True
-                if tp_t == "IN":
-                    cap_in_usd += amt_t * px_ot
-                elif tp_t == "OUT":
-                    cap_out_usd += amt_t * px_ot
 
-    mx_net_cap_usd = (mx_cap_in_qty - mx_cap_out_qty) * avg_mx_fee_px
-    ext_net_principal_usd = (cap_in_usd - cap_out_usd) + mx_net_cap_usd
-    if not has_ext_flow and (spot_dep_usd > 0 or spot_wd_usd > 0):
-        has_ext_flow = True
-        ext_net_principal_usd = spot_dep_usd - spot_wd_usd
     kickback_pool_usd = sum((v for _, v in kickback_rebates), Decimal("0"))
 
     deals_by_pid: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -693,6 +680,7 @@ def _build_mexc_closed_records(
         "contract_hold_earn_usd": contract_hold_earn_usd,
         "daily_contract_hold": dict(daily_contract_hold),
         "has_ext_flow": has_ext_flow,
+        "unpriced_assets": sorted(unpriced_assets),
         "ext_net_principal_usd": ext_net_principal_usd,
         "avg_mx_fee_px": avg_mx_fee_px,
     }
@@ -1068,9 +1056,13 @@ def build_mexc_venue_ledger(
         reconcile_streams.append(
             {
                 "key": "mexc_other_net",
-                "title_zh": "MEXC 合约持币生息与赠金抵亏净益",
-                "label_zh": "MEXC 合约持币生息与赠金抵亏净益",
-                "detail_zh": f"ContractHold 持币生息 +{mx_meta['contract_hold_earn_usd']:.2f} U 及赠金抵亏/尾仓净额",
+                "title_zh": "MEXC 持币生息、赠金及未归因净值变动",
+                "label_zh": "MEXC 持币生息、赠金及未归因净值变动",
+                "detail_zh": (
+                    f"已识别合约持币生息 {mx_meta['contract_hold_earn_usd']:+.2f} U，"
+                    f"其余 {mx_rem_adj - mx_meta['contract_hold_earn_usd']:+.2f} U 尚未归因。"
+                    "现货充提历史的可查范围会影响这一差额。"
+                ),
                 "amount_usd": f2(mx_rem_adj, 2),
             }
         )
@@ -1128,6 +1120,11 @@ def build_mexc_venue_ledger(
             "connected": True,
             "equity_usd": eq_2dp,
             "net_principal_usd": prin_2dp,
+            # The spot API only exposes the most recent 90 days. Local rows
+            # beyond that window survive syncs, but cannot establish lifetime coverage.
+            "net_principal_incomplete": True,
+            "net_principal_basis": "observed_transfers" if mx_meta["has_ext_flow"] else "equity_estimate",
+            "net_principal_unpriced_assets": mx_meta["unpriced_assets"],
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(mx_futures_equity_usd, 2),
             "available_margin_usd": f2(mx_futures_available_usd, 2),

@@ -74,6 +74,11 @@ export function OverviewPage({
   const showEquity = openModal === 'equity'
   const showReconcile = openModal === 'reconcile'
   const s = data.summary
+  function coverageNote(text: string) {
+    return <small className="ml-1 text-[var(--warn)]">{text}</small>
+  }
+  const partialBuy = coverageNote(t('kpi_partial_amount'))
+  const partialPrincipal = coverageNote(t('kpi_unverified_amount'))
   const futuresList = data.open_positions || []
   const stockList = data.extensions?.stocks?.holdings || []
   const spotList = data.spot_holdings || []
@@ -203,9 +208,11 @@ export function OverviewPage({
             <>
               <span className="block whitespace-nowrap" title={t('kpi_fiat_buys_hint')}>
                 {t('kpi_fiat_buys')} <strong className="sensitive">{s.fiat_buy_usd == null ? '—' : cur.money(s.fiat_buy_usd)}</strong>
+                {s.fiat_buy_incomplete && partialBuy}
               </span>
               <span className="whitespace-nowrap">
                 {t('kpi_net_principal')} <span className="sensitive">{cur.money(s.net_principal_usd)}</span>
+                {s.net_principal_incomplete && partialPrincipal}
               </span>
               {lowLiquidityTotal > 0 && (
                 <span className="block text-[var(--warn)]">
@@ -230,7 +237,7 @@ export function OverviewPage({
           valueClass={pnlTone(s.whole_net_pnl_usd)}
           sub={
             <span>
-              {Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
+              {s.net_principal_incomplete ? t('kpi_partial_principal_hint') : Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
                 t('kpi_reconciled_zero')
               ) : (
                 <span className="text-[var(--warn)] font-medium whitespace-nowrap">
@@ -297,7 +304,7 @@ export function OverviewPage({
             </span>
             <span>
               {t('kpi_net_principal')}:{' '}
-              <b className="text-[var(--fg)] sensitive">{cur.money(s.net_principal_usd)}</b>
+              <b className="text-[var(--fg)] sensitive">{cur.money(s.net_principal_usd)}</b>{s.net_principal_incomplete && partialPrincipal}
             </span>
           </span>
         }
@@ -429,9 +436,13 @@ export function OverviewPage({
                     </td>
                     <td className="text-right whitespace-nowrap text-[var(--fg-2)] sensitive">
                       {ex.fiat_buy_usd == null ? '—' : cur.plainMoney(ex.fiat_buy_usd)}
+                      {ex.fiat_buy_incomplete && partialBuy}
                     </td>
                     <td className="text-right whitespace-nowrap text-[var(--fg-2)] sensitive">
                       {cur.plainMoney(ex.net_principal_usd)}
+                      {ex.net_principal_incomplete && (ex.net_principal_basis
+                        ? coverageNote(t(ex.net_principal_basis === 'observed_transfers' ? 'principal_observed_transfers' : 'principal_equity_estimate'))
+                        : partialPrincipal)}
                     </td>
                     <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(ex.net_pnl_usd)}`}>
                       {cur.signedPlainMoney(ex.net_pnl_usd)}
@@ -444,8 +455,8 @@ export function OverviewPage({
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.total_equity_usd)}</td>
                 <td className="text-right whitespace-nowrap">100.0%</td>
                 <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(totalAvailableMargin)}</td>
-                <td className="text-right whitespace-nowrap sensitive">{s.fiat_buy_usd == null ? '—' : cur.plainMoney(s.fiat_buy_usd)}</td>
-                <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.net_principal_usd)}</td>
+                <td className="text-right whitespace-nowrap sensitive">{s.fiat_buy_usd == null ? '—' : cur.plainMoney(s.fiat_buy_usd)}{s.fiat_buy_incomplete && partialBuy}</td>
+                <td className="text-right whitespace-nowrap sensitive">{cur.plainMoney(s.net_principal_usd)}{s.net_principal_incomplete && partialPrincipal}</td>
                 <td className={`text-right whitespace-nowrap sensitive ${pnlTone(s.whole_net_pnl_usd)}`}>
                   {cur.signedPlainMoney(s.whole_net_pnl_usd)}
                 </td>
@@ -467,7 +478,7 @@ export function OverviewPage({
         <div className="px-6 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-center gap-5 text-[12.5px] text-[var(--fg-2)] flex-wrap">
           <span>
             {t('kpi_net_principal')}:{' '}
-            <b className="text-[var(--fg)] sensitive">{cur.money(data.reconciliation.net_principal_usd)}</b>
+            <b className="text-[var(--fg)] sensitive">{cur.money(data.reconciliation.net_principal_usd)}</b>{s.net_principal_incomplete && partialPrincipal}
           </span>
           <span>
             {t('kpi_total_equity')}:{' '}

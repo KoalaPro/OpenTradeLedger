@@ -437,7 +437,7 @@ def test_bybit_mexc_gate_easicoin_deposit_withdraw_status_and_multicoin_principa
         ts_fn=lambda r: float(r["time"]),
     )
 
-    # MEXC: spot_deposit 1000 (status=5) - spot_withdraw 200 (status=6) = 800 U principal; status=7 (cancelled/failed) MUST be ignored!
+    # MEXC: spot_deposit 1000 (status=5) - spot_withdraw 200 (status=7) = 800 U principal; status=6 is waiting for confirmation.
     mx_scope = store.venue_scope("mexc")
     mx_scope.set_kv(
         "live_bundle",
@@ -452,8 +452,8 @@ def test_bybit_mexc_gate_easicoin_deposit_withdraw_status_and_multicoin_principa
         "transfers",
         [
             {"_key": "sd1", "_source": "spot_deposit", "coin": "USDT", "amount": "1000.00", "status": 5, "_time_ms": 1732000000000},
-            {"_key": "sw_ok", "_source": "spot_withdraw", "coin": "USDT", "amount": "200.00", "status": 6, "_time_ms": 1732001000000},
-            {"_key": "sw_cancel_7", "_source": "spot_withdraw", "coin": "USDT", "amount": "500.00", "status": 7, "_time_ms": 1732002000000},
+            {"_key": "sw_ok", "_source": "spot_withdraw", "coin": "USDT", "amount": "200.00", "status": 7, "_time_ms": 1732001000000},
+            {"_key": "sw_wait_6", "_source": "spot_withdraw", "coin": "USDT", "amount": "500.00", "status": 6, "_time_ms": 1732002000000},
         ],
         key_fn=lambda r: str(r["_key"]),
         ts_fn=lambda r: float(r["_time_ms"]),
@@ -956,6 +956,8 @@ async def test_okx_bybit_binance_mexc_bitget_malformed_http200_preserve_120u_and
             return httpx.Response(200, json=bn_state["spot"])
         if p == "/sapi/v1/asset/wallet/balance":
             return httpx.Response(200, json=bn_state["wallet"])
+        if p == "/sapi/v1/c2c/orderMatch/listUserOrderHistory":
+            return httpx.Response(200, json={"code": "000000", "success": True, "total": 0, "data": []})
         if p == "/papi/v1/account":
             return httpx.Response(200, json=bn_state["papi"])
         if p == "/fapi/v2/account":
@@ -1277,6 +1279,8 @@ async def test_binance_incremental_same_millisecond_1002_trades_and_502_orders_z
             return httpx.Response(200, json={"uid": 77, "balances": []})
         if p == "/sapi/v1/asset/wallet/balance":
             return httpx.Response(200, json=[{"walletName": "Portfolio Margin", "balance": "1000.00"}])
+        if p == "/sapi/v1/c2c/orderMatch/listUserOrderHistory":
+            return httpx.Response(200, json={"code": "000000", "success": True, "total": 0, "data": []})
         if p == "/papi/v1/account":
             return httpx.Response(200, json={"accountEquity": "1000.00", "totalAvailableBalance": "1000.00"})
         if p == "/papi/v1/um/income":

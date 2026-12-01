@@ -652,48 +652,39 @@ class GateReadOnlyClient:
         max_pages: int = 20,
     ) -> list[dict[str, Any]]:
         self.spot_book_warnings: list[str] = []
-        results: list[dict[str, Any]] = []
-        if since_sec is not None:
-            empty_streak = 0
-            for w_from, w_to in self._iter_windows(since_sec):
-                window_count = 0
-                for page in range(1, max_pages + 1):
-                    rows = await self._safe_get(
-                        "/spot/account_book",
-                        [("from", w_from), ("to", w_to), ("limit", 100), ("page", page)],
-                        default=[], field_name="spot_account_book", warnings=self.spot_book_warnings,
-                    )
-                    if not isinstance(rows, list) or not rows:
-                        break
-                    results.extend(rows)
-                    window_count += len(rows)
-                    if len(rows) < 100:
-                        break
-                if self.spot_book_warnings:
-                    break
-                if window_count == 0:
-                    empty_streak += 1
-                    if empty_streak >= 3:
-                        break
-                else:
-                    empty_streak = 0
+        dedup: dict[str, dict[str, Any]] = {}
 
-        if not results and not self.spot_book_warnings:
-            for page in range(1, max_pages + 1):
+        async def read_pages(bounds: list[tuple[str, int]], page_count: int) -> None:
+            seen_in_window: set[str] = set()
+            for page in range(1, page_count + 1):
                 rows = await self._safe_get(
-                    "/spot/account_book", [("limit", 100), ("page", page)],
+                    "/spot/account_book", [*bounds, ("limit", 100), ("page", page)],
                     default=[], field_name="spot_account_book", warnings=self.spot_book_warnings,
                 )
-                if not isinstance(rows, list) or not rows:
-                    break
-                results.extend(rows)
+                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                    self.spot_book_warnings.append("spot_account_book: invalid page")
+                    return
+                keys = set()
+                for row in rows:
+                    key = str(row.get("id") or f"{row.get('time')}_{row.get('type')}_{row.get('change')}")
+                    keys.add(key)
+                    dedup[key] = row
+                if keys and keys <= seen_in_window:
+                    self.spot_book_warnings.append("spot_account_book: repeated page")
+                    return
                 if len(rows) < 100:
-                    break
+                    return
+                seen_in_window.update(keys)
+            self.spot_book_warnings.append("spot_account_book: pagination limit reached")
 
-        dedup: dict[str, dict[str, Any]] = {}
-        for r in results:
-            key = str(r.get("id") or f"{r.get('time')}_{r.get('type')}_{r.get('change')}")
-            dedup[key] = r
+        if since_sec is not None:
+            for start, end in self._iter_windows(since_sec):
+                # Gate accepts offsets up to 100,000 at 100 entries per page.
+                await read_pages([("from", start), ("to", end)], 1001)
+                if self.spot_book_warnings:
+                    break
+        if not dedup and not self.spot_book_warnings:
+            await read_pages([], max_pages)
         return sorted(dedup.values(), key=lambda x: int(x.get("time") or 0), reverse=True)
 
     async def fetch_stock_orders_and_deals(self, *, max_pages: int = 10) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

@@ -138,6 +138,9 @@ class ExchangeSummary(BaseModel):
     connected: bool = True
     equity_usd: float = 0.0
     fiat_buy_usd: float | None = None
+    fiat_buy_incomplete: bool = False
+    net_principal_incomplete: bool = False
+    net_principal_basis: Literal["observed_transfers", "equity_estimate"] | None = None
     net_principal_usd: float = 0.0
     net_pnl_usd: float = 0.0
     available_margin_usd: float = 0.0

@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from opentradeledger.adapters.balance_validation import wallet_rows
+from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
 from opentradeledger.adapters.compat_creds import MexcCredentials
 from opentradeledger.adapters.stock_channels import (
     _KNOWN_CRYPTO_EXCLUSIONS,
@@ -22,6 +22,10 @@ from opentradeledger.adapters.stock_channels import (
 )
 
 logger = logging.getLogger("gate_manual.mexc")
+
+SPOT_HISTORY_DAYS = 90
+_DAY_MS = 86_400_000
+
 
 
 class MexcReadOnlyViolationError(PermissionError):
@@ -51,7 +55,7 @@ def _is_fatal_mexc_error(exc: BaseException) -> bool:
     if isinstance(exc, MexcApiError):
         if exc.status_code == 429 or exc.status_code >= 500:
             return True
-        if str(exc.code or "").strip() in {"-1003", "429", "500", "502", "503", "504", "510", "700007"}:
+        if exc.status_code in (0, 200) and str(exc.code or "").strip() in {"-1003", "429", "500", "502", "503", "504", "510", "700007"}:
             return True
     low = str(exc).lower()
     return any(
@@ -209,9 +213,14 @@ class MexcReadOnlyClient:
         async with self._sem:
             resp = await self._http.request("GET", url, headers=headers)
         if resp.status_code != 200:
+            try:
+                error = resp.json()
+            except ValueError:
+                error = {}
             raise MexcApiError(
                 f"MEXC Spot GET {clean_path} failed ({resp.status_code}): {resp.text[:240]}",
                 status_code=resp.status_code,
+                code=error.get("code") if isinstance(error, Mapping) else None,
             )
         body = resp.json()
         if isinstance(body, Mapping):
@@ -627,11 +636,73 @@ class MexcReadOnlyClient:
                 break
         return list(seen.values())
 
+    async def _fetch_spot_transfer_history(
+        self, *, path: str, source: str, prefix: str, time_field: str,
+        since_ms: int, until_ms: int, items: dict[str, dict[str, Any]], warnings: list[str],
+    ) -> None:
+        # The API has a 7-day request limit, 90-day retention, and no offset.
+        # Query the oldest window first while it is still available.
+        retention_ms = SPOT_HISTORY_DAYS * _DAY_MS
+        start = max(since_ms, int(self._clock_ms()) - retention_ms)
+        retried_retention_edge = False
+        limit = 1000
+        while start <= until_ms:
+            end = min(until_ms, start + 6 * _DAY_MS - 1)
+            pending = [(start, end)]
+            while pending:
+                left, right = pending.pop()
+                try:
+                    rows = await self.spot_request(
+                        "GET", path, [("startTime", left), ("endTime", right), ("limit", limit)], signed=True,
+                    )
+                    if not isinstance(rows, list):
+                        raise MexcApiError("expected a list of transfers", code=rows.get("code") if isinstance(rows, Mapping) else None)
+                    times = []
+                    for row in rows:
+                        ts = int(row[time_field])
+                        if not left <= ts <= right:
+                            raise ValueError("transfer timestamp outside requested window")
+                        row_id = row.get("id") or row.get("txId")
+                        if not row_id or not row.get("coin") or row.get("status") in (None, ""):
+                            raise ValueError("missing transfer ID, coin, or status")
+                        amount = row.get("amount")
+                        if not finite_amount(amount) or float(amount) < 0:
+                            raise ValueError("invalid transfer amount")
+                        key = f"{prefix}_{row_id}"
+                        items[key] = {**row, "_source": source, "_key": key, "_time_ms": ts}
+                        times.append(ts)
+                    if len(rows) >= limit:
+                        if left == right:
+                            raise ValueError("page limit reached within one millisecond")
+                        # Partition inclusive windows without skipping tied timestamps.
+                        pivot = (min(times) + max(times)) // 2
+                        if not left <= pivot < right:
+                            pivot = (left + right) // 2
+                        pending.extend([(pivot + 1, right), (left, pivot)])
+                except Exception as exc:
+                    if isinstance(exc, MexcApiError) and (exc.status_code in (401, 403) or str(exc.code) == "700007"):
+                        warnings.append(f"MEXC {source}: permission denied")
+                        return
+                    if _is_fatal_mexc_error(exc):
+                        raise
+                    # In flight, the oldest milliseconds may expire. Retry the
+                    # remainder of that one window before moving to the next.
+                    floor = int(self._clock_ms()) - retention_ms
+                    if (isinstance(exc, MexcApiError) and str(exc.code) == "33333"
+                            and not retried_retention_edge and left <= floor < right):
+                        retried_retention_edge = True
+                        pending.append((min(floor + 1000, right), right))
+                        continue
+                    warnings.append(f"MEXC {source} [{left}, {right}]: {exc}")
+            start = end + 1
+
     async def fetch_cashflows_and_rebates(
         self,
         *,
         since_sec: int,
         do_full: bool = False,
+        spot_since_sec: int | None = None,
+        warnings_out: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch Futures transfer records (`ContractHold_` daily yield + capital IN/OUT) and Spot rebates/deposits/withdrawals."""
         since_ms = int(since_sec) * 1000
@@ -720,44 +791,19 @@ class MexcReadOnlyClient:
                     raise
                 logger.debug("MEXC universal transfer check skipped: %s", exc)
 
-        # 3. Check Spot on-chain deposit/withdraw history (5x 85d windows on full sync, latest window on incremental)
-        cap_windows = 5 if do_full else 1
-        for w in range(cap_windows):
-            t1 = now_ms - w * 85 * 86400 * 1000
-            t0 = max(since_ms, t1 - 85 * 86400 * 1000)
-            if t1 <= since_ms:
-                break
-            try:
-                deps = await self.spot_request(
-                    "GET",
-                    "/api/v3/capital/deposit/hisrec",
-                    [("startTime", t0), ("endTime", t1), ("limit", 1000)],
-                    signed=True,
-                )
-                if isinstance(deps, list):
-                    for dp in deps:
-                        ts_d = int(float(dp.get("insertTime") or t1))
-                        dk = f"spot_dep_{dp.get('id') or dp.get('txId') or ts_d}"
-                        items[dk] = {**dict(dp), "_source": "spot_deposit", "_key": dk, "_time_ms": ts_d}
-            except Exception as exc:
-                if _is_fatal_mexc_error(exc):
-                    raise
-                logger.debug("MEXC spot deposit check skipped: %s", exc)
-            try:
-                wds = await self.spot_request(
-                    "GET",
-                    "/api/v3/capital/withdraw/history",
-                    [("startTime", t0), ("endTime", t1), ("limit", 1000)],
-                    signed=True,
-                )
-                if isinstance(wds, list):
-                    for wd in wds:
-                        ts_w = int(float(wd.get("applyTime") or t1))
-                        wk = f"spot_wd_{wd.get('id') or wd.get('txId') or ts_w}"
-                        items[wk] = {**dict(wd), "_source": "spot_withdraw", "_key": wk, "_time_ms": ts_w}
-            except Exception as exc:
-                if _is_fatal_mexc_error(exc):
-                    raise
-                logger.debug("MEXC spot withdraw check skipped: %s", exc)
+        spot_warnings: list[str] = []
+        for path, source, prefix, time_field in (
+            ("/api/v3/capital/deposit/hisrec", "spot_deposit", "spot_dep", "insertTime"),
+            ("/api/v3/capital/withdraw/history", "spot_withdraw", "spot_wd", "applyTime"),
+        ):
+            await self._fetch_spot_transfer_history(
+                path=path, source=source, prefix=prefix, time_field=time_field,
+                since_ms=since_ms if spot_since_sec is None else spot_since_sec * 1000,
+                until_ms=now_ms, items=items, warnings=spot_warnings,
+            )
+        if warnings_out is not None:
+            warnings_out.extend(spot_warnings)
+        elif spot_warnings:
+            logger.warning("%s", "; ".join(spot_warnings))
 
         return list(items.values())

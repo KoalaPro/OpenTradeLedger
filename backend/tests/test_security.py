@@ -32,7 +32,7 @@ def test_readonly_guard_blocks_non_get_and_unlisted_paths():
 def test_credential_vault_encrypts_at_rest_and_masks_output(tmp_path: Path):
     vault = CredentialVault(tmp_path)
     secret_key = "demo_super_secret_value_for_unit_test_999"
-    api_key = "demo_public_key_for_unit_test_12345"
+    api_key = "mock_public_key_for_unit_test_12345"
 
     vault.upsert(
         ExchangeCredentialRecord(
@@ -40,7 +40,7 @@ def test_credential_vault_encrypts_at_rest_and_masks_output(tmp_path: Path):
             label="OKX Main",
             api_key=api_key,
             api_secret=secret_key,
-            passphrase="demo_passphrase_value",
+            passphrase="mock_passphrase_value",
         )
     )
 
@@ -63,7 +63,7 @@ def test_credential_vault_encrypts_at_rest_and_masks_output(tmp_path: Path):
     loaded = vault.get_decrypted("okx")
     assert loaded is not None
     assert loaded.api_secret == secret_key
-    assert loaded.passphrase == "demo_passphrase_value"
+    assert loaded.passphrase == "mock_passphrase_value"
 
     assert vault.delete("okx") is True
     assert vault.list_masked() == []
@@ -74,11 +74,11 @@ def test_credential_vault_imports_dotenv_for_all_supported_exchanges(tmp_path: P
     env_file.write_text(
         "\n".join(
             [
-                "OKX_API_KEY=okx_demo_key_111111111111",
-                "OKX_API_SECRET=okx_demo_secret_111111111111",
-                "OKX_API_PASSPHRASE=okx_demo_pass",
-                "BYBIT_API_KEY=bybit_demo_key_222222222222",
-                "BYBIT_API_SECRET=bybit_demo_secret_222222222222",
+                "OKX_API_KEY=okx_mock_key_111111111111",
+                "OKX_API_SECRET=okx_mock_secret_111111111111",
+                "OKX_API_PASSPHRASE=okx_mock_pass",
+                "BYBIT_API_KEY=bybit_mock_key_222222222222",
+                "BYBIT_API_SECRET=bybit_mock_secret_222222222222",
                 "GATE_API_KEY=your_readonly_gate_api_key",
                 "GATE_API_SECRET=your_readonly_gate_api_secret",
             ]
@@ -223,7 +223,7 @@ def test_notifier_sanitizes_bark_key_from_error_messages():
             return await dispatch_notification(
                 NotificationSettings(
                     bark_server_url="https://api.day.app",
-                    bark_push_key="SECRET_BARK_PUSH_KEY_UVW",
+                    bark_push_key="mock_bark_key_for_notifier",
                 ),
                 title="Test",
                 body="Ping",
@@ -233,7 +233,7 @@ def test_notifier_sanitizes_bark_key_from_error_messages():
     res = asyncio.run(_run())
     assert res["ok"] is False
     combined_err = " ".join(res["errors"].values())
-    assert "SECRET_BARK_PUSH_KEY_UVW" not in combined_err
+    assert "mock_bark_key_for_notifier" not in combined_err
 
 
 def test_readonly_guard_blocks_dotdot_path_traversal():

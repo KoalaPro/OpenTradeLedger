@@ -176,6 +176,9 @@ export interface ExchangeSummary {
   warnings?: string[]
   equity_usd: number
   fiat_buy_usd?: number | null
+  fiat_buy_incomplete?: boolean
+  net_principal_incomplete?: boolean
+  net_principal_basis?: 'observed_transfers' | 'equity_estimate'
   net_principal_usd: number
   net_pnl_usd: number
   available_margin_usd: number
@@ -283,6 +286,8 @@ export interface DashboardData {
     total_fee_known?: boolean
     total_equity_usd: number
     fiat_buy_usd?: number | null
+    fiat_buy_incomplete?: boolean
+    net_principal_incomplete?: boolean
     net_principal_usd: number
     whole_net_pnl_usd: number
     range_whole_net_pnl_usd?: number

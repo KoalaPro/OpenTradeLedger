@@ -31,13 +31,14 @@ def test_privacy_audit_detects_private_leaks_and_passes_clean_tree(tmp_path: Pat
     clean_file.write_text('API_KEY = "your_readonly_binance_api_key"\n', encoding="utf-8")
     assert run_privacy_audit(tmp_path) == []
 
-    leaky_ip = tmp_path / "bad_ip.py"
-    leaky_ip.write_text('URL = "http://192.168.1.50:8317/v1"\n', encoding="utf-8")
+    leaky_ip = tmp_path / "test_sample.py"
+    local_ip = ".".join(("192", "168", "1", "50"))
+    leaky_ip.write_text(f'URL = "http://{local_ip}:8317/v1"\n', encoding="utf-8")
     findings = run_privacy_audit(tmp_path)
     assert any("private IP" in item for item in findings)
     leaky_ip.unlink()
 
     leaky_secret = tmp_path / "bad_key.env"
-    leaky_secret.write_text("BINANCE_API_KEY=AbCdEfGhIjKlMnOpQrStUvWxYz1234567890ABCD\n", encoding="utf-8")
+    leaky_secret.write_text("BINANCE_API_KEY=" + "abcdef123456" * 3 + "\n", encoding="utf-8")
     findings = run_privacy_audit(tmp_path)
     assert any("credential" in item.lower() for item in findings)

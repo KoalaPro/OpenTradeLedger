@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
-from opentradeledger.adapters.mexc.client import valid_futures_assets, valid_spot_balances
+from opentradeledger.adapters.mexc.client import SPOT_HISTORY_DAYS, valid_futures_assets, valid_spot_balances
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -45,8 +45,15 @@ async def sync_mexc_venue(
     funding = await client.fetch_funding_records(since_sec=since_sec, max_pages=15 if do_full else 3)
     last_cf = int(scope.get_kv("cashflow_sync_sec", 0) or 0)
     transfers: list[dict[str, Any]] | None = None
-    if do_full or (now_s - last_cf) >= 120:
-        transfers = await client.fetch_cashflows_and_rebates(since_sec=since_sec, do_full=do_full)
+    # Old installations may have a completed futures backfill but no spot history.
+    # Only advance the separate spot cursor after both endpoints were fully read.
+    spot_cursor = int(scope.get_kv("spot_transfer_history_sec", 0) or 0)
+    spot_warnings: list[str] = []
+    if do_full or not spot_cursor or (now_s - last_cf) >= 120:
+        spot_since = min(spot_cursor, since_sec) if spot_cursor else now_s - SPOT_HISTORY_DAYS * 86400
+        transfers = await client.fetch_cashflows_and_rebates(
+            since_sec=since_sec, do_full=do_full, spot_since_sec=spot_since, warnings_out=spot_warnings,
+        )
 
     scope.upsert_records(
         "positions_history",
@@ -80,10 +87,12 @@ async def sync_mexc_venue(
             ts_fn=lambda r: float(r.get("_time_ms") or r.get("createTime") or 0),
         )
         scope.set_kv("cashflow_sync_sec", now_s)
+        if not spot_warnings:
+            scope.set_kv("spot_transfer_history_sec", now_s)
     prev_live = scope.get_kv("live_bundle")
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]
-    warnings = [str(w) for w in (live.get("_warnings") or ()) if w]
+    warnings = [str(w) for w in (live.get("_warnings") or ()) if w] + spot_warnings
     if isinstance(prev_live, dict) and failed_fields:
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:

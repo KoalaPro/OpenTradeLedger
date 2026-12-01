@@ -56,7 +56,7 @@ _EN_RECONCILE_TITLE_BY_KEY: dict[str, str] = {
     "bitget_other_net": "Bitget Strategy / Historical Rebate Net",
     "mexc_futures": "MEXC Futures Net PnL",
     "mexc_stock": "MEXC Equities & Tokenized Stocks Net PnL",
-    "mexc_other_net": "MEXC Contract Hold Earn & Bonus Offset",
+    "mexc_other_net": "MEXC Earn, Bonuses & Unattributed Balance Changes",
     "okx_futures": "OKX Manual Futures Net PnL",
     "okx_copy_trading": "OKX Copy Trading Net PnL",
     "okx_fee_rebates": "OKX Funding Account Fee Rebates",
@@ -858,6 +858,13 @@ class LedgerService:
         total_equity = round(sum(float(ex["equity_usd"]) for ex in exchanges), 2)
         recorded_buys = [dec(ex["fiat_buy_usd"]) for ex in exchanges if ex.get("fiat_buy_usd") is not None]
         total_fiat_buys = f2(sum(recorded_buys), 2) if recorded_buys else None
+        accounted_ids = {ex["venue_id"] for ex in exchanges}
+        missing_accounts = {vid for _, vid in account_targets if vid in configured_vids} - accounted_ids
+        missing_accounts.update(vid for _, vid, _ in isolated_build_errors)
+        partial_fiat = any(ex.get("fiat_buy_incomplete") for ex in exchanges) or any(
+            parse_adapter_id(vid) in {"binance", "gate", "okx"} for vid in missing_accounts
+        )
+        partial_principal = bool(missing_accounts) or any(ex.get("net_principal_incomplete") for ex in exchanges)
         total_principal = round(sum(float(ex["net_principal_usd"]) for ex in exchanges), 2)
         whole_net = round(sum(float(ex["net_pnl_usd"]) for ex in exchanges), 2)
 
@@ -1207,6 +1214,8 @@ class LedgerService:
             "summary": {
                 "total_equity_usd": total_equity,
                 "fiat_buy_usd": total_fiat_buys,
+                "fiat_buy_incomplete": partial_fiat,
+                "net_principal_incomplete": partial_principal,
                 "net_principal_usd": total_principal,
                 "whole_net_pnl_usd": whole_net,
                 "range_whole_net_pnl_usd": range_whole_net,

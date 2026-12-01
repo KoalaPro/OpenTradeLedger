@@ -437,3 +437,18 @@ it('shows recorded fiat purchases alongside net principal before opening the acc
   expect(drawer.getByRole('columnheader', {name: '累计法币买入'})).toBeTruthy()
   expect(drawer.getAllByText('3,210.75')).toHaveLength(2)
 })
+
+it('labels partial purchase totals and the source of incomplete principal wherever they are shown', () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const amounts = { fiat_buy_usd: 17, fiat_buy_incomplete: true, net_principal_incomplete: true }
+  const data = { ...sample, summary: { ...sample.summary, ...amounts },
+    exchanges: [{ ...sample.exchanges[0], ...amounts, net_principal_basis: 'observed_transfers' as const }] }
+  render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
+  const kpi = screen.getByTestId('kpi-equity')
+  expect(within(kpi).getByText('累计法币买入').textContent).toMatch(/17\.00.*数据未齐/)
+  expect(within(kpi).getByText('净投入本金').textContent).toContain('待核实')
+  fireEvent.click(kpi)
+  const drawer = within(screen.getByTestId('equity-drawer'))
+  expect(drawer.getAllByRole('cell', {name: /17\.00.*数据未齐/})).toHaveLength(2)
+  expect(drawer.getByRole('cell', {name: /按已记录充提/})).toBeTruthy()
+})
