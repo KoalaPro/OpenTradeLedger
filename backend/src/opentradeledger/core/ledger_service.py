@@ -1221,6 +1221,7 @@ class LedgerService:
                 "fiat_buy_usd": total_fiat_buys,
                 "fiat_buy_incomplete": partial_fiat,
                 "net_principal_incomplete": partial_principal,
+                "principal_missing_accounts": sorted(missing_accounts),
                 "whole_net_pnl_known": not partial_principal,
                 "net_principal_usd": total_principal,
                 "whole_net_pnl_usd": whole_net,

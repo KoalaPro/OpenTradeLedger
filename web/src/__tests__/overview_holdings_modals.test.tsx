@@ -446,9 +446,29 @@ it('labels partial purchase totals and the source of incomplete principal wherev
   render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
   const kpi = screen.getByTestId('kpi-equity')
   expect(within(kpi).getByText('累计法币买入').textContent).toMatch(/17\.00.*数据未齐/)
-  expect(within(kpi).getByText('净投入本金').textContent).toContain('待核实')
+  expect(within(kpi).getByText('净投入本金').textContent).toContain('流水未齐')
+  expect(screen.getByTestId('kpi-whole-pnl').textContent).toContain('缺少完整的本金流水')
   fireEvent.click(kpi)
   const drawer = within(screen.getByTestId('equity-drawer'))
   expect(drawer.getAllByRole('cell', {name: /17\.00.*数据未齐/})).toHaveLength(2)
   expect(drawer.getByRole('cell', {name: /按已记录充提/})).toBeTruthy()
+})
+
+it('distinguishes a partial PnL subtotal and explains the affected account principal', () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const account = sample.exchanges[0]
+  const data = { ...sample, summary: { ...sample.summary, net_principal_incomplete: true, principal_missing_accounts: ['okx'] },
+    exchanges: [
+      { ...account, net_principal_incomplete: false, net_pnl_usd: -42.25 },
+      { ...account, venue_id: 'easicoin', display_name_zh: '易币', net_principal_usd: 150, net_principal_incomplete: true, net_principal_basis: 'internal_transfer_estimate' as const },
+    ] }
+  render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
+  const pnl = screen.getByTestId('kpi-whole-pnl')
+  expect(pnl.textContent).toContain('部分账户净盈亏')
+  expect(pnl.textContent).toContain('-42.25')
+  expect(pnl.textContent).toContain('1 / 3 个账户')
+  fireEvent.click(pnl)
+  const help = within(screen.getByTestId('principal-verification-help'))
+  expect(help.getByText(/按内部划转估算/)).toBeTruthy()
+  expect(help.getByText(/尚未取得账户数据/)).toBeTruthy()
 })

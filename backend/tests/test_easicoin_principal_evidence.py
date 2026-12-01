@@ -58,7 +58,7 @@ def test_settled_internal_transfers_are_an_estimate(tmp_path):
             transfer("failed", amount="5", transfer_status="failed")]
     card = dashboard(tmp_path, rows)["exchanges"][0]
     assert (card["net_principal_usd"], card["net_pnl_usd"]) == (90, 10)
-    assert card["net_principal_incomplete"] and card["net_principal_basis"] == "equity_estimate"
+    assert card["net_principal_incomplete"] and card["net_principal_basis"] == "internal_transfer_estimate"
 
 
 def test_explicit_deposit_counts_once_across_internal_wallets(tmp_path):

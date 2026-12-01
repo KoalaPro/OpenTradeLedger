@@ -128,6 +128,9 @@ def test_unclassified_gate_credit_does_not_count_as_confirmed_refund_or_buy(tmp_
     ]
     write_venue(store, "gate", rows)
     item = card(store, "gate")
+    assert item["net_principal_unclassified_credits"] == [
+        {"date": "2025-06-15", "amount": "25", "asset": "USDT", "code": "3503"},
+    ]
     assert (item["fiat_buy_usd"], item["net_principal_usd"]) == (100, 75)
     assert item["fiat_buy_incomplete"] is False
     assert item["net_principal_incomplete"] is True

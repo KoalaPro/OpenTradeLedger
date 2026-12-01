@@ -181,7 +181,8 @@ export interface ExchangeSummary {
   net_principal_incomplete?: boolean
   net_principal_unpriced_assets?: string[]
   net_principal_unclassified_codes?: string[]
-  net_principal_basis?: 'observed_transfers' | 'equity_estimate'
+  net_principal_unclassified_credits?: { date: string; amount: string; asset: string; code: string }[]
+  net_principal_basis?: 'observed_transfers' | 'equity_estimate' | 'internal_transfer_estimate'
   net_principal_usd: number
   net_pnl_usd: number
   available_margin_usd: number
@@ -292,6 +293,7 @@ export interface DashboardData {
     fiat_buy_incomplete?: boolean
     net_principal_incomplete?: boolean
     net_principal_usd: number
+    principal_missing_accounts?: string[]
     whole_net_pnl_known?: boolean
     whole_net_pnl_usd: number
     range_whole_net_pnl_usd?: number

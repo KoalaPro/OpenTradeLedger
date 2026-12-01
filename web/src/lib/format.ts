@@ -75,6 +75,16 @@ export function fmtSyncTime(ms: number): string {
   return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
 }
 
+export function partialPrincipalPnl(data: DashboardData) {
+  if (!data.summary.net_principal_incomplete) return null
+  const included = data.exchanges.filter(ex => !ex.net_principal_incomplete && ex.health_status !== 'error')
+  return {
+    amount: included.length ? included.reduce((sum, ex) => sum + ex.net_pnl_usd, 0) : null,
+    count: included.length,
+    total: data.exchanges.length + (data.summary.principal_missing_accounts?.length ?? 0),
+  }
+}
+
 export function pnlTone(value: number): string {
   if (value > 0.0001) return 'txt-pos'
   if (value < -0.0001) return 'txt-neg'

@@ -771,13 +771,13 @@ def _reconcile_easicoin_rebates_and_principal(
         untransferred_rebate = Decimal("0")
 
     ec_observed_rebate_pool_usd = claimed_rebate_transfers_usd + untransferred_rebate
-    principal_basis = "equity_estimate"
     if external_seen:
         ec_principal_usd = external_net
         principal_basis = "observed_transfers"
     else:
         # Internal funding-wallet movements help estimate contributions and rebates.
         # With no usable movements, infer contributed stablecoins from balances and trades.
+        principal_basis = "internal_transfer_estimate" if internal_seen else "equity_estimate"
         trading_principal = internal_net if internal_seen else (
             ec_futures_equity_usd - ec_unrealized_usd - ec_closed_book_sum + ec_spot_usdt_usd
         )

@@ -10,7 +10,7 @@ import { UnderlineTabs } from '../components/UnderlineTabs'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import { collectActiveWarnings, fmtContractQty, fmtPositionRoi, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
+import { collectActiveWarnings, fmtContractQty, fmtPositionRoi, fmtPrice, fmtSignedPct, partialPrincipalPnl, pnlTone } from '../lib/format'
 import type { DashboardData, DashboardWarningItem, ExtensionSubTab, NavPage, SpotHolding } from '../lib/types'
 
 type StockHoldingItem = DashboardData['extensions']['stocks']['holdings'][number]
@@ -78,23 +78,45 @@ export function OverviewPage({
     return <small className="ml-1 text-[var(--warn)]">{text}</small>
   }
   const partialBuy = coverageNote(t('kpi_partial_amount'))
-  const partialPrincipal = coverageNote(t('kpi_unverified_amount'))
+  const subtotal = partialPrincipalPnl(data)
+  const pnlAmount = subtotal ? subtotal.amount : s.whole_net_pnl_usd
+  const affected = data.exchanges.filter(ex => ex.net_principal_incomplete)
+  const includesEstimates = affected.some(ex => ex.net_principal_basis?.endsWith('_estimate'))
+  const partialPrincipal = coverageNote(t(includesEstimates ? 'principal_includes_estimates' : 'principal_partial_records'))
+  const basisLabels = {
+    observed_transfers: 'principal_observed_transfers', equity_estimate: 'principal_equity_estimate',
+    internal_transfer_estimate: 'principal_internal_estimate',
+  } as const
   const principalHelp = s.net_principal_incomplete && (
     <div className="mb-3 px-5 text-[13px] text-[var(--fg-2)]" data-testid="principal-verification-help">
       <strong>{t('principal_verify_title')}</strong>
-      <p className="mt-1">{t('principal_verify_steps')}</p>
       <ul className="mt-1 space-y-1">
-        {data.exchanges.filter(ex => ex.net_principal_incomplete).map(ex => (
+        {affected.map(ex => (
           <li key={ex.venue_id}>
             <strong>{ex.account_label || (locale === 'en' ? ex.display_name : ex.display_name_zh || ex.display_name)}</strong>
-            {' · '}{ex.net_principal_basis === 'equity_estimate' ? t('principal_estimate_help')
-              : ex.net_principal_basis === 'observed_transfers' ? t('principal_observed_help')
-              : t('principal_source_help')}
-            {Boolean(ex.net_principal_unclassified_codes?.length) && <div>{t('principal_unknown_credit')} {ex.net_principal_unclassified_codes?.join(', ')}</div>}
+            {' · '}<span className="sensitive">{cur.money(ex.net_principal_usd)}</span>
+            <div>
+              {ex.net_principal_basis === 'internal_transfer_estimate' && t('principal_internal_help')}
+              {ex.net_principal_basis === 'equity_estimate' && t('principal_estimate_help')}
+              {ex.net_principal_basis === 'observed_transfers' && t(ex.adapter_id === 'mexc' ? 'principal_mexc_help' : 'principal_observed_help')}
+              {!ex.net_principal_basis && !ex.net_principal_unclassified_codes?.length && !ex.net_principal_unpriced_assets?.length && t('principal_source_help')}
+            </div>
+            {Boolean(ex.net_principal_unclassified_codes?.length) && <div>
+              {t('principal_unknown_credit')}
+              {ex.net_principal_unclassified_credits?.length ? <ul>
+                {ex.net_principal_unclassified_credits.map((credit, i) => <li key={i}>
+                  {credit.date} · <span className="sensitive">+{credit.amount} {credit.asset}</span> · {locale === 'en' ? 'Code' : '流水代码'} {credit.code}
+                </li>)}
+              </ul> : ex.net_principal_unclassified_codes?.join(', ')}
+            </div>}
             {Boolean(ex.net_principal_unpriced_assets?.length) && <div>{t('principal_missing_prices')} {ex.net_principal_unpriced_assets?.join(', ')}</div>}
             {ex.warnings?.length ? <div className="break-words">{ex.warnings.join(' · ')}</div> : null}
           </li>
         ))}
+        {s.principal_missing_accounts?.map(id => {
+          const warning = data.warnings?.find(item => item.venue_id === id)
+          return <li key={id}><strong>{(locale === 'en' ? warning?.display_name : warning?.display_name_zh) || id}</strong> · {t('principal_no_account')}</li>
+        })}
       </ul>
     </div>
   )
@@ -244,7 +266,7 @@ export function OverviewPage({
 
         <KpiCard
           testId="kpi-whole-pnl"
-          label={t('kpi_whole_pnl')}
+          label={t(subtotal?.amount != null ? 'kpi_partial_pnl' : 'kpi_whole_pnl')}
           badge={
             <span className="text-[12px] font-medium text-[var(--accent)]">
               {t('kpi_reconcile_btn')} ↗
@@ -252,11 +274,11 @@ export function OverviewPage({
           }
           active={showReconcile}
           onClick={() => setOpenModal(d => (d === 'reconcile' ? null : 'reconcile'))}
-          value={s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(s.whole_net_pnl_usd)}
-          valueClass={pnlTone(s.whole_net_pnl_usd)}
+          value={pnlAmount == null ? '—' : cur.signedMoney(pnlAmount)}
+          valueClass={pnlTone(pnlAmount ?? 0)}
           sub={
             <span>
-              {s.net_principal_incomplete ? t('kpi_partial_principal_hint') : data.reconciliation.residual_verified === false ? t('kpi_history_incomplete') : Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
+              {subtotal ? (subtotal.count ? `${subtotal.count} / ${subtotal.total} ${t('principal_coverage_count')}` : t('kpi_partial_principal_hint')) : data.reconciliation.residual_verified === false ? t('kpi_history_incomplete') : Math.abs(data.reconciliation.residual_usd) < 0.01 ? (
                 t('kpi_reconciled_zero')
               ) : (
                 <span className="text-[var(--warn)] font-medium whitespace-nowrap">
@@ -461,8 +483,8 @@ export function OverviewPage({
                     <td className="text-right whitespace-nowrap text-[var(--fg-2)] sensitive">
                       {cur.plainMoney(ex.net_principal_usd)}
                       {ex.net_principal_incomplete && (ex.net_principal_basis
-                        ? coverageNote(t(ex.net_principal_basis === 'observed_transfers' ? 'principal_observed_transfers' : 'principal_equity_estimate'))
-                        : partialPrincipal)}
+                        ? coverageNote(t(basisLabels[ex.net_principal_basis]))
+                        : coverageNote(t('principal_partial_records')))}
                     </td>
                     <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(ex.net_pnl_usd)}`}>
                       {ex.net_principal_incomplete ? '—' : cur.signedPlainMoney(ex.net_pnl_usd)}

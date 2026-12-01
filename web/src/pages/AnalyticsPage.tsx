@@ -9,7 +9,7 @@ import { UnderlineTabs } from '../components/UnderlineTabs'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import { fmtSignedPct, pnlTone } from '../lib/format'
+import { fmtSignedPct, partialPrincipalPnl, pnlTone } from '../lib/format'
 import type { DashboardData, UserSettings } from '../lib/types'
 
 export function AnalyticsPage({
@@ -64,6 +64,8 @@ export function AnalyticsPage({
   const s = data.summary
   const activeWholePnl = rangeKey === 'all' ? s.whole_net_pnl_usd : (s.range_whole_net_pnl_usd ?? s.whole_net_pnl_usd)
   const activeWholeRoi = rangeKey === 'all' ? s.whole_roi_pct : (s.range_whole_roi_pct ?? s.whole_roi_pct)
+  const subtotal = rangeKey === 'all' ? partialPrincipalPnl(data) : null
+  const pnlAmount = subtotal ? subtotal.amount : activeWholePnl
   const activeBusinessItems =
     rangeKey === 'all' ? data.reconciliation.items : (data.reconciliation.range_items ?? data.reconciliation.items)
   const ddAbs = Math.abs(Number(s.max_drawdown_usd) || 0)
@@ -307,10 +309,11 @@ export function AnalyticsPage({
       {/* Flush 4-Column Horizontal Ledger Strip */}
       <section className="otl-ledger-strip otl-kpi-grid">
         <KpiCard
-          label={t('kpi_whole_pnl')}
-          value={rangeKey === 'all' && s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(activeWholePnl)}
-          valueClass={pnlTone(activeWholePnl)}
-          sub={s.net_principal_incomplete ? t('kpi_partial_principal_hint') : fmtSignedPct(activeWholeRoi)}
+          label={t(subtotal?.amount != null ? 'kpi_partial_pnl' : 'kpi_whole_pnl')}
+          value={pnlAmount == null ? '—' : cur.signedMoney(pnlAmount)}
+          valueClass={pnlTone(pnlAmount ?? 0)}
+          sub={subtotal?.count ? `${subtotal.count} / ${subtotal.total} ${t('principal_coverage_count')}`
+            : subtotal ? t('kpi_partial_principal_hint') : s.net_principal_incomplete ? t('principal_partial_records') : fmtSignedPct(activeWholeRoi)}
         />
         <KpiCard
           label={t('kpi_futures_pnl')}
@@ -345,9 +348,9 @@ export function AnalyticsPage({
               <h2 className="t-h2">{t('an_curve_title')}</h2>
               <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('ov_curve_sub')}</p>
             </div>
-            <span className={`t-h1 sensitive whitespace-nowrap ${pnlTone(activeWholePnl)}`}>
-              {rangeKey === 'all' && s.net_principal_incomplete ? t('kpi_unverified_amount') : cur.signedMoney(activeWholePnl)}
-            </span>
+            {!subtotal && <span className={`t-h1 sensitive whitespace-nowrap ${pnlTone(activeWholePnl)}`}>
+              {cur.signedMoney(activeWholePnl)}
+            </span>}
           </div>
           <EquityChart points={data.equity_curve} height={238} />
         </div>
