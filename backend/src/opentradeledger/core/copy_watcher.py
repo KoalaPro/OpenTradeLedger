@@ -58,6 +58,8 @@ _BJ_TZ = timezone(timedelta(hours=8))
 
 WATCHER_META_KEY = "copy_watcher_state_v1"
 ORDER_HISTORY_WINDOW_MS = 14 * 86_400_000
+_HISTORY_POST_MIN_INTERVAL_SEC = 2.6
+_HISTORY_BUSY_BACKOFF_SECS = (2.8, 4.5, 6.5)
 
 DEFAULT_HTTP_HEADERS = {
     "Accept": "application/json",
@@ -342,6 +344,7 @@ class PublicCopyWatcherClient:
         self.web_base_url = web_base_url.rstrip("/")
         self.fapi_base_url = fapi_base_url.rstrip("/")
         self._owns_client = client is None
+        self._last_history_post_mono: dict[str, float] = {}
         clean_proxy = (proxy_url or "").strip() or None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(8.0, connect=4.5),
@@ -481,12 +484,22 @@ class PublicCopyWatcherClient:
     async def _history_page(self, path: str, query: dict[str, Any]) -> tuple[list, int | None]:
         endpoint = path.rsplit("/", 1)[-1]
         pid = query["portfolioId"]
-        for attempt in range(2):
+        backoffs = _HISTORY_BUSY_BACKOFF_SECS if self._owns_client else (0.0,)
+        max_attempts = 1 + len(backoffs)
+        for attempt in range(max_attempts):
+            if self._owns_client:
+                last_mono = self._last_history_post_mono.get(path, 0.0)
+                if last_mono > 0.0:
+                    wait_s = _HISTORY_POST_MIN_INTERVAL_SEC - (time.monotonic() - last_mono)
+                    if wait_s > 0.0:
+                        await asyncio.sleep(wait_s)
             response = await self._public_post(f"{self.web_base_url}{path}", query)
+            if self._owns_client:
+                self._last_history_post_mono[path] = time.monotonic()
             if response.status_code in {429, 500, 502, 503, 504}:
-                if attempt == 0:
+                if attempt + 1 < max_attempts:
                     if self._owns_client:
-                        await asyncio.sleep(0.35)
+                        await asyncio.sleep(backoffs[attempt])
                     continue
                 raise CopyWatcherError(f"Binance {endpoint} HTTP {response.status_code} for {pid}")
             if response.status_code != 200:
@@ -497,9 +510,9 @@ class PublicCopyWatcherClient:
                 raise CopyWatcherError(f"Binance {endpoint} returned invalid JSON for {pid}") from exc
             code = str(payload.get("code") or "").strip() if isinstance(payload, Mapping) else ""
             if code in {"11012005", "-1003", "429"}:
-                if attempt == 0:
+                if attempt + 1 < max_attempts:
                     if self._owns_client:
-                        await asyncio.sleep(0.35)
+                        await asyncio.sleep(backoffs[attempt])
                     continue
                 msg = str(payload.get("message") or payload.get("msg") or "system is currently busy").strip()
                 raise CopyWatcherError(f"Binance {endpoint} busy (code={code}): {msg}")
