@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { useCurrency } from '../lib/currency'
-import { pnlTone } from '../lib/format'
+import { beijingDateTime, pnlTone } from '../lib/format'
 import type { CopyWatcherTargetItem } from '../lib/types'
 
 function beijingTime(ms: number) {
-  return new Date(ms + 8 * 3600_000).toISOString().slice(5, 19).replace('T', ' ')
+  return beijingDateTime(ms).slice(5)
 }
 
 const quantity = new Intl.NumberFormat('en-US', {maximumFractionDigits: 12})
@@ -54,6 +54,7 @@ export function WatcherClosedPositions({ item, isZh }: { item: CopyWatcherTarget
               <b className="text-[13px]">{position.symbol}</b>{' '}
               <span className="text-[12px] text-[var(--fg-2)]">
                 {position.side === 'LONG' ? (isZh ? '平多' : 'Close long') : position.side === 'SHORT' ? (isZh ? '平空' : 'Close short') : (isZh ? '已平仓' : 'Closed')}
+                {position.leverage != null && <span className="sensitive"> · {isZh ? '杠杆' : 'Leverage'} {position.leverage}×</span>}
               </span>
               <span className="block text-[11px] text-[var(--fg-3)]">
                 {beijingTime(position.closed_at_ms)} · {isZh ? `${position.orders.length} 笔订单` : `${position.orders.length} orders`}

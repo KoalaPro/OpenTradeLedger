@@ -1,6 +1,7 @@
 """Match a single lead portfolio's public exit orders to settled positions."""
 
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from itertools import chain
 from typing import Any
@@ -28,7 +29,7 @@ def close_summary(receipts: list, orders: list, start: int, end: int) -> dict:
         symbol = str(row.get("symbol") or "").upper()
         side = str(row.get("side") or "").upper()
         closed = int(row.get("closed") or row.get("updateTime") or 0)
-        if not symbol or not (0 < closed and start <= closed <= end):
+        if not symbol or not 0 < closed <= end:
             continue
         opened = int(row.get("opened") or 0)
         identity = str(row.get("positionId") or f"{side}:{opened}:{closed}")
@@ -39,10 +40,20 @@ def close_summary(receipts: list, orders: list, start: int, end: int) -> dict:
 
     exits = defaultdict(list)
     positions = []
+    prior_samples = {}
     total = Decimal(0)
     total_known = True
     for (symbol, identity), (_, row, opened, closed) in settled.items():
         side = str(row.get("side") or "").upper()
+        lev = _number(row.get("leverage"))
+        leverage = int(lev) if lev is not None and lev >= 1 and lev.is_integer() else None
+        if closed < start:
+            # Older rows can be present on the last page. Keep one reference per side
+            # without including that historical position in the displayed period's PnL.
+            key = symbol, side
+            if leverage and side in ("LONG", "SHORT") and closed > prior_samples.get(key, {}).get("closed_at_ms", 0):
+                prior_samples[key] = {"symbol": symbol, "side": side, "closed_at_ms": closed, "leverage": leverage}
+            continue
         pnl = _decimal(row.get("closingPnl"))
         if pnl is None:
             total_known = False
@@ -51,7 +62,7 @@ def close_summary(receipts: list, orders: list, start: int, end: int) -> dict:
         position = {
             "id": identity, "symbol": symbol, "side": side, "closed_at_ms": closed,
             "qty": _number(row.get("closedVolume")), "avg_close_price": _number(row.get("avgClosePrice")),
-            "pnl_usd": float(pnl) if pnl is not None else None, "orders": [], "orders_complete": False,
+            "leverage": leverage, "pnl_usd": float(pnl) if pnl is not None else None, "orders": [], "orders_complete": False,
         }
         positions.append(position)
         if side in ("LONG", "SHORT"):
@@ -60,8 +71,11 @@ def close_summary(receipts: list, orders: list, start: int, end: int) -> dict:
     # An identified order can appear more than once. Anonymous orders in the same
     # millisecond can be separate executions and must retain their multiplicity.
     identified = {}
+    summary = {"pnl_usd": float(total) if total_known else None, "positions": positions}
+    if prior_samples:
+        summary["prior_leverage_samples"] = list(prior_samples.values())
     if not positions:
-        return {"pnl_usd": 0, "positions": []}
+        return summary
     anonymous = []
     for order in orders:
         if not isinstance(order, dict):
@@ -105,4 +119,46 @@ def close_summary(receipts: list, orders: list, start: int, end: int) -> dict:
             pos["orders_complete"] = expected is not None and expected > 0 and observed == expected
             pos["orders"].sort(key=lambda o: o["at_ms"], reverse=True)
     positions.sort(key=lambda p: (p["closed_at_ms"], p["symbol"], p["id"]), reverse=True)
-    return {"pnl_usd": float(total) if total_known else None, "positions": positions}
+    return summary
+
+
+def _entry_time_ms(position: dict, snapshot_ms: int) -> int:
+    if position.get("opened_at_ms"):
+        return position["opened_at_ms"]
+    # Older snapshots stored the inferred entry in Beijing time without its year.
+    if not snapshot_ms or not position.get("opened_at_bj"):
+        return 0
+    zone = timezone(timedelta(hours=8))
+    observed = datetime.fromtimestamp(snapshot_ms / 1000, zone)
+    for year in (observed.year, observed.year - 1):
+        try:
+            entry = datetime.strptime(f"{year}-{position['opened_at_bj']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone)
+        except ValueError:
+            continue
+        if entry <= observed:
+            return int(entry.timestamp()) * 1000
+    return 0
+
+
+def positions_with_leverage_estimates(snapshot: dict) -> list[dict]:
+    """Use only this trader's settled positions, as known before the inferred entry."""
+    history = snapshot.get("close_summary") or {}
+    samples = defaultdict(list)
+    for row in chain(history.get("positions", []), history.get("prior_leverage_samples", [])):
+        if row.get("leverage") and row.get("side") in ("LONG", "SHORT"):
+            samples[row["symbol"]].append(row)
+    disclosed = {(row["symbol"], row["position_side"]) for row in snapshot.get("public_position_leverages") or []}
+    positions = []
+    for position in snapshot.get("inferred_positions") or []:
+        symbol, side = position["symbol"], position["position_side"]
+        if (symbol, side) not in disclosed:
+            cutoff = _entry_time_ms(position, snapshot.get("trade_updated_at_ms", 0))
+            eligible = (row for row in samples[symbol] if row["closed_at_ms"] <= cutoff)
+            reference = max(eligible, key=lambda row: (row["side"] == side, row["closed_at_ms"]), default=None)
+            if reference:
+                estimate = {
+                    "value": reference["leverage"], "side": reference["side"], "closed_at_ms": reference["closed_at_ms"],
+                }
+                position = {**position, "leverage_estimate": estimate}
+        positions.append(position)
+    return positions

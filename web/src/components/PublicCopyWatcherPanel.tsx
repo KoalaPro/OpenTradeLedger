@@ -11,7 +11,7 @@ import {
 import { useI18n } from '../i18n'
 import { api, ApiError } from '../lib/api'
 import { useCurrency } from '../lib/currency'
-import { fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
+import { beijingDateTime, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
 import { WatcherClosedPositions } from './WatcherClosedPositions'
@@ -19,6 +19,25 @@ import { InstrumentMark } from './InstrumentMark'
 
 interface PublicCopyWatcherPanelProps {
   onGoConfigureBark?: () => void
+}
+
+type WatcherPosition = { symbol: string; position_side: string; inferred?: CopyWatcherInferredPosition } &
+  Partial<Pick<NonNullable<CopyWatcherTargetItem['public_position_leverages']>[number], 'leverage' | 'basis'>>
+
+function WatcherLeverage({ pos, isZh }: { pos: WatcherPosition; isZh: boolean }) {
+  if (pos.leverage != null && !pos.basis) {
+    return <>{isZh ? '公开杠杆' : 'Disclosed leverage'} <span className="sensitive">{pos.leverage}×</span></>
+  }
+  const history = pos.inferred?.leverage_estimate
+  const value = pos.leverage ?? history?.value
+  if (value == null) return <>{isZh ? '杠杆未公开 · 暂无同合约参考' : 'Leverage undisclosed · No contract reference'}</>
+  let source = isZh ? '按该仓位初始保证金' : 'From position initial margin'
+  if (pos.leverage == null && history) {
+    const date = beijingDateTime(history.closed_at_ms).slice(0, 16)
+    const side = history.side === 'LONG' ? (isZh ? '平多' : 'long close') : (isZh ? '平空' : 'short close')
+    source = isZh ? `参考 ${date} ${side}（北京时间）` : `Based on ${date} ${side} (UTC+8)`
+  }
+  return <>{isZh ? '推算杠杆' : 'Estimated leverage'} <b className="sensitive">≈{value}×</b> <small>{source}</small></>
 }
 
 export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherPanelProps) {
@@ -608,9 +627,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
           {items.map(item => {
             const showOrders = Boolean(expandedOrders[item.portfolio_id])
             const idTail = item.portfolio_id.slice(-6)
-            const positions = new Map<string, {
-              symbol: string; position_side: string; inferred?: CopyWatcherInferredPosition; leverage?: number
-            }>()
+            const positions = new Map<string, WatcherPosition>()
             for (const p of item.inferred_positions) {
               positions.set(`${p.symbol}:${p.position_side}`, { symbol: p.symbol, position_side: p.position_side, inferred: p })
             }
@@ -860,7 +877,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                                 </span>
                               </>}
                               <span className="text-[var(--fg-3)]">
-                                {isZh ? '杠杆' : 'Leverage'} <span className="sensitive">{pos.leverage == null ? (isZh ? '未公开' : 'Not disclosed') : `${pos.leverage}×`}</span>
+                                <WatcherLeverage pos={pos} isZh={isZh} />
                               </span>
                               {pos.inferred && pos.inferred.mark_price > 0 && (
                                 <b className={`sensitive ${pnlTone(pos.inferred.unrealized_pnl_usd)}`}>
@@ -872,7 +889,6 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                         ) : (
                           <span className="inline-flex items-center gap-2 flex-wrap text-[var(--fg-3)]">
                             <span>{isZh ? '暂无可展示的推算持仓' : 'No inferred positions to display'}</span>
-                            <span>{isZh ? '杠杆 未公开' : 'Leverage Not disclosed'}</span>
                             {item.recent_orders[0] && (
                               <>
                                 <span>· {isZh ? '最近动作：' : 'Last: '}</span>

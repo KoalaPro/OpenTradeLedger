@@ -220,12 +220,30 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(card.textContent).toMatch(/BTCUSDT空.*杠杆.*7×/)
   })
 
+  it('distinguishes disclosed, margin-derived and previous-close leverage on the same watch card', async () => {
+    const pos = { position_side: 'LONG', qty: 1, avg_entry_price: 10, notional_usd: 10, mark_price: 0,
+      leverage_estimate: { value: 15, side: 'SHORT', closed_at_ms: Date.UTC(2026, 0, 1, 16, 5) } }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      channels: {}, items: [{ portfolio_id: 'sample', nickname: 'Sample', enabled: true, recent_orders: [],
+        inferred_positions: [{ ...pos, symbol: 'ETHUSDT' }, { ...pos, symbol: 'BTCUSDT' }],
+        public_position_leverages: [{ symbol: 'BTCUSDT', position_side: 'LONG', leverage: 3 },
+          { symbol: 'SOLUSDT', position_side: 'SHORT', leverage: 4, basis: 'position_initial_margin' }] }],
+    })))
+    render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
+      <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
+    </CurrencyProvider></I18nProvider>)
+    const card = await screen.findByTestId('watcher-card-sample')
+    expect(card.textContent).toMatch(/ETHUSDT多.*推算杠杆 ≈15× 参考 2026-01-02 00:05 平空/)
+    expect(card.textContent).toMatch(/BTCUSDT多.*公开杠杆 3×/)
+    expect(card.textContent).toMatch(/SOLUSDT空.*推算杠杆 ≈4× 按该仓位初始保证金/)
+  })
+
   it('keeps two trader histories independent when both closed the same contract', async () => {
     const trader = (id: string, name: string, settled: number) => ({
       portfolio_id: id, nickname: name, enabled: true, inferred_positions: [], recent_orders: [],
       close_summary: { pnl_usd: settled, positions: [{
         id: 'shared-id', symbol: 'ABCUSDT', side: 'LONG', closed_at_ms: 1700000001000, qty: 1,
-        avg_close_price: 110, pnl_usd: settled, orders_complete: false,
+        avg_close_price: 110, leverage: 8, pnl_usd: settled, orders_complete: false,
         orders: [{ at_ms: 1700000000000, qty: 0.4, price: 110, pnl_usd: null }],
       }] },
     })
@@ -237,6 +255,7 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     </CurrencyProvider></I18nProvider>)
     const first = await screen.findByRole('article', { name: 'First' })
     const second = screen.getByRole('article', { name: 'Second' })
+    expect(first.querySelector('summary')?.textContent).toContain('杠杆 8×')
     for (const [card, name] of [[first, 'First'], [second, 'Second']] as const) {
       expect(screen.getAllByRole('heading', { name })).toHaveLength(1)
       expect(card.querySelector('dl')?.textContent).toContain('带单保证金余额')

@@ -29,7 +29,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from opentradeledger.config import NotificationSettings
-from opentradeledger.core.copy_watcher_closes import close_summary
+from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
 from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
@@ -164,6 +164,7 @@ class InferredOpenPosition:
     unrealized_roi_pct: float
     opened_at_bj: str
     last_action_bj: str
+    opened_at_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -458,12 +459,22 @@ class PublicCopyWatcherClient:
             leverage = _public_number(row.get("leverage"))
             symbol = str(row.get("symbol") or "").strip().upper()
             side = str(row.get("positionSide") or "").upper()
-            if not symbol or not amount or leverage is None or leverage <= 0:
+            if not symbol or not amount:
                 continue
+            basis = {}
+            if leverage is None or leverage <= 0:
+                notional = _public_number(row.get("notional"))
+                margin = _public_number(row.get("positionInitialMargin"))
+                if not notional or margin is None or margin <= 0:
+                    continue
+                leverage = round(abs(notional) / margin, 2)
+                if not math.isfinite(leverage) or leverage < 1:
+                    continue
+                basis = {"basis": "position_initial_margin"}
             if side == "BOTH":
                 side = "LONG" if amount > 0 else "SHORT"
             if side in ("LONG", "SHORT"):
-                positions.append({"symbol": symbol, "position_side": side, "leverage": leverage})
+                positions.append({"symbol": symbol, "position_side": side, "leverage": leverage, **basis})
         return positions
 
     async def fetch_slot_snapshot(self, portfolio_id: str, *, refresh_positions: bool = True) -> PortfolioSlotSnapshot:
@@ -797,6 +808,7 @@ class PublicCopyWatcherClient:
                     mark_price=round(mark, 6),
                     unrealized_pnl_usd=round(upnl, 2),
                     unrealized_roi_pct=round(uroi, 2),
+                    opened_at_ms=int(opened_ms),
                     opened_at_bj=_fmt_bj_ms(int(opened_ms)),
                     last_action_bj=_fmt_bj_ms(int(last_ms)),
                 )
@@ -1211,7 +1223,7 @@ class CopyWatcherService:
                     "uncertain_symbols": cached.get("uncertain_symbols", []),
                     "pending_alert_count": (int(bool(cached.get("slot_pending"))) + len(cached.get("pending_trades", [])))
                                            if destination and destination == cached.get("pending_destination") else 0,
-                    "inferred_positions": list(cached.get("inferred_positions") or []),
+                    "inferred_positions": positions_with_leverage_estimates(cached),
                     "recent_orders": list(cached.get("recent_orders") or []),
                     "close_summary": cached.get("close_summary"),
                     "probe_error": str(cached.get("probe_error") or ""),

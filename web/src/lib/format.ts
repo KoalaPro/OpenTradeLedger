@@ -85,6 +85,10 @@ export function partialPrincipalPnl(data: DashboardData) {
   }
 }
 
+export function beijingDateTime(ms: number): string {
+  return new Date(ms + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ')
+}
+
 export function pnlTone(value: number): string {
   if (value > 0.0001) return 'txt-pos'
   if (value < -0.0001) return 'txt-neg'

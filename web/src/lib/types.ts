@@ -547,6 +547,7 @@ export interface DashboardData {
 }
 
 export interface CopyWatcherInferredPosition {
+  leverage_estimate?: { value: number; side: string; closed_at_ms: number }
   symbol: string
   position_side: 'LONG' | 'SHORT' | string
   side_zh: string
@@ -575,6 +576,7 @@ export interface CopyWatcherOrderItem {
 }
 
 export interface CopyWatcherClosedPosition {
+  leverage?: number | null
   id: string
   symbol: string
   side: string
@@ -604,7 +606,7 @@ export interface CopyWatcherTargetItem {
   copier_assets_usd?: number | null
   leverage_lookup_failed?: boolean
   lead_margin_balance_usd?: number | null
-  public_position_leverages?: { symbol: string; position_side: string; leverage: number }[]
+  public_position_leverages?: { symbol: string; position_side: string; leverage: number; basis?: 'position_initial_margin' }[]
   profit_sharing_rate: string
   lead_url: string
   app_deeplink: string

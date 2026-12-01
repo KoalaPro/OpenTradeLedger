@@ -770,3 +770,58 @@ def test_mobile_share_resolves_before_saving_targets(feed, status):
         assert not feed.pushes
 
     asyncio.run(scenario())
+
+
+def test_hidden_leverage_uses_own_same_contract_closes_without_changing_pnl(feed):
+    t = feed.at
+    old = t - 30 * 86400000
+
+    def close(ref, side, at, lev):
+        return dict(positionId=ref, symbol="BTCUSDT", side=side, status="All Closed",
+                    opened=at - 2000, closed=at, updateTime=at, leverage=lev, closingPnl="1")
+
+    feed.orders[A] = [fill(t)]
+    feed.closed_positions[A] = [close("old", "Long", old, "8"), close("near", "Short", t-10, "30")]
+    feed.closed_positions[B] = [close("other-account", "Long", t-20, "60")]
+    feed.add(A + "," + B)
+    feed.restart()
+    r = feed.service.get_status()["items"]
+    items = {a["portfolio_id"]: a for a in r}
+    estimate = items[A]["inferred_positions"][0]["leverage_estimate"]
+    assert (estimate["value"], estimate["side"], estimate["closed_at_ms"]) == (8, "LONG", old)
+    assert items[B]["inferred_positions"][0]["leverage_estimate"]["value"] == 60
+    history = items[A]["close_summary"]
+    assert history["pnl_usd"] == 1 and len(history["positions"]) == 1
+    assert history["positions"][0]["leverage"] == 30
+    feed.closed_positions[A] = [close("near", "Short", t-10, "30"), close("newer", "Short", t+200, "77")]
+    assert feed.poll()[A]["inferred_positions"][0]["leverage_estimate"]["value"] == 30
+    feed.closed_positions[A] = [close("bad", "Long", t-20, "NaN")]
+    assert not feed.poll()[A]["inferred_positions"][0].get("leverage_estimate")
+
+
+def test_live_position_margin_precedes_historical_estimate(feed):
+    feed.portfolio_data = {"positionShow": True, "marginBalance": "700"}
+    feed.public_positions = [{"symbol": "BTCUSDT", "positionSide": "LONG", "positionAmount": "1",
+                             "notional": "4000", "positionInitialMargin": "200"}]
+    feed.add()
+    row = feed.poll()[A]["public_position_leverages"][0]
+    assert (row["leverage"], row["basis"]) == (20, "position_initial_margin")
+    feed.public_positions[0]["leverage"] = "9"
+    row = feed.poll()[A]["public_position_leverages"][0]
+    assert row["leverage"] == 9 and "basis" not in row
+    feed.public_positions[0].update(leverage=None, positionInitialMargin="0", initialMargin="200", isolatedWallet="200")
+    assert not feed.poll()[A]["public_position_leverages"]
+
+
+def test_pre_upgrade_position_uses_entry_before_new_year_for_leverage():
+    from datetime import datetime, timezone
+    from opentradeledger.core.copy_watcher_closes import positions_with_leverage_estimates
+
+    def ms(day):
+        return int(datetime(2026, 12, day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    pos = {"symbol": "ETHUSDT", "position_side": "SHORT", "opened_at_bj": "12-30 09:00:00"}
+    ref = {"symbol": "ETHUSDT", "side": "SHORT", "leverage": 5, "closed_at_ms": ms(29)}
+    snapshot = {"inferred_positions": [pos], "trade_updated_at_ms": ms(31) + 86400000,
+                "close_summary": {"positions": [ref, {**ref, "leverage": 9, "closed_at_ms": ms(31)}]}}
+    assert positions_with_leverage_estimates(snapshot)[0]["leverage_estimate"]["value"] == 5
