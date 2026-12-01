@@ -825,3 +825,12 @@ def test_pre_upgrade_position_uses_entry_before_new_year_for_leverage():
     snapshot = {"inferred_positions": [pos], "trade_updated_at_ms": ms(31) + 86400000,
                 "close_summary": {"positions": [ref, {**ref, "leverage": 9, "closed_at_ms": ms(31)}]}}
     assert positions_with_leverage_estimates(snapshot)[0]["leverage_estimate"]["value"] == 5
+
+
+def test_inferred_pnl_retains_subcent_precision_for_margin_return(feed):
+    feed.orders[A] = [fill(feed.at, qty="0.1", avgPrice="100.01234")]
+    feed.mark_price = "100.05"
+    feed.add()
+    p = feed.poll()[A]["inferred_positions"][0]
+    assert p["unrealized_pnl_usd"] == pytest.approx(0.003766)
+    assert p["notional_usd"] == pytest.approx(10.001234)

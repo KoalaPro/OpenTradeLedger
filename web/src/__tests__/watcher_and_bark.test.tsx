@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nProvider } from '../i18n'
 import { CurrencyProvider, DEFAULT_FX } from '../lib/currency'
 import { ExtensionsPage } from '../pages/ExtensionsPage'
@@ -236,6 +236,35 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(card.textContent).toMatch(/ETHUSDT多.*推算杠杆 ≈15× 参考 2026-01-02 00:05 平空/)
     expect(card.textContent).toMatch(/BTCUSDT多.*公开杠杆 3×/)
     expect(card.textContent).toMatch(/SOLUSDT空.*推算杠杆 ≈4× 按该仓位初始保证金/)
+  })
+
+  it('uses the displayed leverage once for margin return, keeping the PnL amount in currency', async () => {
+    const sample = { position_side: 'LONG', qty: 10, avg_entry_price: 100, mark_price: 101.234,
+      notional_usd: 1000, unrealized_pnl_usd: 12.34, unrealized_roi_pct: 1.23 }
+    const historical = { value: 20, side: 'LONG', closed_at_ms: 1700000000000 }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      channels: {}, items: [{ portfolio_id: 'margin-test', nickname: 'ROI sample', enabled: true, recent_orders: [],
+        inferred_positions: [
+          { ...sample, symbol: 'ETHUSDT', leverage_estimate: historical },
+          { ...sample, symbol: 'BTCUSDT', position_side: 'SHORT', unrealized_pnl_usd: -12.34, unrealized_roi_pct: -1.23, leverage_estimate: historical },
+          { ...sample, symbol: 'SOLUSDT' }, { ...sample, symbol: 'ADAUSDT' },
+          { ...sample, symbol: 'DOGEUSDT', mark_price: 0 },
+          { ...sample, symbol: 'BNBUSDT', notional_usd: 0 },
+        ], public_position_leverages: [{ symbol: 'BTCUSDT', position_side: 'SHORT', leverage: 5 },
+          { symbol: 'SOLUSDT', position_side: 'LONG', leverage: 2, basis: 'position_initial_margin' }] }],
+    })))
+    render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
+      <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
+    </CurrencyProvider></I18nProvider>)
+    const card = await screen.findByTestId('watcher-card-margin-test')
+    const row = (symbol: string) => within(card).getByText(symbol, { selector: 'b' }).parentElement?.textContent
+    expect(row('ETHUSDT')).toMatch(/推算浮盈亏 \+12\.34 U.*保证金收益率 ≈\+24\.68%/)
+    expect(row('BTCUSDT')).toMatch(/推算浮盈亏 -12\.34 U.*保证金收益率 ≈-6\.17%/)
+    expect(row('SOLUSDT')).toContain('保证金收益率 ≈+2.47%')
+    expect(row('ADAUSDT')).toContain('名义仓位收益率 +1.23%')
+    expect(row('DOGEUSDT')).not.toContain('浮盈亏')
+    expect(row('BNBUSDT')).not.toContain('收益率')
+    expect(card.textContent).not.toContain('未计杠杆')
   })
 
   it('keeps two trader histories independent when both closed the same contract', async () => {

@@ -24,13 +24,18 @@ interface PublicCopyWatcherPanelProps {
 type WatcherPosition = { symbol: string; position_side: string; inferred?: CopyWatcherInferredPosition } &
   Partial<Pick<NonNullable<CopyWatcherTargetItem['public_position_leverages']>[number], 'leverage' | 'basis'>>
 
+function positionLeverage(pos: WatcherPosition) {
+  const value = pos.leverage ?? pos.inferred?.leverage_estimate?.value
+  return value != null && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 function WatcherLeverage({ pos, isZh }: { pos: WatcherPosition; isZh: boolean }) {
+  const value = positionLeverage(pos)
+  if (value == null) return <>{isZh ? '杠杆未公开 · 暂无同合约参考' : 'Leverage undisclosed · No contract reference'}</>
   if (pos.leverage != null && !pos.basis) {
-    return <>{isZh ? '公开杠杆' : 'Disclosed leverage'} <span className="sensitive">{pos.leverage}×</span></>
+    return <>{isZh ? '公开杠杆' : 'Disclosed leverage'} <span className="sensitive">{value}×</span></>
   }
   const history = pos.inferred?.leverage_estimate
-  const value = pos.leverage ?? history?.value
-  if (value == null) return <>{isZh ? '杠杆未公开 · 暂无同合约参考' : 'Leverage undisclosed · No contract reference'}</>
   let source = isZh ? '按该仓位初始保证金' : 'From position initial margin'
   if (pos.leverage == null && history) {
     const date = beijingDateTime(history.closed_at_ms).slice(0, 16)
@@ -38,6 +43,26 @@ function WatcherLeverage({ pos, isZh }: { pos: WatcherPosition; isZh: boolean })
     source = isZh ? `参考 ${date} ${side}（北京时间）` : `Based on ${date} ${side} (UTC+8)`
   }
   return <>{isZh ? '推算杠杆' : 'Estimated leverage'} <b className="sensitive">≈{value}×</b> <small>{source}</small></>
+}
+
+function WatcherPnl({ pos, isZh }: { pos: WatcherPosition; isZh: boolean }) {
+  const cur = useCurrency()
+  const p = pos.inferred
+  if (!p || !(p.mark_price > 0) || !Number.isFinite(p.unrealized_pnl_usd)) return null
+  const leverage = positionLeverage(pos)
+  const notionalReturn = p.unrealized_pnl_usd / p.notional_usd * 100
+  return (
+    <b className={`sensitive ${pnlTone(p.unrealized_pnl_usd)}`}>
+      {isZh ? '推算浮盈亏' : 'Estimated PnL'} {cur.signedMoney(p.unrealized_pnl_usd)}
+      {p.notional_usd > 0 && Number.isFinite(notionalReturn) && (
+        leverage == null
+          ? <> · {isZh ? '名义仓位收益率' : 'Return on entry notional'} {fmtSignedPct(notionalReturn)}</>
+          : <span title={isZh ? '浮盈亏除以估算的开仓保证金，开仓保证金按开仓名义价值除以本行杠杆计算。' : 'PnL divided by estimated entry margin (entry notional divided by the leverage shown).'}>
+              {' · '}{isZh ? '保证金收益率' : 'Return on margin'} ≈{fmtSignedPct(notionalReturn * leverage)}
+            </span>
+      )}
+    </b>
+  )
 }
 
 export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherPanelProps) {
@@ -879,11 +904,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                               <span className="text-[var(--fg-3)]">
                                 <WatcherLeverage pos={pos} isZh={isZh} />
                               </span>
-                              {pos.inferred && pos.inferred.mark_price > 0 && (
-                                <b className={`sensitive ${pnlTone(pos.inferred.unrealized_pnl_usd)}`}>
-                                  {isZh ? '推算浮盈亏' : 'Estimated PnL'} {cur.signedMoney(pos.inferred.unrealized_pnl_usd)} ({fmtSignedPct(pos.inferred.unrealized_roi_pct)} · {isZh ? '未计杠杆' : 'unleveraged'})
-                                </b>
-                              )}
+                              <WatcherPnl pos={pos} isZh={isZh} />
                             </span>
                           ))
                         ) : (
