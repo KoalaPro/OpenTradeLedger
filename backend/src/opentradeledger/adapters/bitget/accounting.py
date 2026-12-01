@@ -107,8 +107,12 @@ def _bill_timestamp(row: Mapping[str, Any]) -> Any:
     return row.get("ts") or row.get("createdTime") or row.get("cTime") or row.get("ctime") or row.get("updatedTime")
 
 
+def _has_native_transfers(bills: Sequence[Mapping[str, Any]]) -> bool:
+    return any(row.get("_source") in ("v3_deposit", "v3_withdraw") for row in bills)
+
+
 def bitget_principal_flows(bills: Sequence[Mapping[str, Any]]) -> Iterator[tuple[str, Decimal, Any]]:
-    has_native = any(row.get("_source") in ("v3_deposit", "v3_withdraw") for row in bills)
+    has_native = _has_native_transfers(bills)
     seen = set()
     for row in bills:
         source = row.get("_source")
@@ -504,6 +508,7 @@ def _build_bitget_closed_records(
         return dt_bj.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
     claimed_rebate_total = Decimal("0")
+    has_native_transfers = _has_native_transfers(bitget_bills)
     for r_idx, (reb_ts, reb_amt) in enumerate(rebate_events):
         reb_day_start = _bj_day_start_sec(reb_ts)
         prev_day_start = _bj_day_start_sec(rebate_events[r_idx - 1][0]) if r_idx > 0 else (reb_day_start - 96 * 3600)
@@ -512,7 +517,7 @@ def _build_bitget_closed_records(
             for s in leg_slots
             if s["fee"] > 0 and s["reb"] == 0 and (prev_day_start - 5.0) <= s["ts"] < reb_day_start and (reb_day_start - s["ts"]) <= 120 * 3600
         ]
-        if not cand_slots and not has_v3_dep_wd:
+        if not cand_slots and not has_native_transfers:
             prev_raw = rebate_events[r_idx - 1][0] if r_idx > 0 else (reb_ts - 96 * 3600)
             cand_slots = [
                 s
@@ -542,7 +547,7 @@ def _build_bitget_closed_records(
         )
         denom_use = uta_covered_fees if uta_covered_fees >= matched_fee_denom else matched_fee_denom
         bg_live_rebate_rate = min(Decimal("0.95"), claimed_rebate_total / denom_use)
-    elif all_draft_fees > 0 and total_rebate_pool_usd > 0 and not has_v3_dep_wd:
+    elif all_draft_fees > 0 and total_rebate_pool_usd > 0 and not has_native_transfers:
         alloc_fb = min(total_rebate_pool_usd, all_draft_fees * Decimal("0.95"))
         bg_live_rebate_rate = alloc_fb / all_draft_fees
         for sl in leg_slots:

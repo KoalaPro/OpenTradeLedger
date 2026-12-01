@@ -55,3 +55,19 @@ def test_withdrawal_keeps_quantity_without_an_included_same_coin_fee(tmp_path, v
         save(store, venue, "bills", [dict(row, orderId="withdraw", coin="USDT", _source="v3_withdraw", status="success")])
     card = build_default_registry().get(venue).build_venue_ledger(store, journals={}, now_s=1_700_000_000).exchange_card
     assert card["net_principal_usd"] == -25
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_bitget_rebate_without_a_matching_trade_keeps_account_in_dashboard(tmp_path, native):
+    store = LedgerStore(tmp_path)
+    transfer = ({"_source": "v3_deposit", "size": "60"} if native
+                else {"_source": "spot_bill", "businessType": "deposit", "amount": "60"})
+    save(store, "bitget", "bills", [
+        dict(transfer, orderId="deposit", coin="USDT"),
+        {"orderId": "rebate", "businessType": "rebate", "amount": "1", "coin": "USDT", "ts": 1_700_000_000_000},
+    ])
+    store.venue_scope("bitget").set_kv("live_bundle", {"uid": "sample", "funding_assets": [{"coin": "USDT", "balance": "61"}]})
+    d = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()
+    assert [r["venue_id"] for r in d["exchanges"]] == ["bitget"]
+    assert d["summary"]["net_principal_usd"] == 60
+    assert d["summary"]["whole_net_pnl_usd"] == 1
