@@ -1,7 +1,7 @@
 {
   "name": "opentradeledger-web",
   "private": true,
-  "version": "1.4.18",
+  "version": "1.4.19",
   "type": "module",
   "scripts": {
     "dev": "vite",

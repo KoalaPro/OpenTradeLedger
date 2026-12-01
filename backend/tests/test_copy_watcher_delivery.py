@@ -834,3 +834,172 @@ def test_inferred_pnl_retains_subcent_precision_for_margin_return(feed):
     p = feed.poll()[A]["inferred_positions"][0]
     assert p["unrealized_pnl_usd"] == pytest.approx(0.003766)
     assert p["notional_usd"] == pytest.approx(10.001234)
+
+
+def test_dense_recent_orders_cursor_across_lagging_totals_and_live_backfills():
+    from opentradeledger.core.copy_watcher import PublicCopyWatcherClient
+
+    now = 1_796_128_000_500
+    start = now - 14 * 86_400_000
+    base = now - 2_400_000
+    orders = []
+    for idx in range(450):
+        # Cluster three identical anonymous TWAP fills on the 200th-from-newest boundary ms.
+        if idx in (249, 250, 251):
+            upd = base + 250 * 4_000 + 364
+        else:
+            upd = base + idx * 4_000 + 364
+        placed = upd - 90_000 if idx % 25 == 0 else upd
+        orders.append(
+            {
+                "symbol": "BTCUSDT",
+                "baseAsset": "BTC",
+                "quoteAsset": "USDT",
+                "side": "BUY",
+                "type": "LIMIT",
+                "positionSide": "LONG",
+                "executedQty": "0.01",
+                "avgPrice": "90000",
+                "totalPnl": "0",
+                "orderTime": placed,
+                "orderUpdateTime": upd,
+            }
+        )
+    order_calls = 0
+
+    def route(req):
+        nonlocal order_calls
+        if req.method == "GET":
+            return httpx.Response(200, json={"markPrice": "91000"})
+        query = json.loads(req.content)
+        if req.url.path.endswith("/position-history"):
+            return httpx.Response(200, json={"code": "000000", "data": {"list": [], "total": 0}})
+        order_calls += 1
+        if order_calls == 2:
+            # Simulate a delayed TWAP fill backfilling inside the initial window mid-poll.
+            orders.append({**orders[-1], "orderTime": now - 500, "orderUpdateTime": now - 500})
+        lo, hi, size = query["startTime"], query["endTime"], query["pageSize"]
+        matched = sorted(
+            (r for r in orders if lo <= r["orderUpdateTime"] < hi),
+            key=lambda r: r["orderUpdateTime"],
+            reverse=True,
+        )
+        # Mirror Binance's whole-second endTime truncation / lag on data.total.
+        sec_hi = (hi // 1000) * 1000
+        lagged_total = sum(1 for r in orders if lo <= r["orderUpdateTime"] < sec_hi)
+        return httpx.Response(
+            200,
+            json={"code": "000000", "data": {"list": matched[:size], "total": lagged_total}},
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as http:
+            client = PublicCopyWatcherClient(client=http)
+            act = await client.fetch_trade_activity(A, now_ms=now)
+            assert len(act.orders) == 450
+            assert act.inferred_positions[0].qty == pytest.approx(4.5)
+            assert order_calls <= 4
+
+    asyncio.run(run())
+
+
+def test_position_history_tolerates_live_shift_and_lagging_total():
+    from opentradeledger.core.copy_watcher import PublicCopyWatcherClient
+
+    now = 1_796_128_000_000
+    start = now - 14 * 86_400_000
+    positions = [
+        {"positionId": f"p-{i}", "symbol": "ETHUSDT", "status": "Partially Closed", "updateTime": now - i * 1000}
+        for i in range(204)
+    ]
+    positions.append(
+        {
+            "positionId": "baseline",
+            "symbol": "BTCUSDT",
+            "side": "BOTH",
+            "status": "All Closed",
+            "closed": start + 5_000,
+            "updateTime": start + 5_000,
+            "closedVolume": "1",
+            "avgClosePrice": "89000",
+            "closingPnl": "10",
+        }
+    )
+    pos_calls = 0
+
+    def route(req):
+        nonlocal pos_calls
+        if req.method == "GET":
+            return httpx.Response(200, json={"markPrice": "91000"})
+        query = json.loads(req.content)
+        if req.url.path.endswith("/position-history"):
+            pos_calls += 1
+            if pos_calls == 2:
+                # A live open/close update shifts page 1's last item onto page 2 mid-pagination.
+                positions.insert(
+                    0,
+                    {"positionId": "live-new", "symbol": "SOLUSDT", "status": "Partially Closed", "updateTime": now},
+                )
+            size = query["pageSize"]
+            offset = (query["pageNumber"] - 1) * size
+            rows = positions[offset : offset + size]
+            return httpx.Response(
+                200,
+                json={"code": "000000", "data": {"list": rows, "total": max(0, len(positions) - 2)}},
+            )
+        return httpx.Response(
+            200,
+            json={"code": "000000", "data": {"list": [fill(start + 10_000, pside="BOTH")], "total": 1}},
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as http:
+            client = PublicCopyWatcherClient(client=http)
+            act = await client.fetch_trade_activity(A, now_ms=now)
+            assert act.inferred_positions[0].symbol == "BTCUSDT"
+            assert act.inferred_positions[0].qty == pytest.approx(0.01)
+
+    asyncio.run(run())
+
+
+def test_single_page_total_drift_and_ignored_cursor_filter():
+    from opentradeledger.core.copy_watcher import CopyWatcherError, PublicCopyWatcherClient
+
+    now = 1_796_128_000_000
+    start = now - 14 * 86_400_000
+    mode = "single_overcount"
+
+    def route(req):
+        if req.method == "GET":
+            return httpx.Response(200, json={"markPrice": "91000"})
+        if req.url.path.endswith("/position-history"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": "000000",
+                    "data": {
+                        "list": [{"positionId": "b1", "symbol": "BTCUSDT", "side": "LONG", "status": "All Closed", "closed": start + 1000}],
+                        "total": 2,
+                    },
+                },
+            )
+        if mode == "single_overcount":
+            return httpx.Response(
+                200,
+                json={"code": "000000", "data": {"list": [fill(now - 5_000)], "total": 2}},
+            )
+        # Ignored time filter across full pages must fail closed instead of double-counting.
+        rows = [fill(now - (i + 1) * 1_000, orderUpdateTime=now - (i + 1) * 1_000) for i in range(200)]
+        return httpx.Response(200, json={"code": "000000", "data": {"list": rows, "total": 400}})
+
+    async def run():
+        nonlocal mode
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as http:
+            client = PublicCopyWatcherClient(client=http)
+            act = await client.fetch_trade_activity(A, now_ms=now)
+            assert len(act.orders) == 1 and act.inferred_positions[0].qty == pytest.approx(0.01)
+            mode = "ignored_filter"
+            with pytest.raises(CopyWatcherError, match="time filter ignored"):
+                await client.fetch_trade_activity(A, now_ms=now)
+
+    asyncio.run(run())

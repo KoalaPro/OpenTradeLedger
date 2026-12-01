@@ -594,46 +594,86 @@ class PublicCopyWatcherClient:
 
     async def _order_history(self, pid: str, start: int, end: int) -> list:
         size = 200
+        page_cap = size
+        lo, hi = start, end
+        lower, upper = start, end
+        moved = False
+        inclusive_end = False
+        collected: list = []
 
-        async def window(lo: int, hi: int, *, split: bool = False) -> list:
-            rows, total = await self._history_page(BINANCE_ORDER_HISTORY_PATH, {
+        def row_ts(row: Any) -> int:
+            return int(row.get("orderUpdateTime") or row.get("orderTime") or 0) if isinstance(row, Mapping) else 0
+
+        while True:
+            raw_rows, total = await self._history_page(BINANCE_ORDER_HISTORY_PATH, {
                 "portfolioId": pid, "startTime": lo, "endTime": hi, "pageSize": size,
             })
-            if split:
-                # Binance filters by update time. Reject an ignored time filter so
-                # the same fills cannot be counted in both halves.
-                for row in rows:
-                    ts = int(row.get("orderUpdateTime") or row.get("orderTime") or 0)
-                    if not lo <= ts <= hi:
-                        raise CopyWatcherError("Binance order-history incomplete: time filter ignored")
-            if total == len(rows) or (total is None and len(rows) < size):
-                return rows
-            if not rows or lo >= hi or (total is not None and len(rows) > total):
-                raise CopyWatcherError("Binance order-history incomplete: order count cannot be verified")
-            mid = (lo + hi) // 2
-            newer = await window(mid + 1, hi, split=True)
-            older = await window(lo, mid, split=True)
-            if total is not None and len(newer) + len(older) != total:
-                raise CopyWatcherError("Binance order-history incomplete: window totals changed")
-            return newer + older
+            if not moved:
+                if not raw_rows:
+                    if (total or 0) > 0:
+                        raise CopyWatcherError("Binance order-history incomplete: order count cannot be verified")
+                    return []
+                if total is not None and 10 <= len(raw_rows) < min(size, total):
+                    page_cap = len(raw_rows)
+                if len(raw_rows) < page_cap:
+                    return raw_rows
 
-        return await window(start, end)
+            # Binance filters by update time (`startTime <= orderUpdateTime < endTime`,
+            # or `<= endTime` on inclusive feeds). Reject an ignored time filter.
+            for row in raw_rows:
+                if not lo <= row_ts(row) <= hi:
+                    raise CopyWatcherError("Binance order-history incomplete: time filter ignored")
+
+            if moved and any(row_ts(row) > upper for row in raw_rows):
+                inclusive_end = True
+            rows = [row for row in raw_rows if lower <= row_ts(row) <= upper] if moved else raw_rows
+            if len(raw_rows) < page_cap:
+                collected.extend(rows)
+                return collected
+            if not rows:
+                if inclusive_end and hi > upper:
+                    hi = upper
+                    continue
+                raise CopyWatcherError("Binance order-history incomplete: order count cannot be verified")
+
+            timestamps = [row_ts(row) for row in rows]
+            oldest, newest = min(timestamps), max(timestamps)
+            if oldest == newest:
+                if inclusive_end and hi > upper:
+                    hi = upper
+                    continue
+                raise CopyWatcherError("Binance order-history incomplete: order count cannot be verified")
+
+            moved = True
+            if row_ts(rows[0]) < row_ts(rows[-1]):
+                collected.extend(row for row in rows if row_ts(row) < newest)
+                lower = lo = newest
+            else:
+                collected.extend(row for row in rows if row_ts(row) > oldest)
+                upper = oldest
+                hi = oldest if inclusive_end else oldest + 1
 
     async def _position_history(self, pid: str, start: int) -> list:
         size, page_number = 200, 1
+        page_cap = size
         collected: dict[str, dict] = {}
         while True:
             rows, total = await self._history_page(BINANCE_POSITION_HISTORY_PATH, {
                 "portfolioId": pid, "pageNumber": page_number, "pageSize": size,
             })
+            if page_number == 1:
+                if not rows and (total or 0) > 0:
+                    raise CopyWatcherError("Binance position-history incomplete: page did not advance")
+                if total is not None and 10 <= len(rows) < min(size, total):
+                    page_cap = len(rows)
             previous = len(collected)
             for row in rows:
                 if isinstance(row, dict):
                     collected[json.dumps(row, sort_keys=True)] = row
-            if (total == len(collected) or (total is None and len(rows) < size)
+            if ((page_number == 1 and total == len(rows)) or len(rows) < page_cap
                     or (rows and all(0 < int(r.get("closed") or r.get("updateTime") or 0) < start for r in rows))):
                 return list(collected.values())
-            if len(collected) == previous or (total is not None and len(collected) > total):
+            if len(collected) == previous:
                 raise CopyWatcherError("Binance position-history incomplete: page did not advance")
             page_number += 1
 
