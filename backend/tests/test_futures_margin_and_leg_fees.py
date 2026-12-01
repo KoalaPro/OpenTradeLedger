@@ -174,7 +174,7 @@ def test_bug2_gate_unsplit_total_fee_marks_leg_fee_unknown(tmp_path: Path) -> No
 @pytest.mark.anyio
 async def test_bug3_hiding_copy_watcher_tab_keeps_background_radar_scanning(tmp_path: Path) -> None:
     """Toggling modules.copy_watcher=False only hides the sidebar tab; background radar must keep scanning."""
-    pid = "5075281354358777856"
+    pid = "3900000000000000501"
     scans: asyncio.Queue[str] = asyncio.Queue()
 
     def handler(request: httpx.Request) -> httpx.Response:

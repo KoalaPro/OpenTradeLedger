@@ -47,10 +47,10 @@
 
 ## Key Capabilities
 
-- **Closed-Loop Accounting (`0.00 U` Drift Check)**: Automatically reconciles `Opening Equity + Net Transfers + Realized PnL + Fees/Rebates + Funding + Unrealized PnL = Current Equity` per account partition.
+- **Closed-Loop Accounting (`0.00 U` Drift Check) & Verifiable Principal Basis**: Automatically reconciles `Opening Equity + Net Transfers + Realized PnL + Fees/Rebates + Funding + Unrealized PnL = Current Equity` per account partition, tracks cumulative fiat purchases separately from net principal, and discloses per-account principal evidence and verified PnL subtotals whenever historical transfer coverage is incomplete.
 - **Entry and exit fees.** Review maker and taker fees, effective rates in basis points, settled rebates, and BNB or MX discounts where the exchange provides them. Partial exits stay under the same position. Expand its timeline to check each fill and its fees.
 - **11 Independent Read-Only Exchanges + Same-Venue Multi-Account**: Built-in support for **Binance**, **OKX (v5)**, **Bybit (v5)**, **Gate**, **Bitget (UTA)**, **MEXC**, **Hyperliquid (Keyless `0x` + Sub-Account Auto-Discovery)**, **KuCoin**, **BingX**, **HTX**, and **EasiCoin**, with remote UID deduplication (`DUPLICATE_ACCOUNT_UID`), `Main` / `Sub` role badges, and archive-on-disconnect support.
-- **Public Copy-Trading Slot Radar & Bark Push**: Keyless public copy-trading slot monitor and inferred position tracker with customizable intervals and instant iOS Bark alerts.
+- **Public Copy-Trading Radar & Consolidated Bark Alerts**: Keyless public lead-trader monitor supporting profile URLs, portfolio IDs, and Binance App share short-links; displays AUM, copier assets, and lead margin balance alongside cursor-paginated inferred live positions, disclosed or historical leverage estimates, margin return %, and 14-day settled position cards with exit-order drill-down. Sends instant iOS Bark slot alarms and consolidates position alerts to first reduction plus final settlement.
 - **Bark alerts for your own trades.** When enabled, Bark groups newly recorded reductions and closes into one alert per account per sync. Opening trades, additions, the initial history import, and repeat syncs stay silent.
 - **Read-only exchange access.** The adapters restrict requests to read-only endpoints. Hyperliquid uses `POST /info` with an explicit list of allowed query types to look up a public wallet address.
 - **Local storage and NAS updates.** The app encrypts exchange credentials with Fernet, restricts the vault file to its owner, and uses `scrypt` for the local access password. Browser-based updates verify the package’s SHA-256 checksum.
@@ -72,7 +72,7 @@ Open **http://127.0.0.1:8012** to explore Demo Mode immediately, or see [README.
 
 Install Python 3.11 or later, Node.js 22 and npm. The commands below use a macOS or Linux shell.
 
-1. Download **Source code (zip)** from the latest stable release. Extract the archive and enter the directory containing `pyproject.toml` and `web/`. For example, use `cd OpenTradeLedger-1.4.2` if that is the extracted folder name. The `opentradeledger-ota.tar.gz` asset is for upgrading an existing installation through Settings. [Download the release source](https://github.com/KoalaPro/OpenTradeLedger/releases/latest)
+1. Download **Source code (zip)** from the latest stable release. Extract the archive and enter the directory containing `pyproject.toml` and `web/`. For example, use `cd OpenTradeLedger-1.4.20` if that is the extracted folder name. The `opentradeledger-ota.tar.gz` asset is for upgrading an existing installation through Settings. [Download the release source](https://github.com/KoalaPro/OpenTradeLedger/releases/latest)
 2. To use the main branch with Git, obtain the source and enter the project directory with these commands.
 
 ```bash

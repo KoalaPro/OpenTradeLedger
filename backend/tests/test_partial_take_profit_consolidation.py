@@ -26,7 +26,7 @@ from opentradeledger.security.vault import CredentialVault
 
 
 def test_gate_partial_take_profit_consolidates_into_single_order_and_single_entry_fee(tmp_path: Path) -> None:
-    """Reproduces the live Gate ETH_USDT long (3.684 ETH opened once, closed in two 1.842 ETH TP/SL batches)."""
+    """Consolidates a Gate ETH_USDT long (3.684 ETH opened once, closed in two 1.842 ETH TP/SL batches)."""
     store = LedgerStore(tmp_path)
     vault = CredentialVault(tmp_path)
     g_scope = store.venue_scope("gate")
@@ -57,7 +57,7 @@ def test_gate_partial_take_profit_consolidates_into_single_order_and_single_entr
                 "pnl_fee": "-3.410624345",
                 "pnl_fund": "-0.127445942748",
                 "pnl": "61.254619712252",
-                "order_id": 63894861940017131,
+                "order_id": 60000000000000103,
             }
         ],
         key_fn=lambda r: f"{r['contract']}_{r['first_open_time']}_{r['time']}_{r['side']}",
@@ -67,23 +67,23 @@ def test_gate_partial_take_profit_consolidates_into_single_order_and_single_entr
         "futures_trades",
         [
             # Entry order (3 maker fills = 368.4 contracts = 3.684 ETH, total entry fee = 1.230456 U)
-            {"id": "995959806", "order_id": "63894861928051411", "contract": "ETH_USDT", "size": "147.7", "close_size": "0", "price": "1670", "fee": "0.493318", "role": "maker", "create_time": 1795705714.2171, "text": "app"},
-            {"id": "995959807", "order_id": "63894861928051411", "contract": "ETH_USDT", "size": "5.5", "close_size": "0", "price": "1670", "fee": "0.01837", "role": "maker", "create_time": 1795705714.2172, "text": "app"},
-            {"id": "995959808", "order_id": "63894861928051411", "contract": "ETH_USDT", "size": "215.2", "close_size": "0", "price": "1670", "fee": "0.718768", "role": "maker", "create_time": 1795705714.2173, "text": "app"},
+            {"id": "995959806", "order_id": "60000000000000101", "contract": "ETH_USDT", "size": "147.7", "close_size": "0", "price": "1670", "fee": "0.493318", "role": "maker", "create_time": 1795705714.2171, "text": "app"},
+            {"id": "995959807", "order_id": "60000000000000101", "contract": "ETH_USDT", "size": "5.5", "close_size": "0", "price": "1670", "fee": "0.01837", "role": "maker", "create_time": 1795705714.2172, "text": "app"},
+            {"id": "995959808", "order_id": "60000000000000101", "contract": "ETH_USDT", "size": "215.2", "close_size": "0", "price": "1670", "fee": "0.718768", "role": "maker", "create_time": 1795705714.2173, "text": "app"},
             # TP batch 1 (maker limit TP 184.2 contracts = 1.842 ETH @ 1680, fee = 0.618912 U)
-            {"id": "995986886", "order_id": "63894861936890085", "contract": "ETH_USDT", "size": "-67.3", "close_size": "-67.3", "price": "1680", "fee": "0.226128", "role": "maker", "create_time": 1795706196.4941, "text": "app"},
-            {"id": "995986961", "order_id": "63894861936890085", "contract": "ETH_USDT", "size": "-100", "close_size": "-100", "price": "1680", "fee": "0.336", "role": "maker", "create_time": 1795706198.7104, "text": "app"},
-            {"id": "995986962", "order_id": "63894861936890085", "contract": "ETH_USDT", "size": "-16.9", "close_size": "-16.9", "price": "1680", "fee": "0.056784", "role": "maker", "create_time": 1795706198.9904, "text": "app"},
+            {"id": "995986886", "order_id": "60000000000000102", "contract": "ETH_USDT", "size": "-67.3", "close_size": "-67.3", "price": "1680", "fee": "0.226128", "role": "maker", "create_time": 1795706196.4941, "text": "app"},
+            {"id": "995986961", "order_id": "60000000000000102", "contract": "ETH_USDT", "size": "-100", "close_size": "-100", "price": "1680", "fee": "0.336", "role": "maker", "create_time": 1795706198.7104, "text": "app"},
+            {"id": "995986962", "order_id": "60000000000000102", "contract": "ETH_USDT", "size": "-16.9", "close_size": "-16.9", "price": "1680", "fee": "0.056784", "role": "maker", "create_time": 1795706198.9904, "text": "app"},
             # TP batch 2 (taker trailing/stop TP 184.2 contracts = 1.842 ETH @ ~1695.18, fee = 1.561256345 U)
-            {"id": "996041240", "order_id": "63894861940017131", "contract": "ETH_USDT", "size": "-95.5", "close_size": "-95.5", "price": "1695.18", "fee": "0.80944845", "role": "taker", "create_time": 1795708860.5151, "text": "ao-2125982226721013760"},
-            {"id": "996041241", "order_id": "63894861940017131", "contract": "ETH_USDT", "size": "-88.7", "close_size": "-88.7", "price": "1695.17", "fee": "0.751807895", "role": "taker", "create_time": 1795708860.5151, "text": "ao-2125982226721013760"},
+            {"id": "996041240", "order_id": "60000000000000103", "contract": "ETH_USDT", "size": "-95.5", "close_size": "-95.5", "price": "1695.18", "fee": "0.80944845", "role": "taker", "create_time": 1795708860.5151, "text": "ao-20000000000000001"},
+            {"id": "996041241", "order_id": "60000000000000103", "contract": "ETH_USDT", "size": "-88.7", "close_size": "-88.7", "price": "1695.17", "fee": "0.751807895", "role": "taker", "create_time": 1795708860.5151, "text": "ao-20000000000000001"},
         ],
         key_fn=lambda r: str(r["id"]),
         ts_fn=lambda r: float(r["create_time"]),
     )
     # Legacy journal saved on an old partial sub-record must survive consolidation
     store.save_journal(
-        "fut_ETH_USDT_1795705714_1795706198_long_63894861936890085",
+        "fut_ETH_USDT_1795705714_1795706198_long_60000000000000102",
         tags=["clean_tp"],
         note="分批止盈第一半",
     )
@@ -139,7 +139,7 @@ def test_gate_partial_take_profit_consolidates_into_single_order_and_single_entr
                 "pnl_fee": "-1.18",
                 "pnl_fund": "0",
                 "pnl": "-21.18",
-                "order_id": 63894869999999999,
+                "order_id": 60000000000000202,
             }
         ],
         key_fn=lambda r: f"{r['contract']}_{r['first_open_time']}_{r['time']}_{r['side']}",
@@ -148,8 +148,8 @@ def test_gate_partial_take_profit_consolidates_into_single_order_and_single_entr
     g_scope.upsert_records(
         "futures_trades",
         [
-            {"id": "999001", "order_id": "63894869999999998", "contract": "ETH_USDT", "size": "100", "close_size": "0", "price": "1700", "fee": "0.34", "role": "maker", "create_time": 1795800000.1, "text": "app"},
-            {"id": "999002", "order_id": "63894869999999999", "contract": "ETH_USDT", "size": "-100", "close_size": "-100", "price": "1680", "fee": "0.84", "role": "taker", "create_time": 1795801000.1, "text": "ao-999"},
+            {"id": "999001", "order_id": "60000000000000201", "contract": "ETH_USDT", "size": "100", "close_size": "0", "price": "1700", "fee": "0.34", "role": "maker", "create_time": 1795800000.1, "text": "app"},
+            {"id": "999002", "order_id": "60000000000000202", "contract": "ETH_USDT", "size": "-100", "close_size": "-100", "price": "1680", "fee": "0.84", "role": "taker", "create_time": 1795801000.1, "text": "ao-999"},
         ],
         key_fn=lambda r: str(r["id"]),
         ts_fn=lambda r: float(r["create_time"]),

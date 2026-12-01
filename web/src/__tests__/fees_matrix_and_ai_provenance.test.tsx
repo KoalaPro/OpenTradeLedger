@@ -287,7 +287,7 @@ describe('v1.3.6 Follow-up 4 Audit Fixes', () => {
   })
 
   it('uses configured 3s / 10s intervals in PublicCopyWatcherPanel add toast instead of hardcoded 10s / 30s', async () => {
-    const pid = '5075281354358777856'
+    const pid = '3900000000000000501'
     let items: Array<Record<string, unknown>> = []
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

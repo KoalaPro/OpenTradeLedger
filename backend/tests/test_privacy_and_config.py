@@ -42,3 +42,9 @@ def test_privacy_audit_detects_private_leaks_and_passes_clean_tree(tmp_path: Pat
     leaky_secret.write_text("BINANCE_API_KEY=" + "abcdef123456" * 3 + "\n", encoding="utf-8")
     findings = run_privacy_audit(tmp_path)
     assert any("credential" in item.lower() for item in findings)
+    leaky_secret.unlink()
+
+    leaky_pid = tmp_path / "bad_pid.py"
+    leaky_pid.write_text('PID = "' + "507528" + "1354358777856" + '"\n', encoding="utf-8")
+    findings = run_privacy_audit(tmp_path)
+    assert any("personal/private literal" in item for item in findings)

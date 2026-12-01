@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -53,6 +54,14 @@ FORBIDDEN_LITERALS = (
     "gate_manual_private",
 )
 
+LONG_NUMERIC_ID_RE = re.compile(r"\b\d{15,22}\b")
+FORBIDDEN_ID_SHA256 = frozenset(
+    {
+        "45ffa74f8e15fbde6bb7435bb856775e6ba7f760fc4ce6069efafbc696cc080a",
+        "a17e7daedad8be6c72f9248e99a15ba34c66705973ef08574e4226a601dd38c9",
+    }
+)
+
 PLACEHOLDER_HINTS = ("your_", "example", "placeholder", "dummy", "test_key", "mock_", "xxxx")
 
 
@@ -92,6 +101,9 @@ def run_privacy_audit(root: Path) -> list[str]:
             for literal in FORBIDDEN_LITERALS:
                 if literal in line:
                     findings.append(f"{rel}:{lineno}: personal/private literal '{literal}' detected")
+            for num_id in LONG_NUMERIC_ID_RE.findall(line):
+                if hashlib.sha256(num_id.encode("utf-8")).hexdigest() in FORBIDDEN_ID_SHA256:
+                    findings.append(f"{rel}:{lineno}: personal/private literal ID detected")
     return findings
 
 

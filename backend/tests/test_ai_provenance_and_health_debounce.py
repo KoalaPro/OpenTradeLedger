@@ -165,7 +165,7 @@ def test_legacy_cached_zero_trade_ai_report_is_upgraded_automatically_on_read(tm
 @pytest.mark.asyncio
 async def test_copy_watcher_readding_existing_target_preserves_disabled_toggles(tmp_path: Path) -> None:
     """Issue 3: Re-pasting an already-watched portfolio ID must NOT re-enable disabled monitoring/slot/trade toggles."""
-    pid = "5075281354358777856"
+    pid = "3900000000000000501"
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if "lead-portfolio/detail" in str(request.url):

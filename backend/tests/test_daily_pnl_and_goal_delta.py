@@ -87,7 +87,7 @@ def test_goal_today_delta_is_zero_when_no_activity_today_not_last_historical_tra
 def test_fresh_nas_install_does_not_dump_historical_copy_stock_or_token_plugs_into_today(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reproduces the live NAS 8013 bug where Gate (-57.50) + EasiCoin (+1.12) = -56.38 showed on 2026-11-25 with 0 trades."""
+    """Fresh ledger setup with zero prior EOD snapshots must not dump historical non-futures balances into today's delta."""
     now_ts = _bj_ts(2026, 11, 25, 11, 0)
     monkeypatch.setattr("opentradeledger.core.ledger_service.time.time", lambda: float(now_ts))
 
