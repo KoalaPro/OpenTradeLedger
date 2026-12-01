@@ -457,6 +457,12 @@ class EasiCoinReadOnlyClient:
                 break
             data = res.get("data") if isinstance(res, dict) else None
             rows = data.get("list") if isinstance(data, dict) else None
+            next_cursor = str(data.get("next_page_cursor") or "").strip() if isinstance(data, dict) else ""
+            # Successful exhausted EasiCoin pages can explicitly return null or []
+            # and echo the cursor we just sent. Missing list is a different response.
+            if (rows is None and isinstance(data, dict) and "list" in data
+                    and str(res.get("code")) == "0" and next_cursor in ("", cursor)):
+                rows = []
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
                 self.trade_history_warnings[stream] = f"{stream}: malformed history page"
                 break
@@ -472,8 +478,8 @@ class EasiCoinReadOnlyClient:
             page_oldest = min((int(float(row.get(time_field) or 0)) for row in rows), default=0)
             if 0 < page_oldest < since_sec:
                 break
-            next_cursor = str(data.get("next_page_cursor") or "").strip()
-            if not next_cursor:
+            echoed_empty = not rows and cursor and next_cursor == cursor and str(res.get("code")) == "0"
+            if not next_cursor or echoed_empty:
                 if len(out) < expected:
                     self.trade_history_warnings[stream] = f"{stream}: incomplete history ({len(out)}/{expected})"
                 break

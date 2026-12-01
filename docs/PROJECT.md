@@ -162,3 +162,5 @@ PYTHONPATH=backend/src pytest -q backend/tests
 # 3. 前端类型检查、单测与生产构建
 cd web && npm run typecheck && npm run test && npm run build
 ```
+
+易币历史成交、已平仓和订单的成功响应允许在最后一个游标返回空列表。同步区分已取完的空终页、缺失字段、尚未取足的总数和重复的非空页。

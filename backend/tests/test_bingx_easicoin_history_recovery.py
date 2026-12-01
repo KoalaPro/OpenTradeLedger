@@ -194,3 +194,26 @@ async def test_bingx_non_json_candle_leaves_price_pending():
     )) as http:
         client = BingxReadOnlyClient(api_key="k", api_secret="s", client=http)
         assert await client.fetch_transfer_close("ETH", 1750000000000) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_rows", [None, []])
+@pytest.mark.parametrize(("total", "complete"), [(None, True), (2, False)])
+async def test_easicoin_successful_empty_page_echoes_the_requested_cursor(terminal_rows, total, complete):
+    calls = []
+    now = int(time.time())
+
+    def handler(req):
+        cursor = req.url.params.get("cursor")
+        calls.append(cursor)
+        rows = terminal_rows if cursor else [{"order_id": "first", "symbol": "ETHUSDT", "created_at": now - 60}]
+        data = {"list": rows, "next_page_cursor": "next"}
+        if total is not None:
+            data["total"] = total
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = EasiCoinReadOnlyClient(EasiCoinCredentials("k", "s"), client=http, clock_ms=lambda: now * 1000)
+        rows = await client.fetch_closed_pnl(since_sec=now - 365 * 86400)
+        assert calls == [None, "next"] and len(rows) == 1
+        assert (not client.trade_history_warnings) == complete
