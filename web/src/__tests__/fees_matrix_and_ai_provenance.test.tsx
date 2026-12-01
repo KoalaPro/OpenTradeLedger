@@ -268,6 +268,24 @@ describe('v1.3.6 Follow-up 4 Audit Fixes', () => {
     if (status === 'unknown') expect(document.body.textContent).not.toContain('未外发任何数据')
   })
 
+  it('keeps a browser-only Binance share link actionable until the profile URL is pasted', async () => {
+    const share = 'https://www.binance.com/zh-CN/qr/dplkabc01234'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'POST') {
+        return Response.json({ detail_zh: '请用浏览器打开币安分享页', share_url: share }, { status: 422 })
+      }
+      return Response.json({ items: [], configured_targets: [], channels: { bark: false } })
+    })
+    render(<I18nProvider locale="zh-CN"><PublicCopyWatcherPanel /></I18nProvider>)
+    const input = await screen.findByTestId('watcher-add-input')
+    fireEvent.change(input, { target: { value: share } })
+    fireEvent.click(screen.getByTestId('watcher-add-btn'))
+    const link = await screen.findByRole('link', { name: '打开币安分享页 ↗' })
+    expect(link.getAttribute('href')).toBe(share)
+    fireEvent.change(input, { target: { value: '3900000000000000001' } })
+    expect(screen.queryByRole('link', { name: '打开币安分享页 ↗' })).toBeNull()
+  })
+
   it('uses configured 3s / 10s intervals in PublicCopyWatcherPanel add toast instead of hardcoded 10s / 30s', async () => {
     const pid = '5075281354358777856'
     let items: Array<Record<string, unknown>> = []

@@ -24,7 +24,7 @@ import re
 import time
 from uuid import uuid4
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -54,6 +54,10 @@ _ALLOWED_PUBLIC_QUERY_POST_PATHS = frozenset(
 )
 _FORBIDDEN_AUTH_HEADERS = frozenset({"x-mbx-apikey", "authorization", "apikey"})
 _PORTFOLIO_ID_RE = re.compile(r"(?<!\d)(\d{15,22})(?!\d)")
+_BINANCE_PAGE = r"(?i:https://(?:www\.)?binance\.com)/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?/)?"
+_SHARE_URL_RE = re.compile(_BINANCE_PAGE + r"qr/dplk[a-zA-Z0-9]+/?")
+_LEAD_URL_RE = re.compile(_BINANCE_PAGE + r"copy-trading/lead-details/([0-9]{15,22})/?")
+_PASTED_URL_RE = re.compile(r"https?://[^\s<>\[\]()\u3000-\u9fff，；（）]+", re.IGNORECASE)
 _BJ_TZ = timezone(timedelta(hours=8))
 
 WATCHER_META_KEY = "copy_watcher_state_v1"
@@ -69,6 +73,12 @@ DEFAULT_HTTP_HEADERS = {
 
 class CopyWatcherError(RuntimeError):
     """Raised when public copy-trading probing fails."""
+
+
+class SharePageRequired(ValueError):
+    def __init__(self, share_url: str):
+        super().__init__("请用浏览器打开币安分享页，再复制跳转后的带单员主页地址粘贴到这里。")
+        self.share_url = share_url
 
 
 class IncompleteOrderHistory(CopyWatcherError):
@@ -306,6 +316,25 @@ def extract_portfolio_ids(raw: str) -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def _watch_target_inputs(raw: str) -> tuple[str, ...]:
+    """Keep mobile share codes intact, with numeric IDs still accepted in pasted text."""
+    values: list[str] = []
+    start = 0
+    for match in _PASTED_URL_RE.finditer(raw):
+        values.extend(extract_portfolio_ids(raw[start:match.start()]))
+        url = re.split(r"[?#]", match.group(), maxsplit=1)[0].rstrip(".,;")
+        lead = _LEAD_URL_RE.fullmatch(url)
+        if lead:
+            values.append(lead[1])
+        elif _SHARE_URL_RE.fullmatch(url):
+            values.append(url.rstrip("/"))
+        elif "/qr/" not in url.lower():
+            values.extend(extract_portfolio_ids(match.group()))
+        start = match.end()
+    values.extend(extract_portfolio_ids(raw[start:]))
+    return tuple(dict.fromkeys(values))
+
+
 def _fmt_bj_ms(ts_ms: int) -> str:
     if ts_ms <= 0:
         return "-"
@@ -363,6 +392,27 @@ class PublicCopyWatcherClient:
                 raise ReadOnlyGuardError(
                     f"Authenticated header {hdr_name!r} is strictly forbidden on public copy-trade watcher"
                 )
+
+    async def resolve_share_url(self, share_url: str) -> str:
+        self._assert_no_auth_headers()
+        url = share_url
+        visited: set[str] = set()
+        while _SHARE_URL_RE.fullmatch(url) and url not in visited and len(visited) < 3:
+            visited.add(url)
+            try:
+                async with self._client.stream(
+                    "GET", url, headers={"Accept": "text/html"}, follow_redirects=False,
+                ) as response:
+                    if not response.has_redirect_location:
+                        break
+                    location = urljoin(url, response.headers["Location"])
+            except (ValueError, *HTTP_CLIENT_ERRORS):
+                break
+            url = re.split(r"[?#]", location, maxsplit=1)[0]
+            lead = _LEAD_URL_RE.fullmatch(url)
+            if lead:
+                return lead[1]
+        raise SharePageRequired(share_url)
 
     async def _public_get(self, url: str, params: Mapping[str, Any] | None = None) -> httpx.Response:
         if not url.startswith("https://"):
@@ -1191,8 +1241,8 @@ class CopyWatcherService:
         slot_alert: bool = True,
         trade_alert: bool = True,
     ) -> list[dict[str, Any]]:
-        pids = extract_portfolio_ids(raw_input)
-        if not pids:
+        inputs = _watch_target_inputs(raw_input)
+        if not inputs:
             raise ValueError(
                 "未识别到有效的带单员 ID。请粘贴币安带单员分享链接（含 lead-details/数字）或 15～22 位数字组合 ID。"
             )
@@ -1209,6 +1259,11 @@ class CopyWatcherService:
         watcher_client = self._make_client()
         try:
             probed: list[tuple[PortfolioSlotSnapshot, LeadTradeActivity | None, tuple[str, str] | None]] = []
+            pids: list[str] = []
+            for value in inputs:
+                pid = value if value.isdigit() else await watcher_client.resolve_share_url(value)
+                if pid not in pids:
+                    pids.append(pid)
             for pid in pids:
                 snap = await watcher_client.fetch_slot_snapshot(pid)
                 history_error = None

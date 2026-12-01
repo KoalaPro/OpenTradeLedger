@@ -9,7 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { useI18n } from '../i18n'
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
@@ -43,7 +43,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({})
   const [testingId, setTestingId] = useState<string>('')
   const [copiedId, setCopiedId] = useState<string>('')
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string; shareUrl?: string } | null>(null)
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setFeedback({ kind, text })
@@ -103,12 +103,12 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
     if (e) e.preventDefault()
     if (!rawInput.trim() || adding) return
     const existingIds = new Set((status?.items || []).map(x => x.portfolio_id))
-    const inputIds = Array.from(rawInput.matchAll(/(?:^|\D)(\d{15,22})(?!\d)/g), m => m[1])
-    const allAlreadyExisted = inputIds.length > 0 && inputIds.every(id => existingIds.has(id))
     setAdding(true)
     setFeedback(null)
     try {
       const res = await api.addCopyWatcherTargets(rawInput.trim(), hasBark && newSlotAlert, hasBark && newTradeAlert)
+      const inputIds = res.added_portfolio_ids ?? Array.from(rawInput.matchAll(/(?:^|\D)(\d{15,22})(?!\d)/g), m => m[1])
+      const allAlreadyExisted = inputIds.length > 0 && inputIds.every(id => existingIds.has(id))
       ++readGeneration.current
       setStatus(current => {
         if (!current || current === status || current.demo_mode !== res.demo_mode) return res
@@ -139,7 +139,9 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
         )
       }
     } catch (err) {
-      flash('err', err instanceof Error ? err.message : 'Failed to add lead trader')
+      const link = err instanceof ApiError ? err.shareUrl : undefined
+      const shareUrl = link && /^https:\/\/(?:www\.)?binance\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?qr\/dplk[a-z0-9]+$/i.test(link) ? link : undefined
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to add lead trader', shareUrl })
     } finally {
       setAdding(false)
     }
@@ -480,8 +482,8 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                 </div>
                 <p className="m-0 leading-relaxed">
                   {isZh
-                    ? '打开币安 App → 合约 → 跟单广场 → 点进带单员主页右上角分享复制链接，无需删改文字，直接整段粘贴至下方输入框即可。'
-                    : 'Open Binance App → Futures → Copy Trading → Share trader profile → Paste the full copied text below.'}
+                    ? '在币安 App 的合约跟单广场打开带单员主页，点分享并复制链接。粘贴到下方即可尝试添加。如果币安要求用浏览器打开，请粘贴跳转后的主页地址。'
+                    : 'In Binance Futures Copy Trading, open the trader profile, tap Share and paste the link below. If Binance requires a browser, paste the profile address after it opens.'}
                 </p>
               </div>
 
@@ -515,7 +517,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
               type="text"
               data-testid="watcher-add-input"
               value={rawInput}
-              onChange={e => setRawInput(e.target.value)}
+              onChange={e => { setRawInput(e.target.value); if (feedback?.shareUrl) setFeedback(null) }}
               placeholder={
                 isZh
                   ? '直接整段粘贴币安 App 分享文案、带单员网页链接或 15~22 位组合 ID…'
@@ -580,6 +582,9 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
             }`}
           >
             {feedback.text}
+            {feedback.shareUrl && <a href={feedback.shareUrl} target="_blank" rel="noopener noreferrer" className="ml-2 underline">
+              {isZh ? '打开币安分享页 ↗' : 'Open Binance share page ↗'}
+            </a>}
           </div>
         )}
       </section>

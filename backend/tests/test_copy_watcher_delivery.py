@@ -742,3 +742,31 @@ def test_reductions_are_independent_across_traders_sides_and_upgrade(feed):
     feed.restart()
     feed.poll()
     assert len(feed.pushes) == 4
+
+@pytest.mark.parametrize("status", [302, 202, 404])
+def test_mobile_share_resolves_before_saving_targets(feed, status):
+    share = "https://www.binance.com/zh-CN/qr/dplk1234567890123456789abc"
+    requests = []
+
+    def router(request):
+        requests.append(str(request.url))
+        if request.url.path.startswith("/zh-CN/qr/"):
+            assert request.method == "GET"
+            return httpx.Response(status, headers={"Location": "/en/copy-trading/lead-details/" + B} if status == 302 else {})
+        return feed.route(request)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(router)) as client:
+            service = CopyWatcherService(store=feed.store, http_client=client)
+            raw = f"组合 {A} 和 [{share}]({share})"
+            if status == 302:
+                rows = await service.add_targets(raw)
+                assert [row["portfolio_id"] for row in rows] == [A, B]
+            else:
+                with pytest.raises(ValueError, match="浏览器"):
+                    await service.add_targets(raw)
+                assert service.get_status()["configured_targets"] == []
+        assert requests.count(share) == 1
+        assert not feed.pushes
+
+    asyncio.run(scenario())

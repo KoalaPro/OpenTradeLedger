@@ -57,6 +57,7 @@ from opentradeledger.core.ai_reviewer import (
 from opentradeledger.core.copy_watcher import (
     CopyWatcherError,
     CopyWatcherService,
+    SharePageRequired,
     humanize_watcher_error,
 )
 from opentradeledger.core.fx_rates import FxRateService
@@ -584,15 +585,23 @@ def create_app(
 
     @app.post("/api/v1/extensions/copy-watcher/targets")
     async def add_copy_watcher_targets(body: WatcherAddRequest) -> Response:
-        if bool(ledger_service.demo_mode):
-            ledger_service.set_demo_mode(False)
         try:
-            await copy_watcher.add_targets(
+            rows = await copy_watcher.add_targets(
                 body.raw_input,
                 slot_alert=body.slot_alert,
                 trade_alert=body.trade_alert,
             )
-            return JSONResponse(content={"ok": True, **copy_watcher.get_status(demo_mode=False)})
+            if bool(ledger_service.demo_mode):
+                ledger_service.set_demo_mode(False)
+            return JSONResponse(content={
+                "ok": True, "added_portfolio_ids": [row["portfolio_id"] for row in rows if row.get("portfolio_id")],
+                **copy_watcher.get_status(demo_mode=False),
+            })
+        except SharePageRequired as exc:
+            return JSONResponse(status_code=422, content={
+                "detail": "Open the Binance share page in your browser, then paste the trader profile URL here.",
+                "detail_zh": str(exc), "share_url": exc.share_url,
+            })
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"detail": str(exc), "detail_zh": str(exc)})
         except CopyWatcherError as exc:

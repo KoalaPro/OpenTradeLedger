@@ -31,6 +31,7 @@ export class ApiError extends Error {
   errorCode: string
   rawError: string
   committed?: boolean
+  shareUrl?: string
 
   constructor(
     message: string,
@@ -42,6 +43,7 @@ export class ApiError extends Error {
       errorCode?: string
       rawError?: string
       committed?: boolean
+      shareUrl?: string
     },
   ) {
     super(message)
@@ -52,6 +54,7 @@ export class ApiError extends Error {
     this.retryAfterSec = Number(opts.retryAfterSec || 0)
     this.errorCode = opts.errorCode || ''
     this.rawError = opts.rawError || ''
+    this.shareUrl = opts.shareUrl
     this.committed = opts.committed
   }
 }
@@ -84,6 +87,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
       requireSetup: Boolean(body.require_setup),
       retryAfterSec: Number(body.retry_after_sec || 0),
       errorCode: String(body.error_code || ''),
+      shareUrl: typeof body.share_url === 'string' ? body.share_url : undefined,
       rawError: String(body.raw_error || ''),
       committed: typeof body.committed === 'boolean' ? body.committed : undefined,
     })
@@ -286,7 +290,7 @@ export const api = {
     rawInput: string,
     slotAlert = true,
     tradeAlert = true,
-  ): Promise<{ ok: boolean } & CopyWatcherStatusPayload> {
+  ): Promise<{ ok: boolean; added_portfolio_ids?: string[] } & CopyWatcherStatusPayload> {
     return req('/api/v1/extensions/copy-watcher/targets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
