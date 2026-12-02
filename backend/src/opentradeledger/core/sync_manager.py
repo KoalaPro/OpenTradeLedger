@@ -21,7 +21,7 @@ from opentradeledger.core.account_partition import (
 )
 from opentradeledger.core.booked_close_alerts import BookedCloseAlerts
 from opentradeledger.core.ledger_service import LedgerService
-from opentradeledger.core.notifier import bark_configured, dispatch_notification
+from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import IdentityProbeTransientError, VenueHealthTracker
 from opentradeledger.core.venue_primitives import STABLECOINS
@@ -624,7 +624,7 @@ class SyncManager:
                         is_transient = err_state["error_code"] in {"NETWORK_UNREACHABLE", "RATE_LIMITED", "UPSTREAM_5XX"}
                         consec = int(err_state.get("consecutive_failures") or 1)
                         should_alert = (consec == 3) if is_transient else (prev_health != "error")
-                        if should_alert and self.store.get_preferences().notifications == notification_settings:
+                        if should_alert and bark_destination(self.store.get_preferences().notifications) == close_alerts.destination:
                             acct_title = cred.label or acct_id.upper()
                             await self._maybe_notify(
                                 title=f"OpenTradeLedger · {acct_title} 同步异常",
@@ -967,6 +967,6 @@ class SyncManager:
             n = prefs.notifications
             if not bark_configured(n):
                 return
-            await dispatch_notification(n, title=title, body=body)
+            await dispatch_notification(n, category="sync_error", title=title, body=body)
         except Exception as exc:
             logger.debug("Optional notification dispatch skipped: %s", exc)

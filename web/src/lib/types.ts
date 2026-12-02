@@ -642,6 +642,15 @@ export interface CopyWatcherStatusPayload {
   items: CopyWatcherTargetItem[]
 }
 
+export type BarkAlertKind = 'watch_slot' | 'watch_open' | 'watch_reduce' | 'watch_close' | 'watch_one_way' | 'account_close' | 'sync_error'
+
+export interface BarkNotificationPolicy {
+  limit_hours: boolean
+  start: string
+  end: string
+  kinds: BarkAlertKind[]
+}
+
 export interface UserSettings {
   locale: Locale
   theme: Theme
@@ -671,6 +680,7 @@ export interface UserSettings {
     bark_server_url: string
     bark_push_key: string
     bark_push_key_set?: boolean
+    policy?: BarkNotificationPolicy
   }
 }
 

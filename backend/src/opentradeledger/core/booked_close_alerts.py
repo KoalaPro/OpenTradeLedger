@@ -9,7 +9,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from opentradeledger.adapters.base import BaseExchangeAdapter
-from opentradeledger.config import NotificationSettings
+from opentradeledger.config import NotificationPolicy, NotificationSettings
 from opentradeledger.core.account_partition import AccountScopedStore
 from opentradeledger.core.notifier import bark_destination, dispatch_notification
 from opentradeledger.core.store import PRIVATE_CLOSE_ALERTS_KEY, LedgerStore
@@ -54,7 +54,7 @@ def _booked_exits(adapter: BaseExchangeAdapter, scoped_store: AccountScopedStore
         return None
 
 
-def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts) -> int:
+def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts, policy: NotificationPolicy | None = None) -> int:
     # A statement may acquire fill evidence later. Previously booked parts do not ring again.
     previous_trade_ids = {r.trade_id for r in previous.values()}
     previous_statements = {r.trade_id: r.time_ms for key, r in previous.items() if key[2] == "statement"}
@@ -72,6 +72,7 @@ def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts) -> int:
     return sum(
         1 for key, receipt in current.items()
         if key not in previous
+        and (policy is None or policy.allows("account_close", at_ms=receipt.time_ms or None))
         and not (key[2] == "statement" and receipt.trade_id in previous_trade_ids)
         and not (receipt.trade_id in previous_statements and receipt.time_ms <= previous_statements[receipt.trade_id])
     )
@@ -83,7 +84,6 @@ class BookedCloseAlerts:
     def __init__(self, store: LedgerStore, account_id: str, settings: NotificationSettings) -> None:
         self.store = store
         self.scope = store.venue_scope(account_id)
-        self.settings = settings
         self.destination = bark_destination(settings)
         self.subscription = ""
 
@@ -102,7 +102,7 @@ class BookedCloseAlerts:
         # Seed before the adapter writes. First import has no prior history to compare.
         baseline = _booked_exits(adapter, scoped_store, now_s)
         with self.scope.edit_kv_dict(PRIVATE_CLOSE_ALERTS_KEY) as state:
-            if self.settings != self.store.get_preferences().notifications:
+            if self.destination != bark_destination(self.store.get_preferences().notifications):
                 return
             if state.get("destination") != self.destination:
                 state.clear()
@@ -125,7 +125,8 @@ class BookedCloseAlerts:
             saved = state.get("receipts")
             if saved is not None:
                 previous = {tuple(row[:4]): ExitReceipt(*row[4:]) for row in saved}
-                count = _new_booked_exits(previous, current)
+                policy = self.store.get_preferences().notifications.policy
+                count = _new_booked_exits(previous, current, policy) if policy.allows("account_close") else 0
                 if count:
                     state["pending"].append({
                         "title": f"OpenTradeLedger · {account_title} 新平仓入账",
@@ -151,8 +152,11 @@ class BookedCloseAlerts:
             try:
                 # Bound the entire request below the lease, including a slow streaming response.
                 async with asyncio.timeout(30):
-                    result = await dispatch_notification(self.settings, title=batch["title"], body=batch["body"])
-                acknowledged = result["ok"]
+                    settings = self.store.get_preferences().notifications
+                    if bark_destination(settings) != self.destination:
+                        return
+                    result = await dispatch_notification(settings, category="account_close", title=batch["title"], body=batch["body"])
+                acknowledged = result["ok"] or result.get("skipped", False)
             except Exception:
                 logger.exception("Could not deliver private Bark notification for %s", self.scope.venue_id)
             finally:

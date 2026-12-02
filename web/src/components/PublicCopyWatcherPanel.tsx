@@ -372,6 +372,11 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-[12px]">
+            {hasBark && onGoConfigureBark && (
+              <button type="button" onClick={onGoConfigureBark} className="font-medium text-[var(--accent)] hover:underline">
+                {isZh ? '通知时段与类型' : 'Notification hours & types'}
+              </button>
+            )}
             <button
               type="button"
               data-no-press="true"

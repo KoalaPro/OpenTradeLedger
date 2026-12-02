@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Bell, ChevronDown } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { api } from '../../lib/api'
+import { BarkNotificationRules } from './BarkNotificationRules'
 import type { UserSettings } from '../../lib/types'
 
 interface BarkNotifyCardProps {
@@ -197,6 +198,14 @@ export function BarkNotifyCard({
           </button>
         </div>
       </div>
+
+      <BarkNotificationRules
+        key={JSON.stringify(settings.notifications?.policy)}
+        policy={settings.notifications?.policy}
+        onSave={policy => onUpdateSettings({ notifications: { policy } })}
+        onSaved={() => flashOk(isZh ? '通知规则已保存' : 'Notification rules saved')}
+        onError={setErrorMsg}
+      />
 
       {/* Optional Outbound Network Proxy */}
       <div data-testid="outbound-proxy-card" className="pt-4 border-t border-[var(--border)] space-y-2">

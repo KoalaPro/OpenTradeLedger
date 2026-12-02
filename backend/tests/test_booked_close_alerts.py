@@ -124,7 +124,8 @@ async def test_private_alert_needs_evidence_and_same_device_throughout_sync(tmp_
 
 
 @pytest.mark.asyncio
-async def test_private_sync_health_alerts_and_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sync_alerts", [True, False])
+async def test_private_sync_health_alerts_and_recovery(tmp_path, monkeypatch, sync_alerts):
     from opentradeledger.adapters.base import VenueSyncOutcome
 
     store = LedgerStore(tmp_path)
@@ -132,6 +133,8 @@ async def test_private_sync_health_alerts_and_recovery(tmp_path, monkeypatch):
     registry = build_default_registry()
     service = LedgerService(store, vault, registry)
     service.update_preferences({"notifications": {"bark_push_key": "device"}})
+    if not sync_alerts:
+        service.update_preferences({"notifications": {"policy": {"kinds": ["account_close"]}}})
     vault.upsert(ExchangeCredentialRecord(venue_id="bybit", api_key="dummy", api_secret="dummy", remote_uid="u", account_role="master"))
     adapter = registry.get("bybit")
     monkeypatch.setattr(adapter, "create_client", lambda _: None)
@@ -159,7 +162,7 @@ async def test_private_sync_health_alerts_and_recovery(tmp_path, monkeypatch):
               ("partial", 1), ("healthy", 1), ("invalid", 2), ("invalid", 2), ("healthy", 2)]
     for mode, expected in phases:
         await manager.sync_all(force_all=True)
-        assert len(events) == expected, mode
+        assert len(events) == (expected if sync_alerts else 0), mode
     assert all("同步异常" in e for e in events)
 
 
@@ -327,3 +330,42 @@ async def test_booked_alert_retries_while_exchange_poll_is_in_backoff(close_feed
     result = await fresh().sync_all()
     assert result["venues"]["bingx"]["mode"] == "skipped_idle_backoff"
     assert len(accepted) == 1 and "新增 1 笔" in accepted[0]
+
+
+@pytest.mark.asyncio
+async def test_disabling_private_notifications_consumes_an_existing_retry(tmp_path, monkeypatch):
+    from opentradeledger.core.booked_close_alerts import BookedCloseAlerts
+    from opentradeledger.core.store import PRIVATE_CLOSE_ALERTS_KEY
+
+    store = LedgerStore(tmp_path)
+    prefs = store.get_preferences()
+    prefs.notifications.bark_push_key = "fixture"
+    store.save_preferences(prefs)
+    alerts = BookedCloseAlerts(store, "bingx", prefs.notifications)
+    scope = store.venue_scope("bingx")
+    scope.set_kv(PRIVATE_CLOSE_ALERTS_KEY, {"destination": alerts.destination, "pending": [{"title": "close", "body": "retry"}]})
+    prefs = store.get_preferences()
+    prefs.notifications.policy.kinds = []
+    store.save_preferences(prefs)
+    requests = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: requests.append(req.url.path) or httpx.Response(200, json={"code": 200})
+    )) as client:
+        async def dispatch(settings, **kwargs):
+            return await dispatch_notification(settings, client=client, **kwargs)
+        monkeypatch.setattr("opentradeledger.core.booked_close_alerts.dispatch_notification", dispatch)
+        await alerts.deliver()
+    assert not requests and not scope.get_kv(PRIVATE_CLOSE_ALERTS_KEY)["pending"]
+
+
+def test_private_delayed_overnight_exits_excluded_from_morning_batch():
+    from datetime import datetime
+    from opentradeledger.config import BEIJING, NotificationPolicy
+    from opentradeledger.core.booked_close_alerts import ExitReceipt, _new_booked_exits
+
+    policy = NotificationPolicy(limit_hours=True, start="08:00", end="23:00")
+    current = {("BTCUSDT", "long", "order", f"fill-{h}"): ExitReceipt(
+        "position", 1, int(datetime(2026, 1, 2, h, tzinfo=BEIJING).timestamp() * 1000)
+    ) for h in (1, 8, 22, 23)}
+    assert _new_booked_exits({}, current, policy) == 2
+    assert _new_booked_exits(current, current, policy) == 0

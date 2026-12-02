@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ModuleSettings(BaseModel):
@@ -15,9 +16,40 @@ class ModuleSettings(BaseModel):
     stocks: bool = True
 
 
+AlertKind = Literal["watch_slot", "watch_open", "watch_reduce", "watch_close", "watch_one_way", "account_close", "sync_error"]
+ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+BEIJING = timezone(timedelta(hours=8))
+
+
+class NotificationPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit_hours: bool = False
+    start: ClockTime = "08:00"
+    end: ClockTime = "22:00"
+    kinds: list[AlertKind] = Field(default_factory=lambda: list(get_args(AlertKind)))
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.limit_hours and self.start == self.end:
+            raise ValueError("Notification start and end must differ")
+        return self
+
+    def allows(self, kind: AlertKind, *, at_ms: int | None = None) -> bool:
+        if kind not in self.kinds:
+            return False
+        if not self.limit_hours:
+            return True
+        instant = datetime.now(BEIJING) if at_ms is None else datetime.fromtimestamp(at_ms / 1000, BEIJING)
+        local = instant.strftime("%H:%M")
+        if self.start < self.end:
+            return self.start <= local < self.end
+        return local >= self.start or local < self.end
+
+
 class NotificationSettings(BaseModel):
     bark_server_url: str = "https://api.day.app"
     bark_push_key: str = ""
+    policy: NotificationPolicy = Field(default_factory=NotificationPolicy)
 
 
 class UserPreferences(BaseModel):

@@ -28,7 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from opentradeledger.config import NotificationSettings
+from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings
 from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
 from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
@@ -1204,7 +1204,8 @@ class CopyWatcherService:
 
     def get_status(self, *, demo_mode: bool = False) -> dict[str, Any]:
         slot_s, trade_s, cool_s = self._effective_timings()
-        destination = bark_destination(self.store.get_preferences().notifications)
+        notifications = self.store.get_preferences().notifications
+        destination = bark_destination(notifications)
         has_bark = bool(destination)
         if demo_mode:
             return build_demo_copy_watcher_status(
@@ -1516,11 +1517,23 @@ class CopyWatcherService:
         return row
 
     @staticmethod
+    def _trade_kind(action: str) -> AlertKind:
+        if action in ("开多", "开空"):
+            return "watch_open"
+        if action.startswith("首次减仓") or action in ("平多", "平空"):
+            return "watch_reduce"
+        if action.endswith("全部平仓"):
+            return "watch_close"
+        return "watch_one_way"
+
+    @staticmethod
     def _trade_messages(
-        snap: PortfolioSlotSnapshot, act: LeadTradeActivity, fresh: Sequence[tuple[LeadOrderRecord, str]]
+        snap: PortfolioSlotSnapshot, act: LeadTradeActivity, fresh: Sequence[tuple[LeadOrderRecord, str]], policy: NotificationPolicy
     ) -> list[dict]:
         groups: dict[tuple[str, str, str], list[tuple[LeadOrderRecord, str]]] = {}
         for order, event_key in fresh:
+            if not policy.allows(CopyWatcherService._trade_kind(order.action_zh), at_ms=order.order_time_ms):
+                continue
             groups.setdefault((order.symbol, order.position_side, order.action_zh), []).append((order, event_key))
         positions = {(p.symbol, p.position_side): p for p in act.inferred_positions}
         messages = []
@@ -1547,6 +1560,7 @@ class CopyWatcherService:
             parts.append(f" ({legs[-1].time_bj}.{legs[-1].order_time_ms % 1000:03})")
             messages.append(
                 {
+                    "category": CopyWatcherService._trade_kind(action),
                     "title": f"📊 {snap.nickname} {symbol} {action}",
                     "body": "".join(parts),
                     "url": snap.app_deeplink,
@@ -1594,7 +1608,7 @@ class CopyWatcherService:
 
     def _position_messages(
         self, snap: PortfolioSlotSnapshot, summary: dict, act: LeadTradeActivity | None,
-        fresh: Sequence[tuple[LeadOrderRecord, str]], cursor: dict, wall_ms: int,
+        fresh: Sequence[tuple[LeadOrderRecord, str]], cursor: dict, wall_ms: int, policy: NotificationPolicy,
     ) -> list[dict]:
         settled = cursor["settled"]
         reductions = cursor["reductions"]
@@ -1618,7 +1632,7 @@ class CopyWatcherService:
             if key in reductions and reductions[key] <= closed:
                 reductions.pop(key)
                 ended_reductions[key] = closed
-            if not new:
+            if not new or not policy.allows("watch_close", at_ms=closed):
                 continue
             label = {"LONG": "多仓", "SHORT": "空仓"}.get(side, "仓位")
             parts = []
@@ -1632,6 +1646,7 @@ class CopyWatcherService:
             parts.append(_fmt_bj_ms(closed))
             bark_id = hashlib.sha256(f"copy-settlement:{snap.portfolio_id}:{identity}".encode()).hexdigest()
             messages.append({
+                "category": "watch_close",
                 "title": f"📊 {snap.nickname} {symbol} {label}全部平仓",
                 "body": "｜".join(parts),
                 "url": snap.app_deeplink,
@@ -1666,7 +1681,7 @@ class CopyWatcherService:
             reductions[key] = order.order_time_ms
             first = replace(order, position_side=side, action_zh="首次减仓（多）" if side == "LONG" else "首次减仓（空）")
             ordinary.append((first, event_key))
-        return messages + self._trade_messages(snap, act, ordinary)
+        return messages + self._trade_messages(snap, act, ordinary, policy)
 
     @staticmethod
     def _target(state: dict, original: dict) -> dict | None:
@@ -1693,8 +1708,10 @@ class CopyWatcherService:
         notifications = self.store.get_preferences().notifications
         if row.get("pending_destination") != bark_destination(notifications):
             return
-        result = await dispatch_notification(notifications, **message, client=self._injected_client)
-        if not result["ok"]:
+        # Queues created before categories were stored still obey the user's filters.
+        category = "watch_slot" if slot else message.get("category") or self._trade_kind(message["title"].rsplit(" ", 1)[-1])
+        result = await dispatch_notification(notifications, **{**message, "category": category}, client=self._injected_client)
+        if not result["ok"] and not result.get("skipped"):
             return
         # A UI action may have removed or replaced the target during the HTTP request.
         state = self._load_state()
@@ -1702,7 +1719,9 @@ class CopyWatcherService:
             return
         row = state["snapshots"][pid]
         if slot:
-            row.update(slot_pending=False, slot_reset=False, last_alert_ms=int(time.time() * 1000))
+            row["slot_pending"] = False
+            if result["ok"]:
+                row.update(slot_reset=False, last_alert_ms=int(time.time() * 1000))
         elif message in row.get("pending_trades", []):
             row["pending_trades"].remove(message)
         self._save_state(state)
@@ -1794,7 +1813,8 @@ class CopyWatcherService:
         if current is None:
             return None
         enabled = current.get("enabled", True)
-        destination = bark_destination(self.store.get_preferences().notifications)
+        notifications = self.store.get_preferences().notifications
+        destination = bark_destination(notifications)
         has_bark = bool(destination)
         row = self._snapshot(
             snap, act, state["snapshots"].get(pid, {}), wall_ms, history_error=history_error
@@ -1817,9 +1837,11 @@ class CopyWatcherService:
                     state["watermarks"].get(pid), act.orders, wall_ms, state["snapshots"].get(pid, {}).get("recent_orders", [])
                 )
                 state["watermarks"][pid] = cursor
-            messages = self._position_messages(snap, settlements, act, fresh, close_cursor, wall_ms)
+            messages = self._position_messages(snap, settlements, act, fresh, close_cursor, wall_ms, notifications.policy)
             if enabled and has_bark and current.get("trade_alert", True):
-                row.setdefault("pending_trades", []).extend(messages)
+                row.setdefault("pending_trades", []).extend(
+                    m for m in messages if notifications.policy.allows(m["category"])
+                )
         if not (enabled and has_bark and current.get("trade_alert", True)):
             row.pop("pending_trades", None)
         slot_due = (
@@ -1832,6 +1854,7 @@ class CopyWatcherService:
             and has_bark
             and current.get("slot_alert", True)
             and snap.has_open_slot
+            and notifications.policy.allows("watch_slot")
             and slot_due
             and wall_ms >= row.get("slot_blocked_until_ms", 0)
         )

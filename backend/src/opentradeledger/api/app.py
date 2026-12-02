@@ -45,7 +45,7 @@ from opentradeledger.api.schemas import (
     WatcherPatchRequest,
     WatcherTargetsRequest,
 )
-from opentradeledger.config import NotificationSettings
+from opentradeledger.config import NotificationPolicy
 from opentradeledger.core.account_partition import parse_adapter_id
 from opentradeledger.core.ai_reviewer import (
     _normalize_ai_base,
@@ -460,6 +460,14 @@ def create_app(
         clear = clear or changes.get("clear_bark_push_key") is True or changes.get("bark_push_key") == "__CLEAR__"
         has_edit = clear or "bark_push_key" in changes or "bark_server_url" in changes
         current = ledger_service.get_preferences().notifications
+        if "policy" in changes:
+            try:
+                patch["notifications"] = {"policy": NotificationPolicy.model_validate(changes["policy"]).model_dump()}
+            except ValueError:
+                return JSONResponse(status_code=422, content={
+                    "detail": "Invalid alert types or notification window. Use distinct times in HH:MM format.",
+                    "detail_zh": "请使用有效的通知类型，时间格式为 HH:MM，限定时段的起止时间须不同。",
+                })
         candidate = current
         if has_edit:
             raw_server = str(changes.get("bark_server_url", current.bark_server_url) or "")
@@ -473,7 +481,7 @@ def create_app(
                         "detail_zh": "更换 Bark 服务器时，请重新填写该服务器的设备 Key 或完整链接",
                     })
                 key = current.bark_push_key
-            candidate = NotificationSettings(bark_server_url=server, bark_push_key=key)
+            candidate = current.model_copy(update={"bark_server_url": server, "bark_push_key": key})
             bark_edit_generation += 1
 
         generation = bark_edit_generation
@@ -500,7 +508,7 @@ def create_app(
                 })
 
         if has_edit and current != candidate:
-            patch["notifications"] = candidate.model_dump()
+            patch.setdefault("notifications", {}).update(bark_server_url=candidate.bark_server_url, bark_push_key=candidate.bark_push_key)
         if patch:
             _apply_settings_patch(patch)
             if "outbound_proxy_url" in patch:

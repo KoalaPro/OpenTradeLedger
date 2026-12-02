@@ -329,6 +329,7 @@ def test_legacy_notification_settings_migrate_to_bark_only(tmp_path: Path, with_
         vault = CredentialVault(tmp_path)
         for key in ("webhook_url", "telegram_bot_token"):
             retired_fields[key] = vault.encrypt_secret_str(old[key])
+        raw["notifications"].pop("policy", None)
         raw["notifications"].update(retired_fields)
         conn.execute("UPDATE otl_preferences SET payload_json = ?", (json.dumps(raw),))
 
@@ -338,6 +339,7 @@ def test_legacy_notification_settings_migrate_to_bark_only(tmp_path: Path, with_
     settings = client.get("/api/v1/settings").json()
     assert settings["locale"] == "en"
     assert settings["notifications"] == {
+        "policy": NotificationSettings().policy.model_dump(),
         "bark_server_url": "https://api.day.app", "bark_push_key": "", "bark_push_key_set": with_bark,
     }
     with sqlite3.connect(store.db_path) as conn:
@@ -498,3 +500,60 @@ def test_bark_host_change_needs_explicit_key_and_preserves_existing_on_empty_inp
     assert sent == [("https://different.test", "pasted")]
     current = LedgerStore(tmp_path).get_preferences().notifications
     assert current.bark_server_url == "https://different.test" and current.bark_push_key == "pasted"
+
+
+@pytest.mark.parametrize("start,end,allowed", [
+    ("08:00", "23:00", [False, True, True, False]),
+    ("23:00", "08:00", [True, False, False, True]),
+])
+def test_bark_window_beijing_boundaries(start, end, allowed):
+    from datetime import datetime, timezone
+    from opentradeledger.config import NotificationPolicy
+
+    policy = NotificationPolicy(limit_hours=True, start=start, end=end, kinds=["watch_close"])
+    # UTC moments correspond to 07:59, 08:00, 22:59 and 23:00 in Beijing.
+    stamps = [datetime.fromisoformat(date).replace(tzinfo=timezone.utc).timestamp() * 1000 for date in
+              ("2026-01-01T23:59", "2026-01-02T00:00", "2026-01-02T14:59", "2026-01-02T15:00")]
+    assert [policy.allows("watch_close", at_ms=int(t)) for t in stamps] == allowed
+    assert all(not policy.allows("watch_open", at_ms=int(t)) for t in stamps)
+
+
+def test_bark_policy_can_be_saved_without_testing_or_exposing_device(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    store = LedgerStore(tmp_path)
+    prefs = store.get_preferences()
+    prefs.notifications.bark_push_key = "existing-device"
+    store.save_preferences(prefs)
+    test_ring = AsyncMock(return_value={"ok": True, "sent": ["bark"], "errors": {}})
+    monkeypatch.setattr(CopyWatcherService, "send_test_ring", test_ring)
+    client = TestClient(create_app(data_dir=tmp_path, enable_background_sync=False, require_auth=False, auto_prompt_setup=False))
+    url = "/api/v1/settings"
+    policy = {"limit_hours": True, "start": "08:00", "end": "23:00", "kinds": []}
+    res = client.put(url, json={"notifications": {"policy": policy}})
+    assert res.status_code == 200 and res.json()["notifications"]["policy"] == policy
+    assert "existing-device" not in res.text
+    for bad in ({"end": "08:00"}, {"start": "25:01"}, {"kinds": ["typo"]}):
+        assert client.put(url, json={"notifications": {"policy": {**policy, **bad}}}).status_code == 422
+    assert store.get_preferences().notifications.bark_push_key == "existing-device"
+    assert client.get(url).json()["notifications"]["policy"] == policy
+    test_ring.assert_not_awaited()
+    assert client.put(url, json={"notifications": {"bark_push_key": "another-device"}}).status_code == 200
+    test_ring.assert_awaited_once()
+    assert client.get(url).json()["notifications"]["policy"] == policy
+
+
+@pytest.mark.asyncio
+async def test_bark_disabled_types_never_contact_transport_and_manual_test_can_send():
+    n = NotificationSettings(bark_push_key="sample")
+    kinds = n.policy.kinds[:]
+    n.policy.kinds = []
+    seen = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: seen.append(req.url.path) or httpx.Response(200, json={"code": 200})
+    )) as client:
+        for kind in kinds:
+            result = await dispatch_notification(n, category=kind, title="sample", body="test", client=client)
+            assert result["skipped"] and not result["sent"]
+        assert seen == []
+        result = await dispatch_notification(n, title="manual", body="test", client=client)
+    assert result["ok"] and len(seen) == 1

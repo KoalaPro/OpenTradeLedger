@@ -1003,3 +1003,74 @@ def test_single_page_total_drift_and_ignored_cursor_filter():
                 await client.fetch_trade_activity(A, now_ms=now)
 
     asyncio.run(run())
+
+
+def test_watch_filters_preserve_cursors_and_skip_pre_upgrade_retries(feed):
+    from opentradeledger.core.copy_watcher import WATCHER_META_KEY
+
+    feed.add()
+    now = int(time.time() * 1000)
+    feed.orders[A].append(fill(now + 1))
+    feed.reject.add("binance-copy-trade")
+    feed.poll()
+    state = feed.store.get_meta(WATCHER_META_KEY)
+    state["snapshots"][A]["pending_trades"][0].pop("category")
+    feed.store.set_meta(WATCHER_META_KEY, state)
+    prefs = feed.store.get_preferences()
+    prefs.notifications.policy.kinds = ["watch_close"]
+    feed.store.save_preferences(prefs)
+    feed.pushes.clear()
+    feed.reject.clear()
+    feed.full[A] = False
+    feed.orders[A].append(fill(now + 2, ".001", "SELL", "LONG"))
+    feed.orders[A].append(fill(now + 3, ".001", "BUY", "BOTH"))
+    feed.restart()
+    assert feed.poll()[A]["pending_alert_count"] == 0 and not feed.pushes
+    feed.closed_positions[A] = [dict(symbol="BTCUSDT", side="Long", status="All Closed", positionId="done", opened=feed.at,
+                                     closed=now + 4, closedVolume=".02", avgClosePrice="90000", closingPnl="2")]
+    feed.poll()
+    assert len(feed.pushes) == 1 and "全部平仓" in feed.pushes[0][1]
+    feed.full[A] = True
+    prefs.notifications.policy.kinds += ["watch_open", "watch_reduce", "watch_one_way", "watch_slot"]
+    feed.store.save_preferences(prefs)
+    feed.restart()
+    feed.poll()
+    assert len(feed.pushes) == 1
+
+
+def test_night_polls_advance_cursor_drop_retries_and_skip_late_overnight_fills(feed, monkeypatch):
+    from datetime import datetime
+    from opentradeledger.config import BEIJING
+
+    evening = datetime(2026, 1, 2, 22, 59, tzinfo=BEIJING).timestamp()
+    clock = [evening]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(clock[0], tz)
+
+    monkeypatch.setattr("opentradeledger.config.datetime", Clock)
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    feed.at = int(evening * 1000) - 60000
+    feed.orders[A] = [fill(feed.at)]
+    prefs = feed.store.get_preferences()
+    prefs.notifications.policy.limit_hours = True
+    prefs.notifications.policy.end = "23:00"
+    feed.store.save_preferences(prefs)
+    feed.add()
+    feed.reject.add("binance-copy-trade")
+    feed.orders[A].append(fill(int(evening * 1000)))
+    assert feed.poll()[A]["pending_alert_count"] == 1
+    clock[0] += 60
+    feed.reject.clear()
+    feed.orders[A].append(fill(int(clock[0] * 1000)))
+    assert feed.poll()[A]["pending_alert_count"] == 0
+    feed.restart()
+    clock[0] += 9 * 3600
+    feed.orders[A].append(fill(int((clock[0] - 120) * 1000)))
+    feed.poll()
+    assert len(feed.pushes) == 1 and feed.pushes[0][-1] == 503
+    feed.orders[A].append(fill(int(clock[0] * 1000)))
+    feed.poll()
+    assert len(feed.pushes) == 2 and feed.pushes[1][-1] == 200

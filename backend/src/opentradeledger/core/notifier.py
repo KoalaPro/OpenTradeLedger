@@ -8,7 +8,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from opentradeledger.config import NotificationSettings
+from opentradeledger.config import AlertKind, NotificationSettings
 
 DEFAULT_BARK_SERVER_URL = "https://api.day.app"
 
@@ -80,11 +80,14 @@ async def dispatch_notification(
     settings: NotificationSettings,
     *,
     title: str,
+    category: AlertKind | None = None,
     body: str,
     url: str = "",
     bark_params: dict[str, str] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
+    if category is not None and not settings.policy.allows(category):
+        return {"ok": False, "skipped": True, "sent": [], "errors": {}}
     bark_srv, bark_key = parse_bark_input(settings.bark_server_url, settings.bark_push_key)
     if not bark_key:
         return {"ok": False, "sent": [], "errors": {}}

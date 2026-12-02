@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nProvider } from '../i18n'
 import { CurrencyProvider, DEFAULT_FX } from '../lib/currency'
+import { BarkNotificationRules } from '../components/settings/BarkNotificationRules'
 import { ExtensionsPage } from '../pages/ExtensionsPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import type { DashboardData, UserSettings } from '../lib/types'
@@ -462,4 +463,19 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
       })
     })
   })
+})
+
+
+it('saves Bark hours and selected types, allowing an overnight window and an empty selection', async () => {
+  const save = vi.fn().mockResolvedValue(true)
+  render(<I18nProvider locale="zh-CN"><BarkNotificationRules onSave={save} onSaved={() => {}} onError={() => {}} /></I18nProvider>)
+  fireEvent.click(screen.getByLabelText('仅在指定时段通知（北京时间）'))
+  fireEvent.change(screen.getByLabelText('开始'), { target: { value: '22:00' } })
+  const button = screen.getByRole('button', { name: '保存通知规则' }) as HTMLButtonElement
+  expect(button.disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('结束'), { target: { value: '08:00' } })
+  expect(screen.getByText('次日结束')).toBeTruthy()
+  for (const kind of screen.getAllByRole('checkbox').slice(1)) fireEvent.click(kind)
+  fireEvent.click(button)
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ limit_hours: true, start: '22:00', end: '08:00', kinds: [] }))
 })
