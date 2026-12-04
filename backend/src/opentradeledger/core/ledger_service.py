@@ -1307,6 +1307,7 @@ class LedgerService:
                             "venue_name_zh": r["venue_name_zh"],
                             "summary": r["summary"],
                             "summary_zh": r["summary_zh"],
+                            **({"holding_channels": r["holding_channels"]} if r.get("holding_channels") else {}),
                         }
                         for r in stock_venue_fee_rates
                     ],

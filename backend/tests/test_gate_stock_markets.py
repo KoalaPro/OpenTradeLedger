@@ -308,3 +308,20 @@ def test_won_alias_only_for_gate_korea_across_holdings_deals_and_receipts(tmp_pa
     assert {row["change"] for row in book.stocks.cash_ledger} == {"+3 00001 / -300 KRW", "-12 KRW"}
     assert next(row["fee_detail"] for row in book.stocks.cash_ledger if "fee_detail" in row) == "30 KRW"
     assert scope.get_kv("live_bundle")["stock_positions"][0]["quote_currency"] == "K"
+
+
+def test_dashboard_keeps_the_scope_of_gate_stock_fee_schedules(tmp_path):
+    from opentradeledger.core.ledger_service import LedgerService
+    from opentradeledger.security.vault import CredentialVault
+
+    store = LedgerStore(tmp_path)
+    store.venue_scope("gate").set_kv("live_bundle", {
+        "wallet_total": {"total": {"amount": "200"}},
+        "stock_positions": [{"exchange": "us", "symbol": "AAPL", "volume": "1", "quote_currency": "USD"}],
+        "stock_fee_rates": [{"vip_level": 0, "maker_fee": "0.001", "taker_fee": "0.001"}],
+    })
+    service = LedgerService(store, CredentialVault(tmp_path), build_default_registry(), default_demo_mode=False)
+    stocks = service.get_dashboard()["extensions"]["stocks"]
+    rate = next(row for row in stocks["venue_fee_rates"] if row["venue_id"] == "gate")
+    assert rate["holding_channels"] == ["Korean Equity", "Japanese Equity"]
+    assert stocks["holdings"][0]["channel"] not in rate["holding_channels"]
