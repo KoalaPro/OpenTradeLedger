@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.fill_history_retry import fill_history_retry
 from opentradeledger.adapters.htx.client import (
     HtxApiError,
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 HTX_MERGE_SPECS = {
+    "stock_fills": stock_fill_key,
     "matches": lambda r: htx_match_unique_key(r),
     "financials": htx_financial_key,
     "deposits": lambda r: str(r.get("id") or r.get("tx-hash") or f"{r.get('created-at')}_{r.get('amount')}"),
@@ -107,6 +109,7 @@ async def sync_htx_venue(
     if existing_snap and {"swap_accounts", "isolated_accounts"}.intersection(failed_fields):
         # Only carry forward cached balances that are safe to value.
         extract_htx_snapshot_activity(raw_snap)
+    await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("htx", raw_snap, merge_specs=HTX_MERGE_SPECS)
     eq_usd, has_open, fp_after = extract_htx_snapshot_activity(snap)
     return VenueSyncOutcome(

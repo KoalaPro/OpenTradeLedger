@@ -6,6 +6,8 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.adapters.base import (
     AdapterMeta,
@@ -16,6 +18,7 @@ from opentradeledger.adapters.base import (
 from opentradeledger.adapters.hyperliquid.client import (
     _norm_hl_symbol,
     normalize_hyperliquid_closed_trades,
+    cached_hyperliquid_stock_pairs,
     resolve_hyperliquid_spot_market,
     resolve_hyperliquid_spot_price,
 )
@@ -97,6 +100,25 @@ def _compute_hl_principal(
         has_inflow |= incoming
         net += amount if incoming else -amount
     return round(float(net), 2), has_inflow, missing_values
+
+
+def _stock_cash_ledger(meta, snap):
+    pairs = cached_hyperliquid_stock_pairs(snap)
+    ledger = []
+    for fill in snap.get("fills") or []:
+        if not isinstance(fill, dict):
+            continue
+        market = pairs.get(str(fill.get("coin") or "").upper())
+        if not market:
+            continue
+        row = equity_fill_row(
+            meta, symbol=market["symbol"], trade_id=fill.get("tid"), time_ms=fill.get("time"),
+            side={"B": "buy", "A": "sell"}.get(fill.get("side")), qty=fill.get("sz"), price=fill.get("px"),
+            quote_asset=market.get("quote_asset"), fee=fill.get("fee"), fee_asset=fill.get("feeToken"),
+        )
+        if row:
+            ledger.append(row)
+    return ledger
 
 
 def build_hyperliquid_venue_ledger(
@@ -350,6 +372,7 @@ def build_hyperliquid_venue_ledger(
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(),
         stocks=VenueStockBundle(
+            cash_ledger=_stock_cash_ledger(meta, snap) + stock_transfer_rows(meta, snap),
             holdings=stock_holdings, perpetuals=stock_perps,
             equity_usd=round(sum(row["market_value_usd"] for row in stock_holdings), 2),
         ),

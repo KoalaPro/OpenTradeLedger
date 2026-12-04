@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.stock_fill_sync import stock_fill_key
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.okx.client import (
     CONTRACT_TYPES, bill_key, contract_type, fill_key, funding_bill_key, valid_funding_balances, validate_snapshot_funding,
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 OKX_MERGE_SPECS = {
+    "stock_fills": stock_fill_key,
     "instruments": lambda r: (r.get("instId"), r.get("listTime")),
     "positions_history": lambda r: f"{r.get('posId')}_{r.get('uTime')}_{r.get('instId')}",
     "fills": fill_key,
@@ -74,10 +76,21 @@ async def sync_okx_venue(
     # Retry a full read until both kinds of history have been obtained.
     backfilled = existing_snap.get("_contract_history_backfilled") and existing_snap.get("_funding_history_backfilled")
     since_ms = max(0, last_sync_ms - 2 * 86_400_000) if backfilled and not force_full else 0
+    last_stock_read = int(existing_snap.get("_stock_fills_checked_ms") or 0)
+    stock_since_ms = 0 if force_full else max(0, last_stock_read - 300_000)
     try:
-        raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+        fetch = client.fetch_full_snapshot(since_ms=since_ms, stock_since_ms=stock_since_ms)
     except TypeError:
-        raw_snap = await client.fetch_full_snapshot()
+        # Clients predating spot-equity history accept the original incremental or no-argument form.
+        try:
+            fetch = client.fetch_full_snapshot(since_ms=since_ms)
+        except TypeError:
+            fetch = client.fetch_full_snapshot()
+    raw_snap = await fetch
+    if raw_snap.pop("_stock_fills_read", False):
+        raw_snap["_stock_fills_checked_ms"] = now_s * 1000
+    else:
+        raw_snap["_stock_fills_checked_ms"] = 0 if force_full else last_stock_read
     if raw_snap.get("_invalid_wallet_fields"):
         require_wallet_cache(
             raw_snap, existing_snap,

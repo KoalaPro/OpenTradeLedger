@@ -18,6 +18,7 @@ from opentradeledger.adapters.balance_validation import wallet_rows
 from opentradeledger.adapters.compat_creds import EasiCoinCredentials
 from opentradeledger.adapters.easicoin.identity import EasiCoinIdentityError, account_uid
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.adapters.stock_listings import VENUE_STOCK_LISTINGS
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
 logger = logging.getLogger("gate_manual.easicoin")
@@ -414,6 +415,34 @@ class EasiCoinReadOnlyClient:
                     if c_b in held_ec_stocks and str(br.get("type") or "").lower() in ("buy", "sell", "trade", ""):
                         spot_stock_fills.setdefault(c_b, []).append(dict(br))
 
+        # Account-wide bills also include the debit after the last share was sold.
+        # Only query when the venue has confirmed spot equity listings.
+        stock_bills = []
+        if VENUE_STOCK_LISTINGS.get("EASICOIN"):
+            now = self._now_ms()
+            intervals = [(max(0, now - 90 * 86400_000 + 1), now)]
+            while intervals:
+                left, right = intervals.pop()
+                res = await self._safe_get(
+                    "/spot-api/account/private/v1/bills",
+                    [("start_time", left), ("end_time", right), ("limit", 100)], warnings=warnings,
+                )
+                rows = _balance_rows(res)
+                if not isinstance(rows, list):
+                    warnings.append("stock bills: incomplete history")
+                    break
+                for bill in rows:
+                    if isinstance(bill, dict) and classify_spot_stock_token(bill.get("token_name"), exchange="EASICOIN"):
+                        stock_bills.append(bill)
+                if len(rows) < 100:
+                    continue
+                if left >= right or not all(isinstance(r, dict) and str(r.get("create_time")).isdecimal()
+                                            and left <= int(r["create_time"]) <= right for r in rows):
+                    warnings.append("stock bills: full window with no timestamp progress")
+                    break
+                middle = (left + right) // 2
+                intervals.extend([(middle + 1, right), (left, middle)])
+
         out: dict[str, Any] = {
             "userid": uid,
             "futures_balances": futures_list,
@@ -423,7 +452,7 @@ class EasiCoinReadOnlyClient:
             "futures_open_orders": list(((open_ord_res or {}).get("data") or {}).get("list") or []),
             "fee_rates": list(((fee_res or {}).get("data") or {}).get("list") or []),
             "tickers": tickers_list,
-            "stock_bundle": {"spot_stock_fills": spot_stock_fills},
+            "stock_bundle": {"spot_stock_fills": spot_stock_fills, "spot_stock_bills": stock_bills},
         }
         if invalid_wallet_fields:
             out["_invalid_wallet_fields"] = invalid_wallet_fields

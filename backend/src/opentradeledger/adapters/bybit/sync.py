@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.bybit.accounting import TRANSFER_FIELDS, bybit_principal_flows
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bybit.client import valid_funding_balance, validate_snapshot_funding
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 BYBIT_MERGE_SPECS = {
+    "stock_fills": stock_fill_key,
     "closed_pnl": lambda r: f"{r.get('orderId')}_{r.get('updatedTime')}_{r.get('symbol')}",
     "executions": lambda r: str(r.get("execId") or f"{r.get('orderId')}_{r.get('execTime')}"),
     "tx_logs": lambda r: str(r.get("id") or f"{r.get('transactionTime')}_{r.get('type')}_{r.get('symbol')}_{r.get('cashFlow')}"),
@@ -116,6 +118,7 @@ async def sync_bybit_venue(
     # Merge any verified pages into the archive even when a later page failed.
     # The failed field's marker will trigger a fresh scan on the next sync.
     raw_snap["_failed_fields"] = [field for field in failed_fields if field not in HISTORY_MARKERS]
+    await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot(
         "bybit", raw_snap, merge_specs=BYBIT_MERGE_SPECS, validate=extract_bybit_snapshot_activity,
     )

@@ -15,6 +15,8 @@ from urllib.parse import urlencode
 import httpx
 
 from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
+from opentradeledger.adapters.spot_trade_activity import discovery_batch
+from opentradeledger.adapters.stock_listings import VENUE_STOCK_LISTINGS
 from opentradeledger.adapters.compat_creds import MexcCredentials
 from opentradeledger.adapters.stock_channels import (
     _KNOWN_CRYPTO_EXCLUSIONS,
@@ -37,6 +39,18 @@ valid_futures_assets = partial(
     wallet_rows, names=("currency",), amounts=("equity", "cashBalance"),
     optional=("availableBalance", "bonus", "unrealized", "positionMargin"),
 )
+
+def _stock_market(row: Mapping[str, Any]) -> tuple[str, dict[str, str]] | None:
+    base = str(row.get("baseAsset") or "").strip().upper()
+    pair = str(row.get("symbol") or "").strip().upper()
+    if not base or pair != base + "USDT":
+        return None
+    tags = {str(tag).strip().lower() for tag in (row.get("conceptPlates") or [])}
+    if not tags.intersection({"tokenized stocks", "stock tokens", "xstocks", "股票代币", "代币化股票"}):
+        return None
+    return base, {"spot_pair": pair, "underlying": str(row.get("underlyingSymbol") or ""),
+                  "name": str(row.get("fullName") or ""), "series": "MEXC 美股代币"}
+
 
 class MexcApiError(RuntimeError):
     """Raised when MEXC returns a non-200 HTTP response or non-success business code."""
@@ -286,7 +300,7 @@ class MexcReadOnlyClient:
                     return str(row[4])
         return None
 
-    async def fetch_live_overview_bundle(self) -> dict[str, Any]:
+    async def fetch_live_overview_bundle(self, *, previous_stock_bundle: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         """Fetch live Spot + Futures balances, open positions, open orders, referCode, MX deduct status, and tickers."""
         warnings: list[str] = []
         failed_fields: list[str] = []
@@ -421,7 +435,7 @@ class MexcReadOnlyClient:
                 continue
 
         stock_bundle = await self._fetch_stock_bundle(
-            spot_balances,
+            spot_balances, previous=previous_stock_bundle, refresh_markets=True,
             failed_fields=failed_fields,
             warnings=warnings,
         )
@@ -449,6 +463,8 @@ class MexcReadOnlyClient:
         self,
         spot_balances: Sequence[dict[str, Any]],
         *,
+        previous: Optional[dict[str, Any]] = None,
+        refresh_markets: bool = False,
         failed_fields: Optional[list[str]] = None,
         warnings: Optional[list[str]] = None,
     ) -> dict[str, Any]:
@@ -462,6 +478,36 @@ class MexcReadOnlyClient:
             for b in spot_balances
             if str(b.get("asset") or "").strip().upper() not in _KNOWN_CRYPTO_EXCLUSIONS
         ]
+        previous = previous or {}
+        tracked = set(previous.get("tracked_stock_assets") or ()) | set(previous.get("spot_stock_trades") or {})
+        previous_catalog = {**(previous.get("tokenized_catalog") or {}), **(previous.get("flow_tokenized_catalog") or {})}
+        tokenized_catalog.update({
+            asset: row for asset, row in previous_catalog.items()
+            if asset in tracked and isinstance(row, dict) and row.get("spot_pair") == asset + "USDT"
+        })
+        market_catalog = dict(previous.get("stock_market_catalog") or {})
+        market_checked = int(previous.get("stock_market_checked_ms") or 0)
+        now_ms = int(self._clock_ms())
+        if refresh_markets and (not market_checked or now_ms - market_checked >= _DAY_MS):
+            try:
+                info = await self.spot_request("GET", "/api/v3/exchangeInfo", signed=False)
+                all_symbols = info.get("symbols") if isinstance(info, dict) else None
+                if isinstance(all_symbols, list):
+                    for item in all_symbols:
+                        listing = _stock_market(item) if isinstance(item, dict) else None
+                        if listing:
+                            asset, metadata = listing
+                            market_catalog[asset] = metadata
+                    market_checked = now_ms
+            except Exception as exc:
+                if _is_fatal_mexc_error(exc):
+                    raise
+                if warnings is not None:
+                    warnings.append(f"stock exchangeInfo: {exc}")
+                market_checked = now_ms - _DAY_MS + 3600_000
+        for asset in tracked.union(candidates):
+            if asset in market_catalog:
+                tokenized_catalog[asset] = market_catalog[asset]
         probe_coins = sorted(set(candidates))[:15]
         if "NVDAX" not in probe_coins:
             probe_coins = ["NVDAX", *probe_coins]
@@ -478,12 +524,8 @@ class MexcReadOnlyClient:
                     for sym_item in ex_info.get("symbols") or []:
                         if not isinstance(sym_item, Mapping):
                             continue
-                        pair = str(sym_item.get("symbol") or "").strip().upper()
-                        base = str(sym_item.get("baseAsset") or "").strip().upper()
-                        if pair != f"{coin_u}USDT" or base != coin_u:
-                            continue
-                        plates = {str(p).strip().lower() for p in (sym_item.get("conceptPlates") or [])}
-                        if plates & {"tokenized stocks", "stock tokens", "xstocks", "股票代币", "代币化股票"}:
+                        listing = _stock_market(sym_item)
+                        if listing and listing[0] == coin_u:
                             if not spot_stock_fee_rate and (
                                 sym_item.get("makerCommission") is not None
                                 or sym_item.get("takerCommission") is not None
@@ -492,13 +534,8 @@ class MexcReadOnlyClient:
                                     "makerCommission": str(sym_item.get("makerCommission") or "0"),
                                     "takerCommission": str(sym_item.get("takerCommission") or "0"),
                                 }
-                            if coin_u in candidates:
-                                tokenized_catalog[coin_u] = {
-                                    "spot_pair": pair,
-                                    "underlying": str(sym_item.get("underlyingSymbol") or ""),
-                                    "name": str(sym_item.get("fullName") or ""),
-                                    "series": "MEXC 美股代币",
-                                }
+                            if coin_u in candidates or coin_u in tracked:
+                                tokenized_catalog[coin_u] = listing[1]
             except Exception as exc:
                 if _is_fatal_mexc_error(exc):
                     raise
@@ -523,10 +560,69 @@ class MexcReadOnlyClient:
                     if failed_fields is not None and "stock_bundle" not in failed_fields:
                         failed_fields.append("stock_bundle")
 
+        monitored = {a for a in tracked.union(candidates)
+                     if classify_spot_stock_token(a, exchange="MEXC", dynamic_catalog=tokenized_catalog)}
+        discover = discovery_batch(set(VENUE_STOCK_LISTINGS["MEXC"]) | set(market_catalog) | set(tokenized_catalog), monitored,
+                                   previous.get("stock_scan_after") or "")
+        flow_trades = {}
+        completed = dict(previous.get("stock_trade_checked_ms") or {})
+        for asset in [*sorted(monitored), *discover]:
+            pair = asset + "USDT"
+            # MEXC supports one month of history and has no fill-ID cursor.
+            # Bisect saturated time windows without dropping equal timestamps.
+            start = max(0, now_ms - 30 * _DAY_MS + 1,
+                        min(int(completed.get(pair) or 0), now_ms - _DAY_MS))
+            pending = [(start, now_ms)]
+            records = {}
+            success = True
+            while pending:
+                left, right = pending.pop()
+                try:
+                    page = await self.spot_request(
+                        "GET", "/api/v3/myTrades",
+                        [("symbol", pair), ("startTime", left), ("endTime", right), ("limit", 1000)],
+                    )
+                except Exception as exc:
+                    if _is_fatal_mexc_error(exc):
+                        raise
+                    if warnings is not None:
+                        warnings.append(f"stock trades {pair}: {exc}")
+                    success = False
+                    break
+                if not isinstance(page, list):
+                    if warnings is not None:
+                        warnings.append(f"stock trades {pair}: malformed page")
+                    success = False
+                    break
+                rows = [r for r in page if isinstance(r, dict) and r.get("symbol") == pair and r.get("id") is not None]
+                records.update((r["id"], r) for r in rows)
+                if len(page) < 1000:
+                    continue
+                if left >= right or not all(str(r.get("time")).isdecimal() and left <= int(r["time"]) <= right for r in rows) or not rows:
+                    if warnings is not None:
+                        warnings.append(f"stock trades {pair}: cannot paginate saturated time range {left}..{right}")
+                    success = False
+                    break
+                middle = (left + right) // 2
+                pending.extend([(middle + 1, right), (left, middle)])
+            flow_trades[asset] = list(records.values())
+            if records:
+                monitored.add(asset)
+                if asset in market_catalog:
+                    tokenized_catalog[asset] = market_catalog[asset]
+            if success:
+                completed[pair] = now_ms
+
         return {
             "tokenized_catalog": tokenized_catalog,
             "spot_stock_trades": spot_stock_trades,
             "spot_stock_fee_rate": spot_stock_fee_rate,
+            "tracked_stock_assets": sorted(monitored),
+            "stock_scan_after": discover[-1] if discover else "",
+            "stock_trade_checked_ms": completed,
+            "stock_market_catalog": market_catalog,
+            "stock_market_checked_ms": market_checked,
+            "spot_flow_trades": flow_trades,
         }
 
     async def fetch_contract_specs(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:

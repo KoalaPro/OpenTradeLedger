@@ -14,6 +14,9 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.gate.stock_flows import (
+    IPO_CODES, stock_fills, token_cash_rows, token_movements, transaction_key, transaction_type_zh, unbooked_ipo_postings,
+)
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
@@ -427,7 +430,7 @@ def _build_gate_stock_section(
     for tx in stock_transactions:
         ts_ms = norm_ms(tx.get("time"))
         ts_t = norm_sec(ts_ms)
-        tp_zh = str(tx.get("type_desc") or tx.get("type") or "")
+        tp_zh = transaction_type_zh(tx)
         tx_with_ms.append(
             (
                 ts_ms,
@@ -435,6 +438,8 @@ def _build_gate_stock_section(
                     "venue_id": "gate",
                     "venue_name": meta.display_name,
                     "venue_name_zh": meta.display_name_zh,
+                    "time_ms": ts_ms,
+                    "flow_id": "gate:stock:" + transaction_key(tx),
                     "time_str": fmt_bj(ts_t, "%Y-%m-%d %H:%M"),
                     "type": str(tx.get("type") or "Settlement"),
                     "type_zh": tp_zh,
@@ -587,7 +592,14 @@ def build_gate_venue_ledger(
     live_bundle = scope.get_kv("live_bundle", None)
     futures_closes = scope.load_records("futures_closes", desc=True)
     spot_account_book = scope.load_records("spot_account_book", desc=True)
-    if not live_bundle and not futures_closes and not spot_account_book:
+    archived_stock_fills = scope.load_records("stock_token_fills")
+    # Keep pre-upgrade rows, including ones that have aged out at Gate. Prefer a
+    # newly fetched copy when both archives contain the same posting.
+    stock_transactions = {
+        transaction_key(row): row for stream in ("stock_transactions", "stock_transaction_legs")
+        for row in scope.load_records(stream)
+    }
+    if not any((live_bundle, futures_closes, spot_account_book, stock_transactions, archived_stock_fills)):
         return None
     live_bundle = live_bundle if isinstance(live_bundle, dict) else {}
 
@@ -595,7 +607,6 @@ def build_gate_venue_ledger(
     futures_orders = scope.load_records("futures_orders", desc=True)
     partner_rebates = scope.load_records("partner_rebates", desc=True)
     stock_deals = scope.load_records("stock_deals", desc=False)
-    stock_transactions = scope.load_records("stock_transactions", desc=True)
     contract_specs = scope.get_kv("contract_specs", {}) or {}
     eod_snapshots = scope.load_records("eod_snapshots", desc=False)
 
@@ -1167,8 +1178,12 @@ def build_gate_venue_ledger(
 
     # Gate Stocks & Perpetuals
     stock_bundle, gate_spot_stk_val, gate_spot_stk_net = _build_gate_stock_section(
-        live_bundle, stock_deals, stock_transactions, partner_rebates, meta
+        live_bundle, stock_deals, list(stock_transactions.values()), partner_rebates, meta
     )
+    stock_bundle.cash_ledger.extend(token_cash_rows(meta, [
+        *archived_stock_fills, *stock_fills(live_bundle),
+    ]))
+    stock_bundle.cash_ledger.extend(token_movements(meta, spot_account_book))
     stock_bundle.perpetuals = build_venue_stock_perpetuals(
         public_trades,
         venue_id="gate",
@@ -1190,6 +1205,7 @@ def build_gate_venue_ledger(
     daily_ext_flow: dict[str, Decimal] = defaultdict(Decimal)
     launchpad_net_usdt = Decimal("0")
     has_launchpad_flow = False
+    ipo_spot_postings = []
     earn_ledger_usdt = Decimal("0")
     cv_net_usdt = Decimal("0")
 
@@ -1234,7 +1250,8 @@ def build_gate_venue_ledger(
 
         if ccy_sb != "USDT":
             continue
-        if cd in ("150222", "150223", "150256", "150258"):
+        if cd in IPO_CODES:
+            ipo_spot_postings.append(sb_row)
             launchpad_net_usdt += chg
             has_launchpad_flow = True
         elif tp in ("lend", "redeem") or cd in ("686", "687", "688", "150349"):
@@ -1243,18 +1260,23 @@ def build_gate_venue_ledger(
             cv_net_usdt += chg
 
     if has_launchpad_flow:
-        sub_str = f"{launchpad_net_usdt:+.2f}"
-        if not any(sub_str in r["change"] for r in stock_bundle.cash_ledger):
+        unmatched = unbooked_ipo_postings(ipo_spot_postings, stock_transactions.values())
+        missing_net = sum((dec(r.get("change")) for r in unmatched), Decimal("0"))
+        if missing_net:
+            latest_ipo_ms = max(norm_ms(r.get("time")) for r in unmatched)
             stock_bundle.cash_ledger.append(
                 {
                     "venue_id": "gate",
                     "venue_name": meta.display_name,
                     "venue_name_zh": meta.display_name_zh,
-                    "time_str": "IPO / Launchpad",
+                    "time_ms": latest_ipo_ms,
+                    "time_str": fmt_bj(norm_sec(latest_ipo_ms), "%Y-%m-%d %H:%M"),
+                    "flow_id": "gate:ipo:spot-net",
+
                     "type": "IPO Subscription Net Debit",
                     "type_zh": "美股打新认购净扣款",
                     "symbol": "USDT",
-                    "change": f"{sub_str} USDT",
+                    "change": f"{missing_net:+.2f} USDT",
                 }
             )
 

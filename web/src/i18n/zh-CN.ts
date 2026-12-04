@@ -213,6 +213,7 @@ export const zhCN = {
   st_holdings: '股票与代币持仓',
   st_cash: '资金与权益流水',
   st_perps: '跨平台股票与商品永续费率明细',
+  st_empty_cash: '暂无已同步的股票或股票代币流水',
   st_empty_holdings: '当前无正股或股票代币持仓',
 
   set_ex_title: '交易所只读适配器',

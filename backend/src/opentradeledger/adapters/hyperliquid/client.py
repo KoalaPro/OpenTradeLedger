@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
@@ -533,7 +534,7 @@ class HyperliquidReadOnlyClient:
         )
         has_at_mids = any(k.startswith("@") for k in raw_mids)
         if "spot_meta" in failed_fields:
-            failed_fields.extend(["spot_tickers", "spot_token_prices", "has_spot_meta"])
+            failed_fields.extend(["spot_tickers", "spot_token_prices", "has_spot_meta", "stock_pairs"])
 
         out: dict[str, Any] = {
             "venue_id": "hyperliquid",
@@ -545,6 +546,7 @@ class HyperliquidReadOnlyClient:
             "spot_tickers": spot_tickers,
             "spot_token_prices": spot_token_prices,
             "spot_markets": spot_markets,
+            "stock_pairs": hyperliquid_stock_pairs(spot_meta),
             "has_spot_meta": has_spot_meta,
             "has_at_mids": has_at_mids,
             "fills": fills,
@@ -561,6 +563,52 @@ class HyperliquidReadOnlyClient:
 
 
 _HL_QUOTE_STABLES = {"USDC", "USDT", "USDH", "USD"}
+
+
+def hyperliquid_stock_pairs(spot_meta):
+    """Resolve userFills coin names through spotMeta; wallet and market indices are distinct."""
+    tokens = {str(t["index"]): str(t["name"]).upper() for t in spot_meta.get("tokens", [])
+              if isinstance(t, dict) and t.get("index") is not None and t.get("name")}
+    pairs = {}
+    ambiguous = set()
+    for market in spot_meta.get("universe", []):
+        if not isinstance(market, dict) or market.get("index") is None:
+            continue
+        ids = market.get("tokens")
+        if not isinstance(ids, list) or len(ids) != 2:
+            continue
+        base_id, quote_id = map(str, ids)
+        base, quote = tokens.get(base_id), tokens.get(quote_id)
+        named = str(market.get("name") or "").upper()
+        index = f"@{market['index']}"
+        if not base or not quote or named not in {index, f"{base}/{quote}"}:
+            continue
+        identity = {"symbol": base, "token_index": base_id, "quote_asset": quote}
+        for alias in {named, index}:
+            if alias in pairs and pairs[alias] != identity:
+                ambiguous.add(alias)
+            pairs[alias] = identity
+    return {key: row for key, row in pairs.items() if key not in ambiguous
+            and classify_spot_stock_token(row["symbol"], exchange="HYPERLIQUID", token_index=row["token_index"])}
+
+
+def cached_hyperliquid_stock_pairs(snapshot):
+    rows = snapshot.get("stock_pairs")
+    if not isinstance(rows, dict):
+        # Older snapshots have one priced order book per token index.
+        rows, ambiguous = {}, set()
+        for token_id, market in (snapshot.get("spot_markets") or {}).items():
+            if not isinstance(market, dict) or not market.get("pair"):
+                continue
+            key = str(market["pair"]).upper()
+            if key in rows:
+                ambiguous.add(key)
+            rows[key] = {"symbol": market.get("asset"), "token_index": token_id, "quote_asset": market.get("quote_asset")}
+        for key in ambiguous:
+            rows.pop(key)
+    return {key: row for key, row in rows.items() if isinstance(row, dict)
+            and (key.startswith("@") and key[1:].isdigit() or key == f"{row.get('symbol')}/{row.get('quote_asset')}")
+            and classify_spot_stock_token(row.get("symbol"), exchange="HYPERLIQUID", token_index=row.get("token_index"))}
 
 
 def build_hyperliquid_spot_prices(

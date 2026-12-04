@@ -7,6 +7,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -303,7 +305,10 @@ def build_htx_venue_ledger(
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(),
-        stocks=VenueStockBundle(perpetuals=stock_perps),
+        stocks=VenueStockBundle(
+            perpetuals=stock_perps,
+            cash_ledger=stock_cash_ledger(meta, snap.get("stock_fills")) + stock_transfer_rows(meta, snap),
+        ),
         fee_context={
             "maker_bps": 2.0,
             "taker_bps": 5.0,

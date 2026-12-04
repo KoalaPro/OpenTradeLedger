@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, read_stock_fills, stock_pair
 from opentradeledger.adapters.balance_validation import InvalidWalletSnapshot, finite_amount, wallet_rows
 from opentradeledger.adapters.okx.contracts import (
     amount_usd,
@@ -483,6 +484,27 @@ class OkxReadOnlyClient:
                 return str(row[4])
         return None
 
+    async def iter_stock_fills(self, since_ms: int):
+        params = {"instType": "SPOT", "limit": self.page_limit}
+        seen = set()
+        while True:
+            batch = checked_rows(await self.request_readonly("GET", "/api/v5/trade/fills-history", params))
+            for row in batch:
+                pair = stock_pair("OKX", row.get("instId"))
+                if not pair or row.get("instType") != "SPOT":
+                    continue
+                fee = row.get("fee")
+                yield {
+                    "symbol": pair[0], "quote_asset": pair[1],
+                    "trade_id": row.get("billId") or row.get("tradeId"),
+                    "time_ms": row.get("fillTime") or row.get("ts"), "side": row.get("side"),
+                    "qty": row.get("fillSz"), "price": row.get("fillPx"),
+                    "fee": str(-Decimal(str(fee))) if finite_amount(fee) else None, "fee_asset": row.get("feeCcy"),
+                }
+            if len(batch) < self.page_limit or (since_ms and int(batch[-1].get("ts") or 0) <= since_ms):
+                return
+            params["after"] = next_cursor(batch[-1].get("billId"), seen)
+
     async def get_spot_tickers(self) -> dict[str, float]:
         rows = await self.request_readonly("GET", "/api/v5/market/tickers", {"instType": "SPOT"})
         prices: dict[str, float] = {}
@@ -498,7 +520,7 @@ class OkxReadOnlyClient:
                     continue
         return prices
 
-    async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
+    async def fetch_full_snapshot(self, *, since_ms: int = 0, stock_since_ms: int | None = None) -> dict[str, Any]:
         """Collects read-only unified account snapshot with multi-page history and graceful degradation."""
         balances = await self.get_account_balance()
         warnings: list[str] = []
@@ -584,6 +606,8 @@ class OkxReadOnlyClient:
             out_snap["_invalid_wallet_fields"] = invalid_wallet_fields
         if failed_fields:
             out_snap["_failed_fields"] = failed_fields
+        if stock_since_ms is not None:
+            out_snap["_stock_fills_read"] = await read_stock_fills(self, out_snap, stock_since_ms)
         return out_snap
 
 

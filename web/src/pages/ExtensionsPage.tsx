@@ -332,15 +332,28 @@ export function ExtensionsPage({
                     </tr>
                   </thead>
                   <tbody>
+                    {st.cash_ledger.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="text-center text-[var(--fg-2)]">{t('st_empty_cash')}</td>
+                      </tr>
+                    )}
                     {st.cash_ledger.map((tx, i) => (
-                      <tr key={i}>
+                      <tr key={tx.flow_id ? JSON.stringify([tx.venue_id, tx.flow_id]) : i}>
                         <td className="whitespace-nowrap text-[var(--fg-2)]">{tx.time_str}</td>
                         <td>
                           <VenueBadge venueId={tx.venue_id} name={vName(tx.venue_name, tx.venue_name_zh)} />
                         </td>
-                        <td className="font-medium whitespace-nowrap">{tx.symbol}</td>
+                        <td className="font-medium whitespace-nowrap">
+                          {tx.symbol}
+                          <div className="text-xs text-[var(--fg-2)]">{vName(tx.type, tx.type_zh)}</div>
+                        </td>
                         <td className="text-right font-semibold whitespace-nowrap sensitive">
                           {cur.convertText(tx.change)}
+                          {tx.fee_detail && (
+                            <div className="text-xs font-normal text-[var(--fg-2)]">
+                              {locale === 'en' ? 'Fee' : '手续费'} {tx.fee_detail}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}

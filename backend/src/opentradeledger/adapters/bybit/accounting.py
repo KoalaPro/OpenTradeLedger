@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import open_reduction_key
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -335,6 +337,7 @@ def build_bybit_venue_ledger(
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(),
         stocks=VenueStockBundle(
+            cash_ledger=stock_cash_ledger(meta, snap.get("stock_fills")) + stock_transfer_rows(meta, snap),
             equity_usd=round(sum(float(h["market_value_usd"]) for h in tokenized_stocks), 2),
             unrealized_pnl_usd=round(sum(float(h["pnl_usd"]) for h in tokenized_stocks), 2),
             maker_fee_pct=0.1 if tokenized_stocks else 0.0,

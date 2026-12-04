@@ -147,6 +147,11 @@ const DASHBOARD_WITH_STOCK_AND_SPOT: DashboardData = {
       ],
       cash_ledger: [
         {
+          venue_id: 'mexc', venue_name: 'MEXC', flow_id: 'synthetic-fill-7',
+          time_str: '2026-10-08 09:30:01', type: 'Buy', type_zh: '买入',
+          symbol: 'QQQON', change: '+0.15 QQQON / -12.45 USDT', fee_detail: '0 USDT',
+        },
+        {
           venue_id: 'gate',
           venue_name: 'Gate',
           venue_name_zh: 'Gate',
@@ -239,6 +244,11 @@ describe('Stocks & Spot Main-Page Detail Modals, Perp Separation & Blank-Page Pr
     const stockView = await screen.findByTestId('stock-module-view')
     expect(stockView.textContent).toContain('ANT')
     expect(within(stockView).getByText('ANT').closest('tr')?.querySelector('td:nth-child(4) .sensitive')?.textContent).toContain('83')
+    const fill = within(stockView).getByRole('row', { name: /QQQON/ })
+    expect(fill.textContent).toContain('MEXC')
+    expect(fill.textContent).toContain('买入')
+    expect(fill.textContent).toContain('+0.15 QQQON / -12.45 USDT')
+    expect(fill.textContent).toContain('手续费 0 USDT')
     expect(stockView.textContent).not.toContain('QCOM_USDT')
     expect(screen.queryByTestId('stock-perps-fullwidth')).toBeNull()
   })

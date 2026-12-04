@@ -7,6 +7,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -466,6 +468,7 @@ def build_okx_venue_ledger(
             platform=copy_platform,
         ),
         stocks=VenueStockBundle(
+            cash_ledger=stock_cash_ledger(meta, snap.get("stock_fills")) + stock_transfer_rows(meta, snap),
             equity_usd=round(sum(float(h["market_value_usd"]) for h in tokenized_stocks), 2),
             unrealized_pnl_usd=round(sum(float(h["pnl_usd"]) for h in tokenized_stocks), 2),
             maker_fee_pct=0.1 if tokenized_stocks else 0.0,

@@ -942,12 +942,17 @@ export function OverviewPage({
                       </thead>
                       <tbody>
                         {relatedLedger.map((tx, idx) => (
-                          <tr key={idx}>
+                          <tr key={tx.flow_id || idx}>
                             <td className="whitespace-nowrap text-[var(--fg-2)]">{tx.time_str}</td>
                             <td>{locale === 'en' ? tx.type : tx.type_zh || tx.type}</td>
                             <td className="font-medium whitespace-nowrap">{tx.symbol}</td>
                             <td className="text-right font-semibold whitespace-nowrap sensitive">
                               {cur.convertText(tx.change)}
+                            {tx.fee_detail && (
+                              <div className="text-xs font-normal text-[var(--fg-2)]">
+                                {locale === 'en' ? 'Fee' : '手续费'} {tx.fee_detail}
+                              </div>
+                            )}
                             </td>
                           </tr>
                         ))}

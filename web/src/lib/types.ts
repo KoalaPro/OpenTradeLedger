@@ -514,6 +514,9 @@ export interface DashboardData {
         pnl_pct: number
       }>
       cash_ledger: Array<{
+        flow_id?: string
+        time_ms?: number
+        fee_detail?: string
         venue_id: string
         venue_name: string
         venue_name_zh?: string

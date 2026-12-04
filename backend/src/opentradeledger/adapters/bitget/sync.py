@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.bitget.stock_flows import archive_stock_history
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bitget.accounting import bitget_classic_equity, bitget_principal_flows, bitget_uta_equity
 from opentradeledger.adapters.bitget.client import valid_funding_assets
@@ -92,6 +93,7 @@ async def sync_bitget_venue(
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]
     warnings = [str(w) for w in (live.get("_warnings") or ()) if w] + transfer_warnings
+    warnings.extend(await archive_stock_history(scope, client, live, prev_live or {}, now_s, do_full))
     if warnings:
         live["_warnings"] = warnings
     if isinstance(prev_live, dict) and failed_fields:

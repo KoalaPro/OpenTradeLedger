@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.bingx.fill_history import (
     FillHistory, IncompleteFills, fill_sort_key, fill_time, parse_bingx_ts_ms,
 )
@@ -30,6 +31,9 @@ from opentradeledger.security.readonly_guard import assert_readonly_request
 TZ_UTC8 = timezone(timedelta(hours=8))
 
 BINGX_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/openApi/spot/v1/trade/historyOrders",
+    "/openApi/spot/v1/trade/openOrders",
+    "/openApi/spot/v1/trade/myTrades",
     "/openApi/account/v1/uid",
     "/openApi/subAccount/v1/list",
     "/openApi/swap/v3/user/balance",
@@ -291,6 +295,95 @@ class BingxReadOnlyClient:
         if isinstance(res, list):
             return [_validate_bingx_spot_item(r) for r in res]
         raise BingxApiError("Malformed BingX spot balance payload")
+
+    async def _stock_order_history(self, since_ms: int):
+        end = self._clock_ms()
+        windows = [(since_ms, end)]
+        saturated = []
+        while windows:
+            lo, hi = windows.pop()
+            params = {"pageIndex": 1, "pageSize": 100}
+            if lo or hi != end:
+                params.update(startTime=lo, endTime=hi)
+            page_ends = set()
+            received = 0
+            while True:
+                res = await self.request_readonly("GET", "/openApi/spot/v1/trade/historyOrders", params)
+                orders = checked_rows(res.get("orders") if isinstance(res, dict) else res)
+                for order in orders:
+                    stamps = [parse_bingx_ts_ms(order.get(key)) for key in ("time", "updateTime")]
+                    stamps = [stamp for stamp in stamps if stamp > 0]
+                    if "startTime" in params and stamps and not any(lo <= stamp <= hi for stamp in stamps):
+                        raise BingxApiError("Spot order history returned rows outside its requested time window")
+                    yield order
+                received += len(orders)
+                total = int(res["total"]) if isinstance(res, dict) and res.get("total") is not None else None
+                if not orders:
+                    if total is not None and received < total:
+                        raise BingxApiError("Spot order history ended before its reported total")
+                    break
+                more_pages = received < total if total is not None else len(orders) == params["pageSize"]
+                last_page = params["pageIndex"] == 100
+                capped = (total is not None and total >= 10_000) or (last_page and more_pages)
+                if capped and lo < hi:
+                    # Inclusive milliseconds partition exactly, including orders at the midpoint.
+                    mid = (lo + hi) // 2
+                    windows.extend(((lo, mid), (mid + 1, hi)))
+                    break
+                if last_page and capped:
+                    saturated.append(hi)
+                if last_page or not more_pages:
+                    break
+                next_cursor(orders[-1].get("orderId"), page_ends)
+                params["pageIndex"] += 1
+        if saturated:
+            raise BingxApiError(f"Spot order discovery reached 10,000 orders at a single millisecond: {saturated}")
+
+    async def _stock_pairs_traded(self, since_ms):
+        seen_pairs = set()
+        open_error = None
+        try:
+            open_orders = await self.request_readonly("GET", "/openApi/spot/v1/trade/openOrders")
+            for order in checked_rows(open_orders.get("orders") if isinstance(open_orders, dict) else open_orders):
+                symbol = order.get("symbol")
+                if stock_pair("BINGX", symbol) and symbol not in seen_pairs:
+                    seen_pairs.add(symbol)
+                    yield symbol
+        except (BingxApiError, httpx.HTTPError, ValueError) as exc:
+            open_error = exc
+        async for order in self._stock_order_history(since_ms):
+            symbol = order.get("symbol")
+            if stock_pair("BINGX", symbol) and symbol not in seen_pairs:
+                seen_pairs.add(symbol)
+                yield symbol
+        if open_error:
+            raise open_error
+
+    async def iter_stock_fills(self, since_ms: int):
+        async for symbol in self._stock_pairs_traded(since_ms):
+            base, quote = symbol.upper().split("-")
+            params = {"symbol": symbol, "limit": 1000, "fromId": 1}
+            if since_ms:
+                params.update(startTime=since_ms, endTime=self._clock_ms())
+            while True:
+                res = await self.request_readonly("GET", "/openApi/spot/v1/trade/myTrades", params)
+                batch = checked_rows(res.get("fills") if isinstance(res, dict) else None)
+                for row in batch:
+                    buyer = row.get("isBuyer")
+                    if row.get("symbol") != symbol or not isinstance(buyer, bool):
+                        continue
+                    yield {
+                        "symbol": base, "quote_asset": quote, "trade_id": row.get("id"),
+                        "time_ms": row.get("time"), "side": "buy" if buyer else "sell",
+                        "qty": row.get("qty"), "price": row.get("price"), "quote_amount": row.get("quoteQty"),
+                        "fee": row.get("commission"), "fee_asset": row.get("commissionAsset"),
+                    }
+                if len(batch) < params["limit"]:
+                    break
+                next_id = max(int(row["id"]) for row in batch) + 1
+                if next_id <= params["fromId"]:
+                    raise BingxApiError("Spot fill cursor did not advance")
+                params["fromId"] = next_id
 
     async def get_spot_tickers(self) -> dict[str, float]:
         res = await self.request_readonly("GET", "/openApi/spot/v1/ticker/price", signed=False)

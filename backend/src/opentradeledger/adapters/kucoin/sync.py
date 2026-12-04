@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.fill_history_retry import fill_history_retry
 from opentradeledger.adapters.kucoin.client import (
     KucoinApiError,
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 KUCOIN_MERGE_SPECS = {
+    "stock_fills": stock_fill_key,
     "history_positions": lambda r: kucoin_position_unique_key(r),
     "fills": kucoin_fill_key,
     "tx_history": lambda r: str(r.get("offset") or f"{r.get('time')}_{r.get('type')}_{r.get('amount')}"),
@@ -104,6 +106,7 @@ async def sync_kucoin_venue(
     if existing_snap and {"spot_accounts", "futures_overview"}.intersection(failed_fields):
         # Only carry forward cached balances that are safe to value.
         extract_kucoin_snapshot_activity(raw_snap)
+    await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("kucoin", raw_snap, merge_specs=KUCOIN_MERGE_SPECS)
     eq_usd, has_open, fp_after = extract_kucoin_snapshot_activity(snap)
     return VenueSyncOutcome(

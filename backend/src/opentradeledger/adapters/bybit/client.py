@@ -19,6 +19,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.venue_primitives import norm_ms, normalize_internal_record_to_public_trade, sum_fees
@@ -506,6 +507,35 @@ class BybitReadOnlyClient:
             if isinstance(row, list) and len(row) >= 5 and str(row[0]) == str(open_ms):
                 return str(row[4])
         return None
+
+    async def iter_stock_fills(self, since_ms: int):
+        end = self._clock_ms()
+        for _ in range(self.trade_history_windows):
+            floor = max(since_ms, self._clock_ms() - TRADE_HISTORY_RETENTION_MS + TRADE_HISTORY_CLOCK_MARGIN_MS)
+            if end < floor:
+                return
+            start = max(floor, end - SEVEN_DAYS_MS + 1)
+            params = {"category": "spot", "execType": "Trade", "startTime": start, "endTime": end,
+                      "limit": self.page_limit}
+            seen = set()
+            while True:
+                res = await self.request_readonly("GET", "/v5/execution/list", params)
+                if res.get("category", "spot") != "spot":
+                    raise BybitApiError("Unexpected execution category for spot history")
+                for row in checked_rows(res.get("list")):
+                    pair = stock_pair("BYBIT", row.get("symbol"), joined=True)
+                    if not pair or row.get("execType") != "Trade" or str(row.get("isLeverage") or "0") == "1":
+                        continue
+                    yield {
+                        "symbol": pair[0], "quote_asset": pair[1], "trade_id": row.get("execId"),
+                        "time_ms": row.get("execTime"), "side": row.get("side"), "qty": row.get("execQty"),
+                        "price": row.get("execPrice"), "quote_amount": row.get("execValue"),
+                        "fee": row.get("execFee"), "fee_asset": row.get("feeCurrency"),
+                    }
+                if not res.get("nextPageCursor"):
+                    break
+                params["cursor"] = next_cursor(res["nextPageCursor"], seen)
+            end = start - 1
 
     async def get_spot_tickers(self) -> dict[str, float]:
         res = await self.request_readonly("GET", "/v5/market/tickers", {"category": "spot"})

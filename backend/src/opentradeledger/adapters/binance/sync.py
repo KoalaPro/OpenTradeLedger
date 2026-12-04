@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
+from opentradeledger.adapters.spot_trade_activity import cached_stock_bundle
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.core.venue_primitives import dec
-from opentradeledger.adapters.binance.client import BinanceApiError, valid_spot_balances, valid_wallet_balances
+from opentradeledger.adapters.binance.client import BinanceReadOnlyClient, BinanceApiError, valid_spot_balances, valid_wallet_balances
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -36,7 +37,11 @@ async def sync_binance_venue(
         scope.count_records("cashflows"),
     )
 
-    live = await client.fetch_live_overview_bundle()
+    previous_live = scope.get_kv("live_bundle") or {}
+    if isinstance(previous_live, dict) and isinstance(client, BinanceReadOnlyClient) and previous_live.get("stock_bundle"):
+        live = await client.fetch_live_overview_bundle(previous_stock_bundle=previous_live["stock_bundle"])
+    else:
+        live = await client.fetch_live_overview_bundle()
     if live.get("_invalid_wallet_fields"):
         invalid = live["_invalid_wallet_fields"]
         try:
@@ -211,7 +216,10 @@ async def sync_binance_venue(
     if isinstance(prev_live, dict) and failed_fields:
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:
-                live[fk] = prev_live[fk]
+                if fk == "stock_bundle":
+                    live[fk] = cached_stock_bundle(prev_live[fk], live.get(fk) or {})
+                else:
+                    live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
     if cf_due:
         scope.set_kv("cashflow_sync_sec", now_s)

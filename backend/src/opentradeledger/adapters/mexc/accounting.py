@@ -16,6 +16,8 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.spot_trade_activity import spot_trade_cash_rows
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
 from opentradeledger.adapters.stock_channels import (
     _STOCK_SUBACCOUNT_NAMES,
     classify_spot_stock_token,
@@ -750,7 +752,15 @@ def _build_mexc_stock_section(
     mx_sp_trades_map = mx_sb.get("spot_stock_trades") or {}
 
     holdings: list[dict[str, Any]] = []
-    cash_ledger: list[dict[str, Any]] = []
+    flow_catalog = dict(mx_dyn_cat)
+    for asset, details in (mx_sb.get("flow_tokenized_catalog") or {}).items():
+        if isinstance(details, Mapping) and details.get("spot_pair") == f"{asset}USDT":
+            flow_catalog[asset] = details
+    cash_rows = {}
+    for trades in (mx_sp_trades_map, mx_sb.get("spot_flow_trades") or {}):
+        for row in spot_trade_cash_rows(meta, trades, flow_catalog):
+            cash_rows[row["flow_id"]] = row
+    cash_ledger = [*cash_rows.values(), *stock_transfer_rows(meta, {"transfers": mexc_transfers}, catalog=flow_catalog)]
     spot_stk_val = Decimal("0")
     iso_stk_eq = Decimal("0")
     stock_net_pnl = Decimal("0")
@@ -817,16 +827,21 @@ def _build_mexc_stock_section(
         is_into_stock = to_acc in _STOCK_SUBACCOUNT_NAMES and from_acc not in _STOCK_SUBACCOUNT_NAMES
         mx_rs_net_in += val_m if is_into_stock else -val_m
         ts_ms = norm_ms(mtr.get("_time_ms") or mtr.get("timestamp"))
+        transfer_id = mtr.get("tranId") or mtr.get("id") or mtr.get("_key")
+        if not transfer_id:
+            transfer_id = f"{ts_ms}:{from_acc}:{to_acc}:{cur_m}:{amt_m}"
         cash_ledger.append(
             {
                 "venue_id": "mexc",
                 "venue_name": meta.display_name,
                 "venue_name_zh": meta.display_name_zh,
                 "time_str": fmt_bj(norm_sec(ts_ms), "%Y-%m-%d %H:%M"),
+                "time_ms": ts_ms,
+                "flow_id": f"mexc:transfer:{transfer_id}",
                 "type": "Transfer into RealStocks" if is_into_stock else "Transfer out of RealStocks",
                 "type_zh": "划入 RealStocks 美股账户" if is_into_stock else "RealStocks 美股账户转回",
                 "symbol": cur_m,
-                "change": f"{(val_m if is_into_stock else -val_m):+.2f} {cur_m}",
+                "change": f"{(amt_m if is_into_stock else -amt_m):+f} {cur_m}",
             }
         )
 

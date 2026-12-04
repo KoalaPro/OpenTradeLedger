@@ -18,6 +18,10 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.binance.client import binance_stock_catalog
+from opentradeledger.adapters.binance.equity_receipts import personal_equity_rows
+from opentradeledger.adapters.spot_trade_activity import spot_trade_cash_rows
+from opentradeledger.adapters.stock_flows import equity_fill_row
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
 from opentradeledger.adapters.stock_channels import (
     US_EQUITY_TICKERS,
     classify_spot_stock_token,
@@ -1097,6 +1101,7 @@ def _build_binance_copy_trading(
 def _build_binance_stock_section(
     bn_lb: Mapping[str, Any],
     meta: AdapterMeta,
+    cashflows: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[VenueStockBundle, Decimal, Decimal, Decimal]:
     """Return `(VenueStockBundle, bn_spot_stk_val, bn_iso_stk_eq, bn_stock_net_usd)`."""
     bn_sb = bn_lb.get("stock_bundle") or {}
@@ -1173,6 +1178,25 @@ def _build_binance_stock_section(
             )
 
     bn_sp_trades_map = bn_sb.get("spot_stock_trades") or {}
+    cash_rows = {}
+    for bt in [*bn_eq_trades, *(bn_sb.get("equity_flow_trades") or [])]:
+        if not isinstance(bt, Mapping):
+            continue
+        row = equity_fill_row(
+            meta, channel="equity", symbol=bt.get("symbol"),
+            trade_id=bt.get("executionId") or bt.get("tradeId") or bt.get("id"),
+            side=str(bt.get("side") or "").lower(), qty=bt.get("qty") or bt.get("quantity"),
+            time_ms=norm_ms(bt.get("executionAt") or bt.get("time") or bt.get("time_ms")),
+            price=bt.get("price"), quote_amount=bt.get("total") or bt.get("quoteQty"),
+            quote_asset=bt.get("quote") or bt.get("quoteAsset") or "",
+            fee=bt.get("commission") or bt.get("fee"), fee_asset=bt.get("commissionAsset") or "",
+        )
+        if row:
+            cash_rows[row["flow_id"]] = row
+    flow_catalog = {**bn_dyn_cat, **binance_stock_catalog(bn_sb.get("flow_tokenized_assets") or [])}
+    for trades in (bn_sp_trades_map, bn_sb.get("spot_flow_trades") or {}):
+        for row in spot_trade_cash_rows(meta, trades, flow_catalog):
+            cash_rows[row["flow_id"]] = row
     for sb_bn in bn_lb.get("spot_balances") or []:
         if not isinstance(sb_bn, Mapping):
             continue
@@ -1249,6 +1273,8 @@ def _build_binance_stock_section(
             taker_fee_pct=f2(bn_t_pct, 3),
             venue_fee_rate=venue_fee_rate,
             holdings=holdings,
+            cash_ledger=[*cash_rows.values(), *personal_equity_rows(meta, bn_sb, str(bn_lb.get("uid") or "")),
+                         *stock_transfer_rows(meta, {"cashflows": cashflows}, catalog=flow_catalog)],
         ),
         spot_stk_val,
         iso_stk_eq,
@@ -1290,7 +1316,7 @@ def build_binance_venue_ledger(
         now_f=now_s,
     )
 
-    stock_bundle, bn_spot_stk_val, bn_iso_stk_eq, bn_stock_net_usd = _build_binance_stock_section(bn_lb, meta)
+    stock_bundle, bn_spot_stk_val, bn_iso_stk_eq, bn_stock_net_usd = _build_binance_stock_section(bn_lb, meta, binance_cashflows)
 
     bn_pm_acc = bn_lb.get("pm_account") or {}
     bn_futures_equity_usd = dec(bn_pm_acc.get("accountEquity"))

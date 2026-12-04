@@ -13,6 +13,7 @@ from typing import Any
 from opentradeledger.adapters.base import BaseExchangeAdapter, VenueLedgerBundle
 from opentradeledger.adapters.registry import AdapterRegistry
 from opentradeledger.adapters.stock_channels import promote_spot_stock_tokens_from_wallets
+from opentradeledger.adapters.stock_flows import ordered_stock_flows, unique_stock_flows
 from opentradeledger.config import UserPreferences
 from opentradeledger.core.account_partition import (
     format_account_display_names,
@@ -809,7 +810,7 @@ class LedgerService:
             total_stocks_upnl += dec(st.unrealized_pnl_usd)
             total_stocks_fees += dec(st.non_perp_fees_usd)
             stock_holdings.extend(st.holdings)
-            stock_cash_ledger.extend(st.cash_ledger)
+            stock_cash_ledger.extend(unique_stock_flows(st.cash_ledger))
             stock_perpetuals.extend(st.perpetuals)
             if st.venue_fee_rate is not None:
                 stock_venue_fee_rates.append(st.venue_fee_rate)
@@ -1305,7 +1306,7 @@ class LedgerService:
                         for r in stock_venue_fee_rates
                     ],
                     "holdings": stock_holdings,
-                    "cash_ledger": stock_cash_ledger,
+                    "cash_ledger": ordered_stock_flows(stock_cash_ledger),
                     "perpetuals": stock_perpetuals,
                 },
             },

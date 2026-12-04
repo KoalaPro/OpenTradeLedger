@@ -15,6 +15,7 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.adapters.stock_channels import (
     classify_spot_stock_token,
     reconstruct_spot_cost_basis,
@@ -881,6 +882,31 @@ def _reconcile_easicoin_rebates_and_principal(
     return ec_principal_usd, ec_observed_rebate_pool_usd, ec_live_rebate_rate, principal_basis
 
 
+def _stock_cash_rows(bundle: Mapping[str, Any], meta: AdapterMeta, uid: str) -> list[dict[str, Any]]:
+    cash_rows = {}
+    # Older snapshots stored the same native bills under the spot asset.
+    bills = list(bundle.get("spot_stock_bills") or [])
+    for records in (bundle.get("spot_stock_fills") or {}).values():
+        bills.extend(records or [])
+    for bill in bills:
+        if not isinstance(bill, Mapping) or (bill.get("userid") and str(bill["userid"]) != uid):
+            continue
+        asset = str(bill.get("token_name") or bill.get("coin") or "").strip().upper()
+        if not classify_spot_stock_token(asset, exchange="EASICOIN"):
+            continue
+        kind = str(bill.get("flow_type") or "").upper()
+        side = {"BALANCE_FLOW_SPOT_BUY": "buy", "BALANCE_FLOW_SPOT_SELL": "sell"}.get(kind)
+        units = dec(bill.get("change"))
+        if side is None or (side == "buy" and units <= 0) or (side == "sell" and units >= 0):
+            continue
+        row = equity_fill_row(meta, channel="spot_bill", trade_id=bill.get("flow_id"),
+                              time_ms=norm_ms(bill.get("create_time")), symbol=asset, side=side,
+                              qty=abs(units), quote_asset="")
+        if row:
+            cash_rows[row["flow_id"]] = row
+    return list(cash_rows.values())
+
+
 def build_easicoin_venue_ledger(
     store: "LedgerStore",
     meta: AdapterMeta,
@@ -1291,6 +1317,7 @@ def build_easicoin_venue_ledger(
             unrealized_pnl_usd=f2(ec_stk_upnl, 2),
             non_perp_fees_usd=f2(ec_stk_fees, 4),
             holdings=stk_holdings,
+            cash_ledger=_stock_cash_rows(ec_sb, meta, ec_uid),
             perpetuals=stock_perps,
         ),
         fee_context={"live_rebate_rate": ec_live_rebate_rate},

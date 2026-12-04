@@ -215,6 +215,7 @@ export const en: Record<MessageKey, string> = {
   st_holdings: 'Holdings',
   st_cash: 'Cash & Equity Ledger',
   st_perps: 'Cross-Venue Equity & Commodity Perps',
+  st_empty_cash: 'No stock or tokenized equity activity has been synced.',
   st_empty_holdings: 'No spot equity or tokenized stock holdings',
 
   set_ex_title: 'Read-Only Exchange Adapters',

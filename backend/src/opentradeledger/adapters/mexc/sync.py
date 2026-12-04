@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.balance_validation import require_wallet_cache
+from opentradeledger.adapters.spot_trade_activity import cached_stock_bundle
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.mexc.accounting import mexc_principal_flow
-from opentradeledger.adapters.mexc.client import SPOT_HISTORY_DAYS, valid_futures_assets, valid_spot_balances
+from opentradeledger.adapters.mexc.client import MexcReadOnlyClient, SPOT_HISTORY_DAYS, valid_futures_assets, valid_spot_balances
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -35,7 +36,11 @@ async def sync_mexc_venue(
         scope.count_records("transfers"),
     )
 
-    live = await client.fetch_live_overview_bundle()
+    previous_live = scope.get_kv("live_bundle") or {}
+    if isinstance(previous_live, dict) and isinstance(client, MexcReadOnlyClient) and previous_live.get("stock_bundle"):
+        live = await client.fetch_live_overview_bundle(previous_stock_bundle=previous_live["stock_bundle"])
+    else:
+        live = await client.fetch_live_overview_bundle()
     if live.get("_invalid_wallet_fields"):
         require_wallet_cache(
             live, scope.get_kv("live_bundle"),
@@ -98,7 +103,10 @@ async def sync_mexc_venue(
     if isinstance(prev_live, dict) and failed_fields:
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:
-                live[fk] = prev_live[fk]
+                if fk == "stock_bundle":
+                    live[fk] = cached_stock_bundle(prev_live[fk], live.get(fk) or {})
+                else:
+                    live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
 
     tickers = live.get("spot_tickers") or {}

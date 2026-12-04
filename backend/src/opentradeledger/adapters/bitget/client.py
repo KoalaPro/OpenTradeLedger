@@ -23,6 +23,7 @@ import httpx
 from opentradeledger.adapters.balance_validation import finite_amount, has_amount, wallet_rows
 from opentradeledger.adapters.compat_creds import BitgetCredentials
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.adapters.bitget.stock_flows import token_pair
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
 logger = logging.getLogger("gate_manual.bitget")
@@ -592,7 +593,6 @@ class BitgetReadOnlyClient:
             else (sp_pos_raw if isinstance(sp_pos_raw, list) else [])
         )
         sp_executions: list[dict[str, Any]] = []
-        sp_cashflows: list[dict[str, Any]] = []
         sp_transfers: list[dict[str, Any]] = []
 
         has_sp_equity = False
@@ -607,7 +607,6 @@ class BitgetReadOnlyClient:
         if has_sp_equity or sp_positions:
             td_ex = await self._safe_get("/api/v3/stockplus/trade/today-executions", [("limit", 100)], default={})
             hs_ex = await self._safe_get("/api/v3/stockplus/trade/history-executions", [("limit", 100)], default={})
-            cf_res = await self._safe_get("/api/v3/stockplus/asset/cash-flow", [("limit", 100)], default={})
             tr_res = await self._safe_get("/api/v3/stockplus/asset/transfer-records", [("limit", 100)], default={})
 
             for src_ex in (td_ex, hs_ex):
@@ -615,10 +614,6 @@ class BitgetReadOnlyClient:
                 for rx in rows_ex or []:
                     if isinstance(rx, dict):
                         sp_executions.append(dict(rx))
-            rows_cf = (cf_res.get("list") or []) if isinstance(cf_res, dict) else (cf_res if isinstance(cf_res, list) else [])
-            for rcf in rows_cf or []:
-                if isinstance(rcf, dict):
-                    sp_cashflows.append(dict(rcf))
             rows_tr = (tr_res.get("list") or []) if isinstance(tr_res, dict) else (tr_res if isinstance(tr_res, list) else [])
             for rtr in rows_tr or []:
                 if isinstance(rtr, dict):
@@ -687,11 +682,84 @@ class BitgetReadOnlyClient:
             "stockplus_account": dict(sp_acc) if isinstance(sp_acc, dict) else (list(sp_acc) if isinstance(sp_acc, list) else {}),
             "stockplus_positions": [dict(p) for p in (sp_positions or []) if isinstance(p, dict)],
             "stockplus_executions": sp_executions,
-            "stockplus_cashflows": sp_cashflows,
             "stockplus_transfers": sp_transfers,
             "spot_stock_fills": spot_stock_fills,
             "spot_stock_fee_rate": dict(spot_fr) if isinstance(spot_fr, dict) else {},
         }
+
+    async def fetch_stock_token_history(
+        self, *, account_mode: str, since_sec: int, until_sec: int, warnings: list[str],
+    ) -> list[dict[str, Any]]:
+        uta = account_mode == "UTA"
+        path = "/api/v3/trade/fills" if uta else "/api/v2/spot/trade/fills"
+        # The exchange exposes at most 90 days of private spot fills.
+        now_ms = until_sec * 1000
+        start = max(since_sec * 1000, now_ms - 90 * 86400 * 1000 + 1000)
+        result = []
+        while start <= now_ms:
+            end = min(start + BG_WINDOW_MS, now_ms)
+            params = {"startTime": start, "endTime": end, "limit": 100}
+            if uta:
+                params["category"] = "SPOT"
+            seen = set()
+            while True:
+                try:
+                    res = await self.get(path, params)
+                except (BitgetApiError, httpx.TransportError) as exc:
+                    warnings.append(f"stock_token_fills: {exc}")
+                    return result
+                rows = res.get("list") if isinstance(res, dict) else res
+                if not isinstance(rows, list):
+                    if not warnings:
+                        warnings.append("stock_token_fills: missing Bitget trade list")
+                    return result
+                if not all(isinstance(r, dict) and r.get("symbol") and (r.get("execId") or r.get("tradeId")) for r in rows):
+                    warnings.append("stock_token_fills: invalid Bitget trade")
+                    return result
+                result.extend(r for r in rows if token_pair(r))
+                if not rows:
+                    break
+                cursor = res.get("cursor") if uta and isinstance(res, dict) else (rows[-1].get("tradeId") if len(rows) == 100 else None)
+                if not cursor and len(rows) < 100:
+                    break
+                if not cursor or cursor in seen:
+                    warnings.append("stock_token_fills: Bitget pagination did not advance")
+                    return result
+                params["cursor" if uta else "idLessThan"] = cursor
+                seen.add(cursor)
+            start = end + 1
+        return result
+
+    async def fetch_stock_cash_history(
+        self, *, since_sec: int, until_sec: int, warnings: list[str],
+    ) -> list[dict[str, Any]]:
+        # Stock+ cash-flow accepts *seconds* and page/size. It is the posted receipt
+        # for purchases, sales, transfers, dividends and charges in the stock account.
+        result = []
+        page = 1
+        previous = None
+        while True:
+            try:
+                res = await self.get("/api/v3/stockplus/asset/cash-flow", [
+                    ("startTime", since_sec), ("endTime", until_sec), ("page", page), ("size", 500),
+                ])
+            except (BitgetApiError, httpx.TransportError) as exc:
+                warnings.append(f"stockplus_cashflows: {exc}")
+                return result
+            rows = res.get("list") if isinstance(res, dict) else res
+            if not isinstance(rows, list):
+                if not warnings:
+                    warnings.append("stockplus_cashflows: missing Bitget posting list")
+                return result
+            if rows and rows == previous:
+                warnings.append("stockplus_cashflows: Bitget pagination did not advance")
+                return result
+            result.extend(r for r in rows if isinstance(r, dict))
+            if len(rows) < 500:
+                break
+            previous = rows
+            page += 1
+        return result
 
     async def _paginate_uta_cursor(
         self,

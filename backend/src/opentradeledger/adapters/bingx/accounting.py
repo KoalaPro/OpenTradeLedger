@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.bingx.fill_history import parse_bingx_ts_ms
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
@@ -303,7 +305,10 @@ def build_bingx_venue_ledger(
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(),
-        stocks=VenueStockBundle(perpetuals=stock_perps),
+        stocks=VenueStockBundle(
+            perpetuals=stock_perps,
+            cash_ledger=stock_cash_ledger(meta, snap.get("stock_fills")) + stock_transfer_rows(meta, snap),
+        ),
         fee_context={
             "maker_bps": round(abs(maker_rate) * 10_000, 2) if maker_rate is not None else 2.0,
             "taker_bps": round(abs(taker_rate) * 10_000, 2) if taker_rate is not None else 5.0,

@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
+from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
@@ -28,6 +29,9 @@ from opentradeledger.security.readonly_guard import assert_readonly_request
 TZ_UTC8 = timezone(timedelta(hours=8))
 
 HTX_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/v1/order/history",
+    "/v1/order/openOrders",
+    "/v1/order/matchresults",
     "/v2/user/uid",
     "/v2/user/api-key",
     "/v1/account/accounts",
@@ -167,6 +171,7 @@ class HtxReadOnlyClient:
         params: Optional[dict[str, Any]] = None,
         *,
         signed: bool = True,
+        with_next_time: bool = False,
     ) -> Any:
         assert_readonly_request("GET", path, HTX_ALLOWED_GET_PATHS)
         if signed:
@@ -193,6 +198,8 @@ class HtxReadOnlyClient:
             raise HtxApiError(
                 f"HTX GET {path} error: {payload.get('err-code') or code} {payload.get('err-msg') or payload.get('message') or ''}"
             )
+        if with_next_time:
+            return payload.get("data"), payload.get("next-time")
         return payload.get("data")
 
     async def swap_query(self, path: str, body: Optional[dict[str, Any]] = None) -> Any:
@@ -455,6 +462,64 @@ class HtxReadOnlyClient:
                 cursor_from = str(next_val)
 
         return list(merged.values())
+
+    async def _stock_pairs_traded(self, start, end):
+        params = {"start-time": start, "end-time": end, "size": 1000, "direct": "next"}
+        seen_pairs, seen_ends = set(), set()
+        open_params = {"size": 500, "direct": "next"}
+        open_cursors = set()
+        open_error = None
+        try:
+            while True:
+                orders = checked_rows(await self.spot_get("/v1/order/openOrders", open_params))
+                for row in orders:
+                    symbol = row.get("symbol")
+                    if stock_pair("HTX", symbol, joined=True) and symbol not in seen_pairs:
+                        seen_pairs.add(symbol)
+                        yield symbol
+                if len(orders) < open_params["size"]:
+                    break
+                open_params["from"] = next_cursor(orders[-1].get("id"), open_cursors)
+        except (HtxApiError, httpx.HTTPError, ValueError) as exc:
+            open_error = exc
+        while True:
+            rows, continuation = await self.spot_get("/v1/order/history", params, with_next_time=True)
+            for order in checked_rows(rows):
+                symbol = order.get("symbol")
+                if stock_pair("HTX", symbol, joined=True) and symbol not in seen_pairs:
+                    seen_pairs.add(symbol)
+                    yield symbol
+            if continuation in (None, ""):
+                break
+            params["end-time"] = next_cursor(continuation, seen_ends)
+        if open_error:
+            raise open_error
+
+    async def iter_stock_fills(self, since_ms: int):
+        end = self._clock_ms()
+        # The all-market order index exposes the last 48h, even for fully sold balances.
+        start = max(since_ms, end - 2 * 86_400_000 + 60_000)
+        async for symbol in self._stock_pairs_traded(start, end):
+            base, quote = stock_pair("HTX", symbol, joined=True)
+            params = {"symbol": symbol, "size": 500, "start-time": start, "end-time": end, "direct": "next"}
+            seen = set()
+            while True:
+                batch = checked_rows(await self.spot_get("/v1/order/matchresults", params))
+                for row in batch:
+                    if row.get("symbol") != symbol or not str(row.get("source") or "").startswith("spot-"):
+                        continue
+                    fee, fee_asset = row.get("filled-fees"), row.get("fee-currency")
+                    if row.get("fee-deduct-state") == "done" and row.get("fee-deduct-currency"):
+                        fee, fee_asset = row.get("filled-points"), row["fee-deduct-currency"]
+                    yield {
+                        "symbol": base, "quote_asset": quote, "trade_id": row.get("id") or row.get("trade-id"),
+                        "time_ms": row.get("created-at"), "side": str(row.get("type") or "").split("-")[0],
+                        "qty": row.get("filled-amount"), "price": row.get("price"),
+                        "fee": fee, "fee_asset": fee_asset,
+                    }
+                if len(batch) < params["size"]:
+                    break
+                params["from"] = next_cursor(batch[-1].get("id"), seen)
 
     async def get_spot_tickers(self) -> dict[str, float]:
         res = await self.spot_get("/market/tickers", signed=False)

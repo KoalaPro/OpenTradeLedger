@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import hmac
+import json
 import math
 import time
 from typing import Any, Callable, Optional
@@ -22,6 +23,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.venue_primitives import dec, normalize_internal_record_to_public_trade, sum_fees
@@ -31,6 +33,8 @@ from opentradeledger.security.readonly_guard import assert_readonly_request
 TZ_UTC8 = timezone(timedelta(hours=8))
 
 KUCOIN_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/api/v1/hf/accounts/ledgers",
+    "/api/v1/hf/fills",
     "/api/v1/user/api-key",
     "/api/v1/user-info",
     "/api/v2/user-info",
@@ -531,6 +535,50 @@ class KucoinReadOnlyClient:
             max_pages=max_pages,
             warnings_out=warnings_out,
         )
+
+    async def _stock_pairs_traded(self, since_ms):
+        end = self._clock_ms()
+        # The HF ledger identifies fully exited markets as well as current holdings.
+        params = {"bizType": "TRADE_EXCHANGE", "startAt": max(since_ms, end - 7 * 86_400_000 + 60_000),
+                  "endAt": end, "limit": 100}
+        seen_ids, seen_pairs = set(), set()
+        while True:
+            batch = checked_rows(await self.request_readonly("GET", "/api/v1/hf/accounts/ledgers", params))
+            for row in batch:
+                context = row.get("context")
+                if isinstance(context, str):
+                    context = json.loads(context or "{}")
+                symbol = context.get("symbol") if isinstance(context, dict) else None
+                if stock_pair("KUCOIN", symbol) and symbol not in seen_pairs:
+                    seen_pairs.add(symbol)
+                    yield symbol
+            if len(batch) < params["limit"]:
+                return
+            params["lastId"] = next_cursor(batch[-1].get("id"), seen_ids)
+
+    async def iter_stock_fills(self, since_ms: int):
+        async for symbol in self._stock_pairs_traded(since_ms):
+            base, quote = symbol.upper().split("-")
+            params = {"symbol": symbol, "limit": 100}
+            if since_ms:
+                params["startAt"] = max(since_ms, self._clock_ms() - 7 * 86_400_000 + 60_000)
+                params["endAt"] = self._clock_ms()
+            seen = set()
+            while True:
+                res = await self.request_readonly("GET", "/api/v1/hf/fills", params)
+                batch = checked_rows(res.get("items") if isinstance(res, dict) else None)
+                for row in batch:
+                    if row.get("symbol") != symbol or row.get("tradeType", "TRADE") != "TRADE":
+                        continue
+                    yield {
+                        "symbol": base, "quote_asset": quote, "trade_id": row.get("id") or row.get("tradeId"),
+                        "time_ms": row.get("createdAt"), "side": row.get("side"), "qty": row.get("size"),
+                        "price": row.get("price"), "quote_amount": row.get("funds"),
+                        "fee": row.get("fee"), "fee_asset": row.get("feeCurrency"),
+                    }
+                if len(batch) < params["limit"]:
+                    break
+                params["lastId"] = next_cursor(res.get("lastId"), seen)
 
     async def get_spot_tickers(self) -> dict[str, float]:
         res = await self.request_readonly("GET", "/api/v1/market/allTickers", futures=False, signed=False)

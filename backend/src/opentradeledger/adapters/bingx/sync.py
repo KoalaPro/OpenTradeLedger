@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.bingx.accounting import principal_movements
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bingx.client import BingxApiError, bingx_spot_quantity
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
 
 BINGX_MERGE_SPECS = {
+    "stock_fills": stock_fill_key,
     "fills": fill_key,
     "income": lambda r: str(r.get("tranId") or f"{r.get('time')}_{r.get('incomeType')}_{r.get('income')}"),
     "deposits": lambda r: str(r.get("txId") or r.get("id") or f"{r.get('insertTime')}_{r.get('amount')}"),
@@ -114,6 +116,7 @@ async def sync_bingx_venue(
         if isinstance(payload.get("fills"), list):
             payload["fills"] = reconcile_fills(payload["fills"])
 
+    await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("bingx", raw_snap, merge_specs=BINGX_MERGE_SPECS, validate=reconcile_snapshot)
     points = ((coin, timestamp) for coin, amount, timestamp in principal_movements(snap) if amount)
     await update_transfer_prices(

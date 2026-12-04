@@ -15,6 +15,7 @@ import httpx
 from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
 from opentradeledger.adapters.compat_creds import GateManualCredentials
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.adapters.gate.stock_flows import token_pair, transaction_key
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
 logger = logging.getLogger("gate_manual.client")
@@ -704,6 +705,42 @@ class GateReadOnlyClient:
             await read_pages([], max_pages)
         return sorted(dedup.values(), key=lambda x: int(x.get("time") or 0), reverse=True)
 
+    async def fetch_stock_token_history(
+        self, *, since_sec: int, until_sec: int, warnings: list[str],
+    ) -> list[dict[str, Any]]:
+        # Unfiltered private fills also cover tokens sold before the first ledger sync.
+        result = []
+        for start, end in self._iter_windows(since_sec, until_sec):
+            previous_first = None
+            page = 1
+            while True:
+                try:
+                    rows = await self.raw_get("/spot/my_trades", [
+                        ("from", start), ("to", end), ("limit", 1000), ("page", page),
+                    ])
+                except (GateApiHttpError, httpx.TransportError) as exc:
+                    warnings.append(f"stock_token_fills: {exc}")
+                    return result
+                if not isinstance(rows, list):
+                    if not warnings:
+                        warnings.append("stock_token_fills: missing Gate trade list")
+                    return result
+                if rows and not all(isinstance(r, dict) and r.get("id") and r.get("currency_pair") for r in rows):
+                    warnings.append("stock_token_fills: invalid Gate trade")
+                    return result
+                if not rows:
+                    break
+                first = (rows[0]["currency_pair"], rows[0]["id"])
+                if first == previous_first:
+                    warnings.append("stock_token_fills: Gate pagination did not advance")
+                    return result
+                result.extend(r for r in rows if token_pair(r))
+                if len(rows) < 1000:
+                    break
+                previous_first = first
+                page += 1
+        return result
+
     async def fetch_stock_orders_and_deals(self, *, max_pages: int = 10) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         orders: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
@@ -737,21 +774,53 @@ class GateReadOnlyClient:
                 deals.append(d)
         return orders, deals
 
-    async def fetch_stock_transactions(self, *, max_pages: int = 10) -> list[dict[str, Any]]:
-        txs: list[dict[str, Any]] = []
-        for page in range(1, max_pages + 1):
-            resp = await self._safe_get(
-                "/stock/transactions", [("page", page), ("limit", 50)], default={}
-            )
-            data = resp.get("data") if isinstance(resp, dict) else {}
-            lst = (data.get("list") or []) if isinstance(data, dict) else []
-            if not lst:
-                break
-            txs.extend(lst)
-            if len(lst) < 50:
-                break
-        dedup: dict[str, dict[str, Any]] = {}
-        for t in txs:
-            key = str(t.get("ref_id") or f"{t.get('time')}_{t.get('type')}_{t.get('change')}")
-            dedup[key] = t
-        return sorted(dedup.values(), key=lambda x: int(x.get("time") or 0), reverse=True)
+    async def fetch_stock_transactions(
+        self, *, since_sec: int | None = None, until_sec: int | None = None,
+        warnings_out: list[str] | None = None, max_pages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        warnings = warnings_out if warnings_out is not None else []
+        result: dict[str, dict[str, Any]] = {}
+        # No time filter on first read: include all history the exchange exposes.
+        # Subsequent reads have a fixed upper bound and overlap the previous
+        # successful run. Gate restricts dated queries to three months per range.
+        ranges = self._iter_windows(since_sec, until_sec) if since_sec is not None else [(None, None)]
+        page_size = 500
+        for start, end in ranges:
+            page = 1
+            seen = set()
+            while True:
+                params = [("page", page), ("page_size", page_size)]
+                if start is not None:
+                    params.extend([("begin_time", start), ("end_time", end)])
+                try:
+                    response = await self.raw_get("/stock/transactions", params)
+                except (GateApiHttpError, httpx.TransportError, ValueError) as exc:
+                    warnings.append(f"stock_transactions: {exc}")
+                    return list(result.values())
+                data = response.get("data") if isinstance(response, dict) else response
+                rows = data.get("list") if isinstance(data, dict) else data
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    warnings.append("stock_transactions: missing Gate posting list")
+                    return list(result.values())
+                try:
+                    total_pages = int(data.get("total_page") or 0) if isinstance(data, dict) else 0
+                except (TypeError, ValueError):
+                    warnings.append("stock_transactions: invalid Gate total pages")
+                    return list(result.values())
+                if not rows:
+                    if page <= total_pages:
+                        warnings.append("stock_transactions: incomplete Gate posting page")
+                    break
+                batch = {transaction_key(row): row for row in rows}
+                if seen.issuperset(batch):
+                    warnings.append("stock_transactions: Gate pagination did not advance")
+                    return list(result.values())
+                seen.update(batch)
+                result.update(batch)
+                if page >= total_pages > 0 or (not total_pages and len(rows) < page_size):
+                    break
+                if max_pages is not None and page >= max_pages:
+                    warnings.append("stock_transactions: requested page limit reached")
+                    return list(result.values())
+                page += 1
+        return list(result.values())

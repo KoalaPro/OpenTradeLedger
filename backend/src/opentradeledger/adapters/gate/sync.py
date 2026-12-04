@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.gate.stock_flows import archive_stock_history, transaction_key
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
-from opentradeledger.adapters.gate.client import GateApiHttpError
+from opentradeledger.adapters.gate.client import GateApiHttpError, GateReadOnlyClient
 from opentradeledger.core.venue_primitives import dec, fmt_bj
 
 if TYPE_CHECKING:
@@ -66,7 +67,17 @@ async def sync_gate_venue(
     spot_book = await client.fetch_spot_account_book(since_sec=spot_since_sec, max_pages=20 if full_spot_book else 4)
     spot_book_warnings = getattr(client, "spot_book_warnings", [])
     stk_orders, stk_deals = await client.fetch_stock_orders_and_deals(max_pages=10 if do_full else 2)
-    stk_txs = await client.fetch_stock_transactions(max_pages=10 if do_full else 2)
+    stock_tx_warnings: list[str] = []
+    if isinstance(client, GateReadOnlyClient):
+        last = scope.get_kv("stock_receipts_checked_sec", 0)
+        if do_full and last:
+            scope.set_kv("stock_receipts_checked_sec", 0)
+        receipt_start = min(now_s, last) - 86400 if last and not do_full else None
+        stk_txs = await client.fetch_stock_transactions(
+            since_sec=receipt_start, until_sec=now_s, warnings_out=stock_tx_warnings,
+        )
+    else:
+        stk_txs = await client.fetch_stock_transactions()
 
     scope.upsert_records(
         "futures_closes",
@@ -119,20 +130,25 @@ async def sync_gate_venue(
         ts_fn=lambda r: float(r.get("time") or r.get("create_time") or 0),
     )
     scope.upsert_records(
-        "stock_transactions",
+        "stock_transaction_legs",
         stk_txs,
-        key_fn=lambda r, i: str(r.get("ref_id") or f"{r.get('time')}_{r.get('type')}_{i}"),
+        key_fn=transaction_key,
         ts_fn=lambda r: float(r.get("time") or 0),
     )
 
+    if not stock_tx_warnings:
+        scope.set_kv("stock_receipts_checked_sec", now_s)
     if fetched_specs:
         scope.set_kv("contract_specs", fetched_specs)
     prev_live = scope.get_kv("live_bundle")
     live_bundle = dict(live_bundle) if isinstance(live_bundle, dict) else {}
     failed_fields = [str(x) for x in (live_bundle.pop("_failed_fields", None) or ()) if x]
     warnings = [str(w) for w in (live_bundle.get("_warnings") or ()) if w]
+    warnings.extend(stock_tx_warnings)
+    warnings.extend(await archive_stock_history(scope, client, live_bundle, prev_live or {}, now_s, do_full))
     if spot_book_warnings:
         warnings.extend(spot_book_warnings)
+    if warnings:
         live_bundle["_warnings"] = warnings
     if not isinstance(prev_live, dict) and {"wallet_total", "unified", "futures_account"}.issubset(set(failed_fields)):
         raise GateApiHttpError(

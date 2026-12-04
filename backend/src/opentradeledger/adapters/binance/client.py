@@ -32,6 +32,8 @@ def _parse_utc_str_ms(raw: str) -> int:
 import httpx
 
 from opentradeledger.adapters.balance_validation import has_amount, wallet_rows
+from opentradeledger.adapters.spot_trade_activity import discovery_batch
+from opentradeledger.adapters.stock_listings import VENUE_STOCK_LISTINGS
 from opentradeledger.adapters.compat_creds import BinanceCredentials
 from opentradeledger.adapters.stock_channels import _KNOWN_CRYPTO_EXCLUSIONS, classify_spot_stock_token
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
@@ -105,6 +107,7 @@ _ALLOWED_GET_PATHS = frozenset(
         "/sapi/v1/equity/order/detail",
         "/sapi/v1/equity/trade/history",
         "/sapi/v1/equity/tokenized/history",
+        "/sapi/v1/equity/corp-action/history",
         # Portfolio Margin (Unified Account)
         "/papi/v1/account",
         "/papi/v1/balance",
@@ -413,7 +416,7 @@ class BinanceReadOnlyClient:
             out["LIVE"] = str(tk["price"])
         return out
 
-    async def fetch_live_overview_bundle(self) -> dict[str, Any]:
+    async def fetch_live_overview_bundle(self, *, previous_stock_bundle: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         self._pagination_warnings = []
         warnings: list[str] = []
         failed_fields: list[str] = []
@@ -616,7 +619,8 @@ class BinanceReadOnlyClient:
                 }
 
         stock_bundle = await self._fetch_stock_bundle(
-            spot_balances,
+            spot_balances, previous=previous_stock_bundle,
+            account_uid=str((spot_acc or {}).get("uid") or ""),
             spot_comm_rates=spot_comm_rates,
             failed_fields=failed_fields,
             warnings=warnings,
@@ -643,10 +647,58 @@ class BinanceReadOnlyClient:
             out["_warnings"] = warnings
         return out
 
+    async def _fetch_equity_receipts(self, *, now_ms: int, warnings: list[str]) -> dict[str, list]:
+        # Both signed endpoints report this account's balance changes. The
+        # bStocks corporate-action path is an alias of the equity endpoint.
+        streams = {
+            "tokenized_conversions": ("/sapi/v1/equity/tokenized/history", "rows"),
+            "corporate_actions": ("/sapi/v1/equity/corp-action/history", "items"),
+        }
+        result = {}
+        for key, (path, field) in streams.items():
+            conversion = field == "rows"
+            params = ([("size", 100), ("startTime", max(0, now_ms - 365 * 86400_000)), ("endTime", now_ms)]
+                      if conversion else [("limit", 100)])
+            cursor = []
+            seen = set()
+            result[key] = []
+            while True:
+                try:
+                    payload = await self.raw_get(path, [*params, *cursor])
+                except BinanceApiError as exc:
+                    warnings.append(f"{key}: {exc}")
+                    if _is_fatal_binance_error(exc):
+                        return result
+                    break
+                if payload == []:
+                    break
+                batch = payload.get(field) if isinstance(payload, dict) else None
+                if not isinstance(batch, list):
+                    warnings.append(f"{key}: malformed history page")
+                    break
+                result[key].extend(r for r in batch if isinstance(r, dict))
+                if conversion:
+                    if payload.get("hasMore") is False or (not payload.get("hasMore") and not batch):
+                        break
+                    next_cursor = [("lastId", payload.get("nextLastId"))]
+                else:
+                    if payload.get("nextTime") is None and payload.get("nextId") is None:
+                        break
+                    next_cursor = [("lastTime", payload.get("nextTime")), ("lastId", payload.get("nextId"))]
+                cursor_key = tuple(str(value) for _, value in next_cursor)
+                if not all(v.isdecimal() and int(v) > 0 for v in cursor_key) or cursor_key in seen or not batch:
+                    warnings.append(f"{key}: incomplete history, cursor did not advance")
+                    break
+                cursor = next_cursor
+                seen.add(cursor_key)
+        return result
+
     async def _fetch_stock_bundle(
         self,
         spot_balances: Sequence[dict[str, Any]],
         *,
+        previous: Optional[dict[str, Any]] = None,
+        account_uid: str = "",
         spot_comm_rates: Optional[dict[str, str]] = None,
         failed_fields: Optional[list[str]] = None,
         warnings: Optional[list[str]] = None,
@@ -684,6 +736,9 @@ class BinanceReadOnlyClient:
             if isinstance(q_res, dict) and q_res:
                 equity_quotes[esym] = dict(q_res)
 
+        previous = previous or {}
+        if previous.get("account_uid") and previous["account_uid"] != account_uid:
+            previous = {}
         candidate_spot_assets = [
             str(sb.get("asset") or "").strip().upper()
             for sb in spot_balances
@@ -691,15 +746,20 @@ class BinanceReadOnlyClient:
         ]
         tokenized_assets: list[dict[str, Any]] = []
         dyn_cat: dict[str, dict[str, Any]] = {}
-        if candidate_spot_assets:
-            ta_res = await self._safe_get("/sapi/v1/equity/market/tokenized-assets", signed=False, default=[])
-            rows_ta = (
-                ta_res
-                if isinstance(ta_res, list)
-                else ((ta_res.get("data") or ta_res.get("list") or []) if isinstance(ta_res, dict) else [])
-            )
-            tokenized_assets = [dict(row) for row in rows_ta if isinstance(row, dict)]
-            dyn_cat = binance_stock_catalog(tokenized_assets)
+        tracked = set(previous.get("spot_stock_trades") or {}) | set(previous.get("tracked_stock_assets") or ())
+        ta_res = await self._safe_get("/sapi/v1/equity/market/tokenized-assets", signed=False, default=[])
+        rows_ta = (
+            ta_res
+            if isinstance(ta_res, list)
+            else ((ta_res.get("data") or ta_res.get("list") or []) if isinstance(ta_res, dict) else [])
+        )
+        tokenized_assets = [dict(row) for row in rows_ta if isinstance(row, dict)]
+        dyn_cat = binance_stock_catalog(tokenized_assets)
+        for row in [*(previous.get("tokenized_assets") or []), *(previous.get("flow_tokenized_assets") or [])]:
+            for asset, details in binance_stock_catalog([row]).items():
+                if asset in tracked and asset not in dyn_cat:
+                    tokenized_assets.append(row)
+                    dyn_cat[asset] = details
 
         spot_stock_trades: dict[str, list[dict[str, Any]]] = {}
         for cand in candidate_spot_assets[:15]:
@@ -710,9 +770,102 @@ class BinanceReadOnlyClient:
                 if isinstance(tr_rows, list):
                     spot_stock_trades[cand] = [dict(r) for r in tr_rows if isinstance(r, dict)]
 
+        # The extra history is used only for cash activity. Keep the existing
+        # cost-basis snapshot independent of pagination and the second market.
+        monitored = {asset for asset in tracked.union(candidate_spot_assets)
+                     if classify_spot_stock_token(asset, exchange="BINANCE", dynamic_catalog=dyn_cat)}
+        universe = set(VENUE_STOCK_LISTINGS["BINANCE"]) | set(dyn_cat)
+        discover = discovery_batch(universe, monitored, previous.get("stock_scan_after") or "")
+        next_ids = dict(previous.get("stock_trade_cursors") or {}) if account_uid else {}
+        flow_trades: dict[str, list[dict[str, Any]]] = {}
+        for asset in [*sorted(monitored), *discover]:
+            for quote in ("USDT", "USDC"):
+                pair = asset + quote
+                cursor = int(next_ids.get(pair) or 0)
+                while True:
+                    try:
+                        page = await self.raw_get("/api/v3/myTrades", [("symbol", pair), ("fromId", cursor), ("limit", 1000)])
+                    except BinanceApiError as exc:
+                        if _is_fatal_binance_error(exc):
+                            raise
+                        if not (isinstance(exc.detail, dict) and exc.detail.get("code") == -1121) and warnings is not None:
+                            warnings.append(f"stock trades {pair}: {exc}")
+                        break
+                    if not isinstance(page, list):
+                        if warnings is not None:
+                            warnings.append(f"stock trades {pair}: malformed page")
+                        break
+                    batch = [r for r in page if isinstance(r, dict) and r.get("symbol") == pair
+                             and str(r.get("id", "")).isdecimal() and int(r["id"]) >= cursor]
+                    flow_trades.setdefault(asset, []).extend(batch)
+                    if batch:
+                        monitored.add(asset)
+                        cursor = max(int(r["id"]) for r in batch) + 1
+                        next_ids[pair] = cursor
+                    if len(page) < 1000:
+                        break
+                    if not batch:
+                        if warnings is not None:
+                            warnings.append(f"stock trades {pair}: full page with no advancing trade ID")
+                        break
+
+        # The official equity endpoint is paged per execution. Its normal
+        # portfolio snapshot covers 29 days. On upgrade, also read older
+        # history within the same one-year horizon as the rest of the adapter.
+        flow_eq = []
+        last_check = int(previous.get("equity_flow_checked_ms") or 0) if account_uid else 0
+        eq_complete = False
+        if isinstance(equity_trades_res, (dict, list)) and not (failed_fields and "stock_bundle" in failed_fields):
+            eq_start = max(0, now_ms - 365 * 86400_000, min(last_check, now_ms - 86400_000))
+            eq_end = now_ms
+            eq_seen = set()
+            while eq_end >= eq_start:
+                start = max(eq_start, eq_end - SAPI_30D_WINDOW_MS)
+                page_no = 1
+                while True:
+                    if page_no == 1 and eq_end == now_ms and start == max(0, now_ms - SAPI_30D_WINDOW_MS):
+                        payload = equity_trades_res
+                    else:
+                        payload = await self._safe_get(
+                            "/sapi/v1/equity/trade/history",
+                            [("startTime", start), ("endTime", eq_end), ("current", page_no), ("size", 100)],
+                            default=None, warnings=warnings,
+                        )
+                    rows = payload.get("rows", payload.get("list", payload.get("data"))) if isinstance(payload, dict) else payload
+                    if not isinstance(rows, list):
+                        break
+                    before = len(eq_seen)
+                    for r in rows:
+                        if not isinstance(r, dict):
+                            continue
+                        key = (r.get("symbol"), r.get("executionId") or r.get("tradeId") or r.get("id"))
+                        if key[1] is not None and key not in eq_seen:
+                            flow_eq.append(r)
+                            eq_seen.add(key)
+                    if len(rows) < 100:
+                        eq_end = start - 1
+                        break
+                    if len(eq_seen) == before:
+                        if warnings is not None:
+                            warnings.append("equity trade history: full page with no advancing execution ID")
+                        break
+                    page_no += 1
+                if eq_end != start - 1:
+                    break
+            eq_complete = eq_end < eq_start
+
+        receipts = await self._fetch_equity_receipts(now_ms=now_ms, warnings=warnings if warnings is not None else [])
         return {
+            **receipts,
             "tokenized_assets": tokenized_assets,
             "equity_trades": equity_trades,
+            "equity_flow_trades": flow_eq,
+            "equity_flow_checked_ms": now_ms if eq_complete else last_check,
+            "spot_flow_trades": flow_trades,
+            "tracked_stock_assets": sorted(monitored),
+            "stock_scan_after": discover[-1] if discover else "",
+            "stock_trade_cursors": next_ids,
+            "account_uid": account_uid,
             "equity_open_orders": equity_open_orders,
             "equity_quotes": equity_quotes,
             "spot_stock_trades": spot_stock_trades,

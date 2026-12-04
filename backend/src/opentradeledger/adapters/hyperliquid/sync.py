@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.hyperliquid.accounting import _compute_hl_principal
-from opentradeledger.adapters.hyperliquid.client import HyperliquidApiError, funding_record_key, resolve_hyperliquid_spot_price
+from opentradeledger.adapters.hyperliquid.client import (
+    HyperliquidApiError, cached_hyperliquid_stock_pairs, funding_record_key, resolve_hyperliquid_spot_price,
+)
 from opentradeledger.core.venue_primitives import STABLECOINS, dec
 
 if TYPE_CHECKING:
@@ -114,6 +116,12 @@ async def sync_hyperliquid_venue(
                 for w in raw_warnings:
                     if w.startswith(f"{fk}:") and "malformed" in w.lower():
                         raise HyperliquidApiError(w)
+    # Numeric spot market indices are immutable. A delisting or metadata outage
+    # must not orphan retained fills, including fills collected before the upgrade.
+    historical_pairs = {key: row for key, row in cached_hyperliquid_stock_pairs(existing_snap).items()
+                        if key.startswith("@")}
+    if historical_pairs:
+        raw_snap["stock_pairs"] = {**historical_pairs, **(raw_snap.get("stock_pairs") or {})}
     snap = store.upsert_plugin_snapshot("hyperliquid", raw_snap, merge_specs=HYPERLIQUID_MERGE_SPECS)
     eq_usd, has_open, fp_after = extract_hyperliquid_snapshot_activity(snap)
     return VenueSyncOutcome(

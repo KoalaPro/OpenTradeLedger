@@ -17,6 +17,7 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.bitget.stock_flows import cash_receipts, native_cash_rows, stock_fills, token_cash_rows, token_movements
 from opentradeledger.adapters.stock_channels import (
     US_EQUITY_TICKERS,
     _extract_fill_fields,
@@ -899,23 +900,10 @@ def _build_bitget_stock_section(
     bg_div_sum = Decimal("0")
     for bcf in bg_sp_cfs:
         if isinstance(bcf, Mapping):
-            ts_ms = norm_ms(bcf.get("cTime") or bcf.get("ts") or bcf.get("time"))
             amt_cf = dec(bcf.get("amount") or bcf.get("change"))
             tp_cf = str(bcf.get("type") or bcf.get("bizType") or "CASH_FLOW").upper()
             if "DIV" in tp_cf:
                 bg_div_sum += amt_cf
-            cash_ledger.append(
-                {
-                    "venue_id": "bitget",
-                    "venue_name": meta.display_name,
-                    "venue_name_zh": meta.display_name_zh,
-                    "time_str": fmt_bj(norm_sec(ts_ms), "%Y-%m-%d %H:%M"),
-                    "type": "Equity Cash Dividend" if "DIV" in tp_cf else tp_cf,
-                    "type_zh": "美股现金分红" if "DIV" in tp_cf else tp_cf,
-                    "symbol": str(bcf.get("symbol") or bcf.get("currency") or "USD"),
-                    "change": f"{amt_cf:+.2f} {bcf.get('currency') or 'USD'}",
-                }
-            )
 
     bg_tr_net_in = Decimal("0")
     has_bg_sp_tr = False
@@ -1042,7 +1030,9 @@ def build_bitget_venue_ledger(
     fills = scope.load_records("fills", desc=False)
     orders = scope.load_records("orders", desc=False)
     bills = scope.load_records("bills", desc=False)
-    if not bg_lb and not pos_hist and not bills:
+    archived_stock_fills = scope.load_records("stock_token_fills")
+    archived_stock_cash = scope.load_records("stockplus_cashflows")
+    if not any((bg_lb, pos_hist, bills, archived_stock_fills, archived_stock_cash)):
         return None
     bg_lb = bg_lb if isinstance(bg_lb, dict) else {}
 
@@ -1067,6 +1057,14 @@ def build_bitget_venue_ledger(
     bg_closed_records = [r for r in bg_all_records if not str(r.get("record_key") or "").startswith("bg_sess_")]
 
     stock_bundle, bg_spot_stk_val, bg_iso_stk_eq, bg_stock_net_usd = _build_bitget_stock_section(bg_lb, meta)
+    stock_bundle.cash_ledger.extend(native_cash_rows(meta, [
+        *archived_stock_cash,
+        *cash_receipts((bg_lb.get("stock_bundle") or {}).get("stockplus_cashflows") or []),
+    ]))
+    stock_bundle.cash_ledger.extend(token_cash_rows(meta, [
+        *archived_stock_fills, *stock_fills(bg_lb),
+    ]))
+    stock_bundle.cash_ledger.extend(token_movements(meta, bills))
 
     bg_uta_equity_usd = Decimal("0")
     bg_futures_available_usd = Decimal("0")
@@ -1131,7 +1129,7 @@ def build_bitget_venue_ledger(
 
     bg_non_usdt_tokens_usd = max(Decimal("0"), bg_non_usdt_tokens_usd - bg_spot_stk_val)
     bg_total_equity_usd = bg_uta_equity_usd + bg_funding_usd + bg_iso_stk_eq
-    has_bitget = bool(bg_uid or bg_total_equity_usd > 0 or bg_all_records or bills)
+    has_bitget = bool(bg_uid or bg_total_equity_usd > 0 or bg_all_records or bills or stock_bundle.cash_ledger)
     if not has_bitget:
         return None
 
