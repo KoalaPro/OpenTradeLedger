@@ -37,7 +37,8 @@ def spot_trade_cash_rows(
 ) -> list[dict[str, Any]]:
     output = {}
     for asset, records in trades.items():
-        if not classify_spot_stock_token(asset, exchange=meta.venue_id, dynamic_catalog=catalog):
+        token = classify_spot_stock_token(asset, exchange=meta.venue_id, dynamic_catalog=catalog)
+        if not token:
             continue
         for fill in records or ():
             if not isinstance(fill, Mapping):
@@ -63,5 +64,7 @@ def spot_trade_cash_rows(
                 fee=fill.get("commission"), fee_asset=fill.get("commissionAsset") or "",
             )
             if row:
+                if token.get("stock_market"):
+                    row["stock_market"] = token["stock_market"]
                 output[row["flow_id"]] = row
     return list(output.values())

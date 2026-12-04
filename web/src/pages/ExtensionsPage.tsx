@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { StockActivityChange, StockActivityTime } from '../components/StockActivity'
 import { InstrumentMark } from '../components/InstrumentMark'
 import { KpiCard } from '../components/KpiCard'
 import { PublicCopyWatcherPanel } from '../components/PublicCopyWatcherPanel'
@@ -6,6 +7,7 @@ import { UnderlineTabs } from '../components/UnderlineTabs'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
+import { feeRateApplies, holdingKey, marketLabel, stockPrice, stockPnl } from '../lib/stockDisplay'
 import { fmtSignedPct, fmtUsd, pnlTone } from '../lib/format'
 import type { DashboardData, ExtensionSubTab } from '../lib/types'
 
@@ -66,9 +68,8 @@ export function ExtensionsPage({
 
   const cp = data.extensions.copy_trading
   const st = data.extensions.stocks
-  const holdingVenueSet = new Set(st.holdings.map(h => h.venue_id.toLowerCase()))
   const activeFeeRates = st.venue_fee_rates
-    .filter(vr => holdingVenueSet.has(vr.venue_id.toLowerCase()))
+    .filter(vr => st.holdings.some(h => feeRateApplies(vr, h)))
     .map(vr => {
       const rawSummary = locale === 'en' ? vr.summary : vr.summary_zh || vr.summary
       const dispVenue = vName(vr.venue_name, vr.venue_name_zh)
@@ -240,7 +241,7 @@ export function ExtensionsPage({
       )}
 
       {activeTab === 'stock' && enableStocks && (
-        <div key="stock" data-testid="stock-module-view" className="otl-panel-swap">
+        <div key="stock" data-testid="stock-module-view" className="otl-panel-swap otl-stock-module">
           <section className="otl-ledger-strip otl-kpi-grid">
             <KpiCard label={t('st_equity')} value={cur.money(st.equity_usd)} />
             <KpiCard
@@ -264,22 +265,28 @@ export function ExtensionsPage({
                   </span>
                 ) : (
                   <span>
-                    {locale === 'en' ? 'No active equity holdings' : '暂无正股 / 代币持仓'}
+                    {st.holdings.length ? (locale === 'en' ? 'Fee schedule unavailable' : '暂无适用费率') : (locale === 'en' ? 'No active equity holdings' : '暂无正股 / 代币持仓')}
                   </span>
                 )
               }
             />
-            <KpiCard label={t('st_fee')} value={cur.money(st.non_perp_fees_usd, 4)} />
+            <KpiCard
+              label={t('st_fee')}
+              value={cur.money(st.non_perp_fees_usd, 4)}
+              sub={st.non_perp_fee_unconverted && Object.entries(st.non_perp_fee_unconverted).map(([ccy, fee]) => (
+                <span key={ccy} className="block sensitive">{locale === 'en' ? 'Unconverted' : '另有未折算费用'} {fee} {ccy}</span>
+              ))}
+            />
           </section>
 
-          <section className="grid grid-cols-1 lg:grid-cols-12">
-            <div className="lg:col-span-7 py-6 lg:pr-6 lg:border-r border-[var(--border)] space-y-3">
+          <section className="otl-stock-panels">
+            <div className="otl-stock-holdings-pane py-6 space-y-3">
               <h2 className="t-h2 px-5">{t('st_holdings')}</h2>
               {st.holdings.length === 0 ? (
                 <div className="py-10 text-center text-[13px] text-[var(--fg-3)]">{t('st_empty_holdings')}</div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="otl-table">
+                <div className="otl-stock-holdings-scroll">
+                  <table className="otl-table otl-stock-holdings-table">
                     <thead>
                       <tr>
                         <th>{t('th_symbol')}</th>
@@ -291,25 +298,27 @@ export function ExtensionsPage({
                     </thead>
                     <tbody>
                       {st.holdings.map(h => (
-                        <tr key={`${h.venue_id}-${h.symbol}`}>
+                        <tr key={holdingKey(h)}>
                           <td className="whitespace-nowrap">
                             <div className="inline-flex items-center gap-2 font-semibold">
-                              <InstrumentMark instrument={h.symbol} exchange="US" stock />
+                              <InstrumentMark instrument={h.symbol} exchange={h.stock_market && h.stock_market !== 'US' ? undefined : 'US'} stock />
                               {h.symbol}
                             </div>
                             <div className="pl-7 text-[12px] text-[var(--fg-3)]">
                               {locale === 'en' ? h.channel : h.channel_zh}
+                              {h.position_source === 'reconstructed' && (locale === 'en' ? ' · Estimated' : ' · 推算持仓')}
                             </div>
                           </td>
                           <td>
                             <VenueBadge venueId={h.venue_id} name={vName(h.venue_name, h.venue_name_zh)} />
                           </td>
-                          <td className="text-right whitespace-nowrap sensitive">{h.shares}</td>
+                          <td className="text-right whitespace-nowrap"><small className="otl-holding-label">{t('th_qty')}</small><span className="sensitive">{h.shares}</span></td>
                           <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                            <span className="sensitive">{fmtUsd(h.avg_cost_usd)}</span> → {fmtUsd(h.current_price_usd)}
+                            <small className="otl-holding-label">{t('th_entry_mark')}</small>
+                            <span className="sensitive">{stockPrice(h, 'avg_cost', fmtUsd)}</span> → {stockPrice(h, 'current_price', fmtUsd)}
                           </td>
-                          <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(h.pnl_usd)}`}>
-                            {cur.signedMoney(h.pnl_usd)} ({fmtSignedPct(h.pnl_pct)})
+                          <td className={`text-right font-semibold whitespace-nowrap ${pnlTone(h.pnl_usd ?? h.pnl_native ?? 0)}`}>
+                            <small className="otl-holding-label">{t('th_upnl')}</small><span className="sensitive">{stockPnl(h, cur.signedMoney)}</span>
                           </td>
                         </tr>
                       ))}
@@ -319,10 +328,10 @@ export function ExtensionsPage({
               )}
             </div>
 
-            <div className="lg:col-span-5 py-6 lg:pl-6 border-t lg:border-t-0 border-[var(--border)] space-y-3">
+            <div className="otl-stock-cash-pane py-6 space-y-3">
               <h2 className="t-h2 px-5">{t('st_cash')}</h2>
-              <div className="overflow-x-auto">
-                <table className="otl-table">
+              <div className="otl-stock-cash-scroll">
+                <table className="otl-table otl-stock-cash-table">
                   <thead>
                     <tr>
                       <th>{t('th_time')}</th>
@@ -339,21 +348,16 @@ export function ExtensionsPage({
                     )}
                     {st.cash_ledger.map((tx, i) => (
                       <tr key={tx.flow_id ? JSON.stringify([tx.venue_id, tx.flow_id]) : i}>
-                        <td className="whitespace-nowrap text-[var(--fg-2)]">{tx.time_str}</td>
+                        <td className="whitespace-nowrap text-[var(--fg-2)]"><StockActivityTime tx={tx} /></td>
                         <td>
                           <VenueBadge venueId={tx.venue_id} name={vName(tx.venue_name, tx.venue_name_zh)} />
                         </td>
                         <td className="font-medium whitespace-nowrap">
-                          {tx.symbol}
+                          {tx.symbol}{tx.stock_market && <small className="ml-1 text-[var(--fg-2)]">{marketLabel(tx.stock_market, locale)}</small>}
                           <div className="text-xs text-[var(--fg-2)]">{vName(tx.type, tx.type_zh)}</div>
                         </td>
                         <td className="text-right font-semibold whitespace-nowrap sensitive">
-                          {cur.convertText(tx.change)}
-                          {tx.fee_detail && (
-                            <div className="text-xs font-normal text-[var(--fg-2)]">
-                              {locale === 'en' ? 'Fee' : '手续费'} {tx.fee_detail}
-                            </div>
-                          )}
+                          <StockActivityChange tx={tx} />
                         </td>
                       </tr>
                     ))}

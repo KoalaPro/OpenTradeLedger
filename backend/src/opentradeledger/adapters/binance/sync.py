@@ -217,7 +217,20 @@ async def sync_binance_venue(
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:
                 if fk == "stock_bundle":
-                    live[fk] = cached_stock_bundle(prev_live[fk], live.get(fk) or {})
+                    fresh_stock = live.get(fk) or {}
+                    if (fresh_stock.get("account_uid") and prev_live[fk].get("account_uid")
+                            and prev_live[fk]["account_uid"] != fresh_stock["account_uid"]):
+                        continue
+                    live[fk] = cached_stock_bundle(prev_live[fk], fresh_stock)
+                    if "hk_equity" in fresh_stock:
+                        live[fk]["hk_equity"] = fresh_stock["hk_equity"]
+                        if fresh_stock.get("tokenized_assets"):
+                            assets = {}
+                            for row in [*(live[fk].get("tokenized_assets") or []), *fresh_stock["tokenized_assets"]]:
+                                code = row.get("assetCode") or row.get("asset") or row.get("tokenSymbol") or row.get("symbol")
+                                if code:
+                                    assets[code] = row
+                            live[fk]["tokenized_assets"] = list(assets.values())
                 else:
                     live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
@@ -246,6 +259,7 @@ async def sync_binance_venue(
         or live.get("futures_open_orders")
         or sb_live.get("equity_open_orders")
         or sb_live.get("equity_quotes")
+        or (sb_live.get("hk_equity") or {}).get("quotes")
     )
     fp_after = (
         scope.count_records("fills"),

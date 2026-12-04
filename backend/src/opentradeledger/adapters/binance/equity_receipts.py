@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from opentradeledger.adapters.base import AdapterMeta
+from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.core.venue_primitives import dec, norm_ms
 
@@ -54,5 +55,31 @@ def personal_equity_rows(meta: AdapterMeta, bundle: Mapping[str, Any], uid: str)
             row.update(type=kind.replace("_", " ").title(), type_zh=ACTION_NAMES.get(kind, kind))
             if kind in {"CASH_DIVIDEND", "CASH_MERGER", "STOCK_AND_CASH_MERGER"} and asset not in {"USD", "USDC", "USDT"}:
                 row["change"] = format(amount, "+f")
+            rows[row["flow_id"]] = row
+    return list(rows.values())
+
+
+def stock_convert_rows(meta, cashflows, catalog):
+    """Project the already stored Binance Convert receipts into the stock ledger."""
+    rows = {}
+    for flow in cashflows:
+        receipt = flow.get("raw") or {}
+        if flow.get("cf_type") != "CONVERT" or receipt.get("orderStatus") != "SUCCESS":
+            continue
+        source, target = receipt.get("fromAsset"), receipt.get("toAsset")
+        if not source or not target or source == target:
+            continue
+        target_stock = classify_spot_stock_token(target, exchange="BINANCE", dynamic_catalog=catalog)
+        stock = target_stock or classify_spot_stock_token(source, exchange="BINANCE", dynamic_catalog=catalog)
+        if not stock or dec(receipt.get("fromAmount")) <= 0 or dec(receipt.get("toAmount")) <= 0:
+            continue
+        row = equity_fill_row(
+            meta, channel="binance_convert", symbol=target if target_stock else source,
+            trade_id=receipt.get("orderId"), time_ms=norm_ms(receipt.get("createTime")),
+            side="buy" if target_stock else "sell", qty=receipt["toAmount" if target_stock else "fromAmount"],
+            quote_asset=source if target_stock else target, quote_amount=receipt["fromAmount" if target_stock else "toAmount"],
+        )
+        if row:
+            row.update(type="Convert", type_zh="闪兑", stock_market=stock.get("stock_market") or "US")
             rows[row["flow_id"]] = row
     return list(rows.values())

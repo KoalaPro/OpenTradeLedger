@@ -487,16 +487,25 @@ export interface DashboardData {
       enabled: boolean
       equity_usd: number
       unrealized_pnl_usd: number
+      non_perp_fee_unconverted?: Record<string, number>
       non_perp_fees_usd: number
       fee_rate_range: string
       venue_fee_rates: Array<{
         venue_id: string
         venue_name: string
         venue_name_zh?: string
+        holding_channels?: string[]
         summary: string
         summary_zh?: string
       }>
       holdings: Array<{
+        stock_market?: string
+        quote_currency?: string | null
+        current_price_native?: number | null
+        avg_cost_native?: number | null
+        market_value_native?: number | null
+        pnl_native?: number | null
+        position_source?: string
         spot_token_index?: number
         spot_market?: SpotMarket
         venue_id: string
@@ -507,16 +516,22 @@ export interface DashboardData {
         channel: string
         channel_zh: string
         shares: number
-        avg_cost_usd: number
-        current_price_usd: number
-        market_value_usd: number
-        pnl_usd: number
-        pnl_pct: number
+        avg_cost_usd: number | null
+        current_price_usd: number | null
+        market_value_usd: number | null
+        pnl_usd: number | null
+        pnl_pct: number | null
       }>
       cash_ledger: Array<{
         flow_id?: string
         time_ms?: number
         fee_detail?: string
+        stock_market?: string
+        time_basis?: string
+        settlement_detail?: string
+        settlement_currency?: string
+        quote_currency?: string
+        settlement_fx_rate?: number | string
         venue_id: string
         venue_name: string
         venue_name_zh?: string

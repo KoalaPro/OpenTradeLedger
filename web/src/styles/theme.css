@@ -1718,3 +1718,73 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
 @container watcher (min-width: 56rem) {
   .otl-watcher-body { grid-template-columns: minmax(0, 1fr) min(46%, 38rem); }
 }
+
+.otl-stock-module { container: stock-module / inline-size; }
+.otl-stock-panels { display: grid; grid-template-columns: minmax(0, 1fr); }
+.otl-stock-panels > div { min-width: 0; }
+.otl-stock-cash-pane { border-top: 1px solid var(--border); }
+@container stock-module (min-width: 72rem) {
+  .otl-stock-panels { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .otl-stock-holdings-pane { padding-right: 1rem; border-right: 1px solid var(--border); }
+  .otl-stock-cash-pane { padding-left: 1rem; border-top: 0; }
+}
+.otl-stock-cash-scroll { container: stock-cash / inline-size; }
+.otl-stock-cash-table { table-layout: fixed; }
+.otl-stock-cash-table :is(th, td) {
+  padding-inline: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.otl-stock-cash-table th:nth-child(1) { width: 23%; }
+.otl-stock-cash-table th:nth-child(2) { width: 17%; }
+.otl-stock-cash-table th:nth-child(3) { width: 25%; }
+.otl-stock-cash-table th:nth-child(4) { width: 35%; }
+.otl-stock-cash-table .otl-venue-inline { max-width: 100%; white-space: normal; }
+.otl-stock-cash-table .otl-venue-inline > span:last-child { min-width: 0; }
+@container stock-cash (max-width: 30rem) {
+  .otl-stock-cash-table, .otl-stock-cash-table tbody { display: block; }
+  .otl-stock-cash-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .otl-stock-cash-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 4px 10px;
+    border-top: 1px solid var(--border);
+    padding: 10px 12px;
+  }
+  .otl-stock-cash-table tbody tr td { min-width: 0; padding: 0; border: 0; }
+  .otl-stock-cash-table td:first-child, .otl-stock-cash-table td:nth-child(2) { font-size: var(--text-sm); }
+  .otl-stock-cash-table td:nth-child(2) { text-align: right; }
+  .otl-stock-cash-table td[colspan] { grid-column: 1 / -1; }
+}
+
+.otl-stock-holdings-scroll { container: stock-holdings / inline-size; }
+.otl-stock-holdings-table td { white-space: normal; overflow-wrap: anywhere; }
+.otl-holding-label { display: none; }
+@container stock-holdings (max-width: 40rem) {
+  .otl-stock-holdings-table, .otl-stock-holdings-table tbody { display: block; }
+  .otl-stock-holdings-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .otl-stock-holdings-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 6px 10px;
+    border-top: 1px solid var(--border);
+    padding: 10px 12px;
+  }
+  .otl-stock-holdings-table tbody td { min-width: 0; padding: 0; border: 0; }
+  .otl-stock-holdings-table td:nth-child(2) { text-align: right; }
+  .otl-stock-holdings-table td:nth-child(3) { text-align: left; }
+  .otl-stock-holdings-table td:nth-child(5) { grid-column: 1 / -1; }
+  .otl-holding-label { display: block; font-size: var(--text-sm); font-weight: 400; color: var(--fg-2); }
+}

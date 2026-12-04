@@ -1,7 +1,9 @@
+import { belongsToHolding, feeRateApplies, holdingKey, stockPnl, stockPrice, stockValue } from '../lib/stockDisplay'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { EquityChart } from '../components/EquityChart'
 import { FloatingModal } from '../components/FloatingModal'
+import { StockActivityChange, StockActivityTime } from '../components/StockActivity'
 import { InstrumentMark } from '../components/InstrumentMark'
 import { KpiCard } from '../components/KpiCard'
 import { SpotMarketDetail, lowLiquidity } from '../components/SpotMarketDetail'
@@ -125,7 +127,7 @@ export function OverviewPage({
   const spotList = data.spot_holdings || []
   const wallets = data.spot_wallet_balances ?? spotList
   const selectedStock = stockSelection && stockList.find(h =>
-    h.venue_id === stockSelection.venue_id && h.symbol === stockSelection.symbol && h.spot_token_index === stockSelection.spot_token_index,
+    holdingKey(h) === holdingKey(stockSelection),
   )
   const selectedSpot = (spotSelection && spotList.find(h =>
     h.venue_id === spotSelection.venue_id && h.asset === spotSelection.asset && h.spot_token_index === spotSelection.spot_token_index,
@@ -172,7 +174,7 @@ export function OverviewPage({
     [
       ['all', locale === 'en' ? 'All' : '全部', true],
       ['futures', locale === 'en' ? 'Futures' : '合约', futuresList.length > 0],
-      ['stocks', locale === 'en' ? 'Equities' : '美股', stockList.length > 0],
+      ['stocks', locale === 'en' ? 'Equities' : '股票', stockList.length > 0],
       ['spot', locale === 'en' ? 'Spot' : '现货', spotList.length > 0],
     ] as const
   )
@@ -365,7 +367,7 @@ export function OverviewPage({
               color: 'var(--dot-okx)',
             },
             {
-              title: locale === 'en' ? 'Equities & Tokens' : '美股与股票代币',
+              title: locale === 'en' ? 'Equities & Tokens' : '股票与股票代币',
               val: stockEq,
               pct: stockShare,
               color: 'var(--dot-binance)',
@@ -783,13 +785,13 @@ export function OverviewPage({
                 {showStocks &&
                   stockList.map(h => (
                     <tr
-                      key={`stk-${h.venue_id}-${h.symbol}`}
+                      key={holdingKey(h)}
                       className="clickable"
                       onClick={() => setSelectedStock(h)}
                     >
                       <td className="whitespace-nowrap">
                         <button type="button" aria-haspopup="dialog" className="inline-flex items-center gap-2 font-semibold">
-                          <InstrumentMark instrument={h.symbol} exchange="US" stock />
+                          <InstrumentMark instrument={h.symbol} exchange={h.stock_market && h.stock_market !== 'US' ? undefined : 'US'} stock />
                           {h.symbol}
                         </button>
                       </td>
@@ -797,16 +799,16 @@ export function OverviewPage({
                         <VenueBadge venueId={h.venue_id} name={h.venue_name} />
                       </td>
                       <td className="whitespace-nowrap text-[var(--fg-2)]">
-                        {locale === 'en' ? h.channel : h.channel_zh}
+                        {locale === 'en' ? h.channel : h.channel_zh}{h.position_source === 'reconstructed' && (locale === 'en' ? ' · Estimated' : ' · 推算持仓')}
                       </td>
                       <td className="text-right whitespace-nowrap sensitive">
-                        {h.shares} ({cur.money(h.market_value_usd)})
+                        {h.shares} ({stockValue(h, cur.money)})
                       </td>
                       <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                        <span className="sensitive">{fmtPrice(h.avg_cost_usd)}</span> → {fmtPrice(h.current_price_usd)}
+                        <span className="sensitive">{stockPrice(h, 'avg_cost')}</span> → {stockPrice(h, 'current_price')}
                       </td>
-                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(h.pnl_usd)}`}>
-                        {cur.signedMoney(h.pnl_usd)} ({fmtSignedPct(h.pnl_pct)})
+                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(h.pnl_usd ?? h.pnl_native ?? 0)}`}>
+                        {stockPnl(h, cur.signedMoney)}
                       </td>
                     </tr>
                   ))}
@@ -871,21 +873,19 @@ export function OverviewPage({
                 name={locale === 'en' ? selectedStock.venue_name : selectedStock.venue_name_zh || selectedStock.venue_name}
               />
               <span className="text-[12px] text-[var(--fg-3)]">
-                · {locale === 'en' ? selectedStock.channel : selectedStock.channel_zh}
+                · {locale === 'en' ? selectedStock.channel : selectedStock.channel_zh}{selectedStock.position_source === 'reconstructed' && (locale === 'en' ? ' · Estimated' : ' · 推算持仓')}
               </span>
             </span>
           ) : undefined
         }
       >
         {selectedStock && (() => {
-          const stkWeightPct = s.total_equity_usd > 0 ? (selectedStock.market_value_usd / s.total_equity_usd) * 100 : 0
+          const stkWeightPct = s.total_equity_usd > 0 && selectedStock.market_value_usd != null ? (selectedStock.market_value_usd / s.total_equity_usd) * 100 : null
           const venueRate = data.extensions?.stocks?.venue_fee_rates?.find(
-            r => r.venue_id.toLowerCase() === selectedStock.venue_id.toLowerCase(),
+            r => feeRateApplies(r, selectedStock),
           )
           const relatedLedger = (data.extensions?.stocks?.cash_ledger || []).filter(
-            tx =>
-              tx.venue_id.toLowerCase() === selectedStock.venue_id.toLowerCase() &&
-              (tx.symbol === selectedStock.symbol || tx.symbol === 'USDT' || !tx.symbol),
+            tx => belongsToHolding(tx, selectedStock, stockList),
           )
           return (
             <div className="p-6 space-y-4 text-[12px]">
@@ -897,22 +897,22 @@ export function OverviewPage({
                 <div className="p-4 space-y-1">
                   <div className="text-[var(--fg-3)]">{locale === 'en' ? 'Market Value' : '实时市值'}</div>
                   <div className="text-[14px] font-semibold text-[var(--fg)] sensitive">
-                    {cur.money(selectedStock.market_value_usd)}
+                    {stockValue(selectedStock, cur.money)}
                   </div>
                   <div className="text-[var(--fg-3)]">
-                    {locale === 'en' ? `${stkWeightPct.toFixed(2)}% of total` : `占总净资产 ${stkWeightPct.toFixed(2)}%`}
+                    {stkWeightPct != null && (locale === 'en' ? `${stkWeightPct.toFixed(2)}% of total` : `占总净资产 ${stkWeightPct.toFixed(2)}%`)}
                   </div>
                 </div>
                 <div className="p-4 space-y-1">
                   <div className="text-[var(--fg-3)]">{locale === 'en' ? 'Avg Cost → Live' : '均价 → 现价'}</div>
                   <div className="text-[13.5px] font-semibold text-[var(--fg)]">
-                    <span className="sensitive">{fmtPrice(selectedStock.avg_cost_usd)}</span> → {fmtPrice(selectedStock.current_price_usd)}
+                    <span className="sensitive">{stockPrice(selectedStock, 'avg_cost')}</span> → {stockPrice(selectedStock, 'current_price')}
                   </div>
                 </div>
                 <div className="p-4 space-y-1">
                   <div className="text-[var(--fg-3)]">{locale === 'en' ? 'Unrealized PnL' : '持仓浮盈亏'}</div>
-                  <div className={`text-[14px] font-semibold sensitive ${pnlTone(selectedStock.pnl_usd)}`}>
-                    {cur.signedMoney(selectedStock.pnl_usd)} ({fmtSignedPct(selectedStock.pnl_pct)})
+                  <div className={`text-[14px] font-semibold sensitive ${pnlTone(selectedStock.pnl_usd ?? selectedStock.pnl_native ?? 0)}`}>
+                    {stockPnl(selectedStock, cur.signedMoney)}
                   </div>
                   {venueRate && (
                     <div className="text-[var(--fg-3)]">
@@ -928,10 +928,10 @@ export function OverviewPage({
               {relatedLedger.length > 0 && (
                 <div className="border-t border-[var(--border)] pt-3">
                   <div className="pb-2 text-[13px] font-semibold text-[var(--fg)]">
-                    {locale === 'en' ? 'Subscription & Cash Ledger' : '关联认购与资金交割流水'}
+                    {locale === 'en' ? 'Related stock and account activity' : '相关股票与账户流水'}
                   </div>
-                  <div className="overflow-x-auto max-h-52 border-t border-[var(--border)]">
-                    <table className="otl-table">
+                  <div className="otl-stock-cash-scroll overflow-y-auto max-h-52 border-t border-[var(--border)]">
+                    <table className="otl-table otl-stock-cash-table">
                       <thead>
                         <tr>
                           <th>{t('th_time')}</th>
@@ -943,16 +943,11 @@ export function OverviewPage({
                       <tbody>
                         {relatedLedger.map((tx, idx) => (
                           <tr key={tx.flow_id || idx}>
-                            <td className="whitespace-nowrap text-[var(--fg-2)]">{tx.time_str}</td>
+                            <td className="whitespace-nowrap text-[var(--fg-2)]"><StockActivityTime tx={tx} /></td>
                             <td>{locale === 'en' ? tx.type : tx.type_zh || tx.type}</td>
                             <td className="font-medium whitespace-nowrap">{tx.symbol}</td>
                             <td className="text-right font-semibold whitespace-nowrap sensitive">
-                              {cur.convertText(tx.change)}
-                            {tx.fee_detail && (
-                              <div className="text-xs font-normal text-[var(--fg-2)]">
-                                {locale === 'en' ? 'Fee' : '手续费'} {tx.fee_detail}
-                              </div>
-                            )}
+                              <StockActivityChange tx={tx} />
                             </td>
                           </tr>
                         ))}

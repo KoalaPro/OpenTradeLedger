@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from opentradeledger.adapters.stock_listings import HYPERCORE_STOCK_LISTINGS, VENUE_STOCK_LISTINGS
+from opentradeledger.adapters.stock_listings import BINANCE_HK_BSTOCKS, HYPERCORE_STOCK_LISTINGS, VENUE_STOCK_LISTINGS
 
 if TYPE_CHECKING:
     from opentradeledger.adapters.base import VenueLedgerBundle
@@ -246,13 +246,20 @@ def classify_spot_stock_token(
         name = US_EQUITY_TICKERS.get(underlying, underlying)
     else:
         return None
+    market = str(metadata.get("stock_market") or "").upper() if isinstance(metadata, Mapping) else ""
+    if venue == "BINANCE" and symbol in BINANCE_HK_BSTOCKS:
+        market = "HK"
+        underlying, fallback_name = BINANCE_HK_BSTOCKS[symbol]
+        if not isinstance(metadata, Mapping) or not metadata.get("name"):
+            name = fallback_name
     return {
+        **({"stock_market": market} if market else {}),
         "token_symbol": symbol,
         "underlying": underlying,
         "name": name,
         "series": series,
         "channel": "SPOT_TOKEN",
-        "channel_zh": "1:1 美股代币",
+        "channel_zh": "1:1 港股代币" if market == "HK" else "1:1 美股代币",
     }
 
 
@@ -434,8 +441,9 @@ def spot_token_holding(
         "venue_name_zh": venue_name_zh,
         "symbol": token["token_symbol"],
         "name": token["name"],
-        "channel": "1:1 Stock Token",
-        "channel_zh": "1:1美股代币",
+        "channel": "HK Stock Token" if token.get("stock_market") == "HK" else "1:1 Stock Token",
+        "channel_zh": token["channel_zh"].replace("1:1 ", "1:1"),
+        **({"stock_market": token["stock_market"]} if token.get("stock_market") else {}),
         **({"spot_market": spot_market} if spot_market else {}),
         "shares": round(qty, 6),
         "avg_cost_usd": round(cur_px, 2),

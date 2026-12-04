@@ -291,7 +291,7 @@ it('falls back to all holdings when the selected asset category disappears on re
   const view = (data: DashboardData) => <I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>
   const { rerender } = render(view(sample))
   const holdings = within(screen.getByTestId('overview-holdings'))
-  fireEvent.click(holdings.getByRole('button', { name: '美股' }))
+  fireEvent.click(holdings.getByRole('button', { name: '股票' }))
   expect(holdings.queryByText('WLFI')).toBeNull()
   rerender(view({ ...sample, extensions: { ...sample.extensions, stocks: { ...sample.extensions.stocks, holdings: [] } } }))
   expect(holdings.getByText('WLFI')).toBeTruthy()
@@ -481,4 +481,35 @@ it('distinguishes a partial PnL subtotal and explains the affected account princ
   const help = within(screen.getByTestId('principal-verification-help'))
   expect(help.getByText(/按内部划转估算/)).toBeTruthy()
   expect(help.getByText(/尚未取得账户数据/)).toBeTruthy()
+})
+
+it('opens the chosen stock market and keeps unconverted prices and receipts in their original currency', () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const stocks = sample.extensions.stocks
+  const hk = {
+    ...stocks.holdings[0], symbol: '01234', name: 'HK sample', stock_market: 'HK', channel_zh: '港股正股',
+    quote_currency: 'HKD', market_value_usd: null, pnl_usd: null, pnl_pct: null,
+    market_value_native: 310, pnl_native: 10, avg_cost_native: 30, current_price_native: 31,
+    position_source: 'reconstructed' as const,
+  }
+  const kr = { ...hk, name: 'KR sample', stock_market: 'KR', channel_zh: '韩股正股', quote_currency: 'KRW' }
+  const receipt = {
+    ...stocks.cash_ledger[0], venue_id: hk.venue_id, venue_name: hk.venue_name, symbol: hk.symbol,
+    stock_market: 'HK', change: '+10 Shares / -300 HKD', fee_detail: '2 HKD',
+    quote_currency: 'HKD', settlement_currency: 'USDC',
+  }
+  const data = { ...sample, extensions: { ...sample.extensions, stocks: { ...stocks, holdings: [hk, kr], cash_ledger: [
+    receipt, { ...receipt, stock_market: 'KR', flow_id: 'kr-fill', change: '+1 Shares / -85000 KRW' },
+    { ...receipt, stock_market: undefined, flow_id: 'unknown-market', change: 'Market unavailable' },
+  ] } } }
+  render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
+  const target = screen.getAllByRole('button', {name: '01234'}).find(item => item.closest('tr')?.textContent?.includes('港股'))
+  fireEvent.click(target!)
+  const detail = within(screen.getByTestId('stock-holding-detail-modal'))
+  expect(detail.getByText('310 HKD')).toBeTruthy()
+  expect(detail.getByText('+10 HKD')).toBeTruthy()
+  expect(detail.getByText(/推算持仓/)).toBeTruthy()
+  expect(detail.getByText(/结算 USDC/)).toBeTruthy()
+  expect(detail.getByText('手续费 2 HKD')).toBeTruthy()
+  expect(detail.queryByText(/85000 KRW|Market unavailable/)).toBeNull()
 })

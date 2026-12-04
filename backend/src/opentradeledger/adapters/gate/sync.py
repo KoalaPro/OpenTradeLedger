@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.gate.stock_markets import MARKETS, deal_key, order_id, position_market
 from opentradeledger.adapters.gate.stock_flows import archive_stock_history, transaction_key
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
@@ -66,9 +69,18 @@ async def sync_gate_venue(
     spot_since_sec = now_s - FULL_BACKFILL_LOOKBACK_SEC if full_spot_book else min(since_sec, last_spot_sync or since_sec)
     spot_book = await client.fetch_spot_account_book(since_sec=spot_since_sec, max_pages=20 if full_spot_book else 4)
     spot_book_warnings = getattr(client, "spot_book_warnings", [])
-    stk_orders, stk_deals = await client.fetch_stock_orders_and_deals(max_pages=10 if do_full else 2)
+    stock_order_warnings: list[str] = []
     stock_tx_warnings: list[str] = []
     if isinstance(client, GateReadOnlyClient):
+        # Avoid one request per settled order every sync. Retry partially fetched
+        # orders until archived trade quantities add up to the exchange's fill volume.
+        known = defaultdict(Decimal)
+        archived = {deal_key(r): r for r in scope.load_records("stock_deals") if deal_key(r)}
+        for deal in archived.values():
+            known[str(deal.get("order_id") or "")] += dec(deal.get("quantity"))
+        stk_orders, stk_deals = await client.fetch_stock_orders_and_deals(
+            max_pages=10 if do_full else 2, known_quantities=known, warnings_out=stock_order_warnings,
+        )
         last = scope.get_kv("stock_receipts_checked_sec", 0)
         if do_full and last:
             scope.set_kv("stock_receipts_checked_sec", 0)
@@ -77,6 +89,7 @@ async def sync_gate_venue(
             since_sec=receipt_start, until_sec=now_s, warnings_out=stock_tx_warnings,
         )
     else:
+        stk_orders, stk_deals = await client.fetch_stock_orders_and_deals(max_pages=10 if do_full else 2)
         stk_txs = await client.fetch_stock_transactions()
 
     scope.upsert_records(
@@ -119,14 +132,14 @@ async def sync_gate_venue(
     await update_transfer_prices(scope, flow_points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     scope.upsert_records(
         "stock_orders",
-        [o for o in stk_orders if o.get("id")],
-        key_fn=lambda r: str(r.get("id") or ""),
-        ts_fn=lambda r: float(r.get("create_time") or 0),
+        [o for o in stk_orders if order_id(o)],
+        key_fn=order_id,
+        ts_fn=lambda r: float(r.get("time_setup") or r.get("create_time") or 0),
     )
     scope.upsert_records(
         "stock_deals",
         stk_deals,
-        key_fn=lambda r, i: str(r.get("id") or f"{r.get('order_id')}_{i}"),
+        key_fn=lambda r, i: deal_key(r) or f"{r.get('order_id')}_{i}",
         ts_fn=lambda r: float(r.get("time") or r.get("create_time") or 0),
     )
     scope.upsert_records(
@@ -144,6 +157,7 @@ async def sync_gate_venue(
     live_bundle = dict(live_bundle) if isinstance(live_bundle, dict) else {}
     failed_fields = [str(x) for x in (live_bundle.pop("_failed_fields", None) or ()) if x]
     warnings = [str(w) for w in (live_bundle.get("_warnings") or ()) if w]
+    warnings.extend(stock_order_warnings)
     warnings.extend(stock_tx_warnings)
     warnings.extend(await archive_stock_history(scope, client, live_bundle, prev_live or {}, now_s, do_full))
     if spot_book_warnings:
@@ -157,6 +171,12 @@ async def sync_gate_venue(
             "; ".join(warnings) or "Malformed Gate balance payload",
         )
     if isinstance(prev_live, dict) and failed_fields:
+        missing_markets = {key.split(":", 1)[1] for key in failed_fields if key.startswith("stock_positions:")}
+        if missing_markets:
+            for previous in prev_live.get("stock_positions") or []:
+                market = position_market(previous)
+                if market in missing_markets or (not market and missing_markets == MARKETS.keys()):
+                    live_bundle["stock_positions"].append(previous)
         for fk in failed_fields:
             if fk in prev_live and prev_live[fk]:
                 live_bundle[fk] = prev_live[fk]

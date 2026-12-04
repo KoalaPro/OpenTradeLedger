@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 import time
 from typing import Any, Callable, Optional, Sequence
 from urllib.parse import urlencode
@@ -31,6 +32,7 @@ def _parse_utc_str_ms(raw: str) -> int:
 
 import httpx
 
+from opentradeledger.adapters.binance.hk_stocks import HK, fetch_hk_equities, hk_token_catalog
 from opentradeledger.adapters.balance_validation import has_amount, wallet_rows
 from opentradeledger.adapters.spot_trade_activity import discovery_batch
 from opentradeledger.adapters.stock_listings import VENUE_STOCK_LISTINGS
@@ -108,6 +110,11 @@ _ALLOWED_GET_PATHS = frozenset(
         "/sapi/v1/equity/trade/history",
         "/sapi/v1/equity/tokenized/history",
         "/sapi/v1/equity/corp-action/history",
+        HK + "/market/tokenized-assets",
+        HK + "/market/quote",
+        HK + "/fx/rate",
+        HK + "/trade/history",
+        HK + "/tokenized/history",
         # Portfolio Margin (Unified Account)
         "/papi/v1/account",
         "/papi/v1/balance",
@@ -191,8 +198,13 @@ def binance_stock_catalog(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str,
         asset = str(row.get("assetCode") or row.get("asset") or row.get("tokenSymbol") or row.get("symbol") or "").strip().upper()
         underlying = str(row.get("underlyingEquitySymbol") or row.get("underlying") or row.get("underlyingSymbol") or "").strip().upper()
         if asset:
-            catalog[asset] = {"underlying": underlying, "name": str(row.get("assetName") or row.get("name") or ""),
-                              "series": "币安 bStock"}
+            name = str(row.get("assetName") or row.get("name") or "")
+            details = {"underlying": underlying, "name": name, "series": "币安 bStock"}
+            # The shared directory includes names such as "Tencent (bStocks) - HK 00700".
+            market_label = re.search(r"\bHK\s+(\d{5})\s*$", name, re.IGNORECASE)
+            if row.get("stock_market") == "HK" or (market_label and market_label[1] == underlying):
+                details["stock_market"] = "HK"
+            catalog[asset] = details
     return catalog
 
 
@@ -286,7 +298,8 @@ class BinanceReadOnlyClient:
             headers["X-MBX-APIKEY"] = self.credentials.api_key
         else:
             final_qs = urlencode(filtered)
-            if clean_path == "/sapi/v1/equity/market/tokenized-assets":
+            if clean_path in {"/sapi/v1/equity/market/tokenized-assets", HK + "/market/tokenized-assets",
+                              HK + "/market/quote", HK + "/fx/rate"}:
                 headers["X-MBX-APIKEY"] = self.credentials.api_key
 
         rel_url = f"{clean_path}?{final_qs}" if final_qs else clean_path
@@ -626,6 +639,18 @@ class BinanceReadOnlyClient:
             warnings=warnings,
         )
 
+        catalog = binance_stock_catalog(stock_bundle.get("tokenized_assets", []))
+        for balance in spot_balances:
+            asset = balance["asset"]
+            info = classify_spot_stock_token(asset, exchange="BINANCE", dynamic_catalog=catalog)
+            if asset in spot_tickers or not info or info.get("stock_market") != "HK":
+                continue
+            for quote in ("USDT", "USDC"):
+                ticker = await self._safe_get("/api/v3/ticker/price", [("symbol", asset + quote)], signed=False)
+                if isinstance(ticker, dict) and ticker.get("price"):
+                    spot_tickers[asset] = str(ticker["price"])
+                    break
+
         out: dict[str, Any] = {
             "uid": int((spot_acc or {}).get("uid") or 0),
             "account_mode": account_mode,
@@ -703,7 +728,7 @@ class BinanceReadOnlyClient:
         failed_fields: Optional[list[str]] = None,
         warnings: Optional[list[str]] = None,
     ) -> dict[str, Any]:
-        """Fetch Binance `/sapi/v1/equity/*` real US stock fills/quotes & Spot bStocks cost basis."""
+        """Fetch personal equity activity and verified bStock markets."""
         now_ms = self._now_ms()
         equity_trades_res = await self._safe_get(
             "/sapi/v1/equity/trade/history",
@@ -754,6 +779,18 @@ class BinanceReadOnlyClient:
             else ((ta_res.get("data") or ta_res.get("list") or []) if isinstance(ta_res, dict) else [])
         )
         tokenized_assets = [dict(row) for row in rows_ta if isinstance(row, dict)]
+        hk_snapshot = await fetch_hk_equities(
+            self._safe_get, now_ms, (previous.get("hk_equity") or {}) if account_uid and previous.get("account_uid") == account_uid else {},
+            warnings if warnings is not None else [],
+        )
+        hk_assets = await self._safe_get(HK + "/market/tokenized-assets", signed=False, default=[])
+        hk_rows = hk_token_catalog(hk_assets if isinstance(hk_assets, list) else [], hk_snapshot["conversions"])
+        known_assets = {r.get("assetCode"): r for r in tokenized_assets if r.get("assetCode")}
+        for hk_row in hk_rows:
+            if hk_row["assetCode"] in known_assets:
+                known_assets[hk_row["assetCode"]].update(hk_row)
+            else:
+                tokenized_assets.append(hk_row)
         dyn_cat = binance_stock_catalog(tokenized_assets)
         for row in [*(previous.get("tokenized_assets") or []), *(previous.get("flow_tokenized_assets") or [])]:
             for asset, details in binance_stock_catalog([row]).items():
@@ -762,8 +799,9 @@ class BinanceReadOnlyClient:
                     dyn_cat[asset] = details
 
         spot_stock_trades: dict[str, list[dict[str, Any]]] = {}
-        for cand in candidate_spot_assets[:15]:
-            if classify_spot_stock_token(cand, exchange="BINANCE", dynamic_catalog=dyn_cat):
+        for index, cand in enumerate(candidate_spot_assets):
+            info = classify_spot_stock_token(cand, exchange="BINANCE", dynamic_catalog=dyn_cat)
+            if info and (index < 15 or info.get("stock_market") == "HK"):
                 tr_rows = await self._safe_get("/api/v3/myTrades", [("symbol", f"{cand}USDT"), ("limit", 500)], default=[])
                 if not tr_rows:
                     tr_rows = await self._safe_get("/api/v3/myTrades", [("symbol", f"{cand}USDC"), ("limit", 500)], default=[])
@@ -857,6 +895,7 @@ class BinanceReadOnlyClient:
         receipts = await self._fetch_equity_receipts(now_ms=now_ms, warnings=warnings if warnings is not None else [])
         return {
             **receipts,
+            "hk_equity": hk_snapshot,
             "tokenized_assets": tokenized_assets,
             "equity_trades": equity_trades,
             "equity_flow_trades": flow_eq,

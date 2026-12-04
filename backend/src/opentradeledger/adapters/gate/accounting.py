@@ -15,13 +15,13 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.gate.stock_flows import (
-    IPO_CODES, stock_fills, token_cash_rows, token_movements, transaction_key, transaction_type_zh, unbooked_ipo_postings,
+    IPO_CODES, distinct_transactions, native_fill_activity, stock_fills, token_cash_rows, token_movements, transaction_key, transaction_type_zh, unbooked_ipo_postings,
 )
+from opentradeledger.adapters.gate.stock_markets import deal_key, deal_metadata, holding, order_id, quote_and_rate, receipt_market, receipt_unit
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import (
-    US_EQUITY_TICKERS,
     classify_spot_stock_token,
     reconstruct_spot_cost_basis,
 )
@@ -374,6 +374,7 @@ def _summarize_leg(
 
 def _build_gate_stock_section(
     live_bundle: Mapping[str, Any],
+    stock_orders: Sequence[Mapping[str, Any]],
     stock_deals: Sequence[Mapping[str, Any]],
     stock_transactions: Sequence[Mapping[str, Any]],
     partner_rebates: Sequence[Mapping[str, Any]],
@@ -392,45 +393,36 @@ def _build_gate_stock_section(
     gate_real_eq = dec(stk_assets.get("equity") or (wt_details.get("tradfi_spot") or {}).get("amount"))
     total_pos_pnl_usd += dec(stk_assets.get("position_pnl"))
 
-    for sp in live_bundle.get("stock_positions") or []:
-        vol = dec(sp.get("volume") or sp.get("amount"))
-        if vol <= 0:
+    for position in live_bundle.get("stock_positions") or []:
+        row = holding(position, meta)
+        if row:
+            holdings.append(row)
+
+    orders_by_id = {order_id(order): order for order in stock_orders if order_id(order)}
+    unconverted_fees: dict[str, Decimal] = defaultdict(Decimal)
+    seen_deals = set()
+    for deal in stock_deals:
+        key = deal_key(deal)
+        if key and key in seen_deals:
             continue
-        cost_px = dec(sp.get("avg_cost_price") or sp.get("cost_price"))
-        pos_pnl = dec(sp.get("position_pnl") or sp.get("profit"))
-        cost_val = vol * cost_px
-        mkt_val = dec(sp.get("market_value")) or (cost_val + pos_pnl)
-        cur_px = dec(sp.get("last_price")) or ((mkt_val / vol) if vol > 0 else cost_px)
-        mkt_code = str(sp.get("exchange") or "us").upper()
-        chan_en = "HK Equity" if mkt_code == "HK" else "US Equity"
-        chan_zh = "港股正股" if mkt_code == "HK" else "美股正股"
-        sym_g = str(sp.get("symbol") or "").strip().upper()
-        holdings.append(
-            {
-                "venue_id": "gate",
-                "venue_name": meta.display_name,
-                "venue_name_zh": meta.display_name_zh,
-                "symbol": sym_g,
-                "name": str(sp.get("symbol_desc") or sp.get("name") or US_EQUITY_TICKERS.get(sym_g) or sym_g),
-                "channel": chan_en,
-                "channel_zh": chan_zh,
-                "shares": f2(vol, 4),
-                "avg_cost_usd": f2(cost_px, 2),
-                "current_price_usd": f2(cur_px, 2),
-                "market_value_usd": f2(mkt_val, 2),
-                "pnl_usd": f2(pos_pnl, 2),
-                "pnl_pct": f2(dec(sp.get("pnl_rate") or sp.get("profit_rate")), 2),
-            }
-        )
+        seen_deals.add(key)
+        metadata = deal_metadata(deal, orders_by_id.get(str(deal.get("order_id") or "")))
+        currency, rate = quote_and_rate(metadata)
+        fee = abs(dec(deal.get("fee")))
+        if rate is not None:
+            total_fees_usd += fee * rate
+        elif fee:
+            unconverted_fees[currency or "UNKNOWN"] += fee
 
-    for sd in stock_deals:
-        total_fees_usd += abs(dec(sd.get("fee")))
-
-    tx_with_ms: list[tuple[int, dict[str, Any]]] = []
+    executions, covered_receipts = native_fill_activity(meta, stock_deals, orders_by_id, stock_transactions)
+    tx_with_ms = [(row["time_ms"], row) for row in executions]
     for tx in stock_transactions:
+        if transaction_key(tx) in covered_receipts:
+            continue
         ts_ms = norm_ms(tx.get("time"))
         ts_t = norm_sec(ts_ms)
         tp_zh = transaction_type_zh(tx)
+        market = receipt_market(tx, orders_by_id)
         tx_with_ms.append(
             (
                 ts_ms,
@@ -440,11 +432,12 @@ def _build_gate_stock_section(
                     "venue_name_zh": meta.display_name_zh,
                     "time_ms": ts_ms,
                     "flow_id": "gate:stock:" + transaction_key(tx),
+                    **({"stock_market": market} if market else {}),
                     "time_str": fmt_bj(ts_t, "%Y-%m-%d %H:%M"),
                     "type": str(tx.get("type") or "Settlement"),
                     "type_zh": tp_zh,
                     "symbol": str(tx.get("symbol") or tx.get("asset") or "USDT"),
-                    "change": f"{tx.get('change', '0')} {tx.get('unit_text') or tx.get('asset') or ''}".strip(),
+                    "change": f"{tx.get('change', '0')} {receipt_unit(tx, market)}".strip(),
                 },
             )
         )
@@ -508,10 +501,9 @@ def _build_gate_stock_section(
     gate_tier = int((live_bundle.get("account_detail") or {}).get("tier") or 0)
     gate_sfr_list = live_bundle.get("stock_fee_rates") or []
     gate_matched_fr = next(
-        (r for r in gate_sfr_list if isinstance(r, Mapping) and int(r.get("vip_level") or -1) == gate_tier),
+        (r for r in gate_sfr_list if isinstance(r, Mapping) and dec(r.get("vip_level"), "-1") == gate_tier),
         None,
     )
-    gate_wf = live_bundle.get("wallet_fee") or {}
     g_m_pct: Decimal | None = None
     g_t_pct: Decimal | None = None
     if isinstance(gate_matched_fr, Mapping) and (
@@ -519,18 +511,17 @@ def _build_gate_stock_section(
     ):
         g_m_pct = dec(gate_matched_fr.get("maker_fee")) * Decimal("100")
         g_t_pct = dec(gate_matched_fr.get("taker_fee")) * Decimal("100")
-    elif isinstance(gate_wf, Mapping) and (gate_wf.get("maker_fee") is not None or gate_wf.get("taker_fee") is not None):
-        g_m_pct = dec(gate_wf.get("maker_fee")) * Decimal("100")
-        g_t_pct = dec(gate_wf.get("taker_fee")) * Decimal("100")
 
     venue_fee_rate = None
     if g_m_pct is not None and g_t_pct is not None:
-        zh_s = f"Gate {fmt_pct_clean(g_m_pct)}" if g_m_pct == g_t_pct else f"Gate 挂{fmt_pct_clean(g_m_pct)}/吃{fmt_pct_clean(g_t_pct)}"
-        en_s = f"Gate {fmt_pct_clean(g_m_pct)}" if g_m_pct == g_t_pct else f"Gate Maker {fmt_pct_clean(g_m_pct)} / Taker {fmt_pct_clean(g_t_pct)}"
+        # /stock/fee-rate publishes the Korean and Japanese schedules only.
+        zh_s = f"Gate 韩股/日股 {fmt_pct_clean(g_m_pct)}" if g_m_pct == g_t_pct else f"Gate 韩股/日股 挂{fmt_pct_clean(g_m_pct)}/吃{fmt_pct_clean(g_t_pct)}"
+        en_s = f"Gate KR/JP {fmt_pct_clean(g_m_pct)}" if g_m_pct == g_t_pct else f"Gate KR/JP Maker {fmt_pct_clean(g_m_pct)} / Taker {fmt_pct_clean(g_t_pct)}"
         venue_fee_rate = {
             "venue_id": "gate",
             "venue_name": meta.display_name,
             "venue_name_zh": meta.display_name_zh,
+            "holding_channels": ["Korean Equity", "Japanese Equity"],
             "summary": en_s,
             "summary_zh": zh_s,
             "maker_fee_pct": f2(g_m_pct, 3),
@@ -543,6 +534,7 @@ def _build_gate_stock_section(
             equity_usd=f2(tot_stk_eq, 2),
             unrealized_pnl_usd=f2(total_pos_pnl_usd, 2),
             non_perp_fees_usd=f2(total_fees_usd - stk_rebates_usd, 4),
+            non_perp_fee_unconverted={key: float(amount) for key, amount in unconverted_fees.items()},
             stock_rebates_usd=f2(stk_rebates_usd, 4),
             maker_fee_pct=f2(g_m_pct if g_m_pct is not None else Decimal("0.1"), 3),
             taker_fee_pct=f2(g_t_pct if g_t_pct is not None else Decimal("0.1"), 3),
@@ -595,10 +587,9 @@ def build_gate_venue_ledger(
     archived_stock_fills = scope.load_records("stock_token_fills")
     # Keep pre-upgrade rows, including ones that have aged out at Gate. Prefer a
     # newly fetched copy when both archives contain the same posting.
-    stock_transactions = {
-        transaction_key(row): row for stream in ("stock_transactions", "stock_transaction_legs")
-        for row in scope.load_records(stream)
-    }
+    stock_transactions = distinct_transactions(
+        row for stream in ("stock_transactions", "stock_transaction_legs") for row in scope.load_records(stream)
+    )
     if not any((live_bundle, futures_closes, spot_account_book, stock_transactions, archived_stock_fills)):
         return None
     live_bundle = live_bundle if isinstance(live_bundle, dict) else {}
@@ -1178,7 +1169,7 @@ def build_gate_venue_ledger(
 
     # Gate Stocks & Perpetuals
     stock_bundle, gate_spot_stk_val, gate_spot_stk_net = _build_gate_stock_section(
-        live_bundle, stock_deals, list(stock_transactions.values()), partner_rebates, meta
+        live_bundle, scope.load_records("stock_orders"), stock_deals, list(stock_transactions.values()), partner_rebates, meta
     )
     stock_bundle.cash_ledger.extend(token_cash_rows(meta, [
         *archived_stock_fills, *stock_fills(live_bundle),
@@ -1274,7 +1265,7 @@ def build_gate_venue_ledger(
                     "flow_id": "gate:ipo:spot-net",
 
                     "type": "IPO Subscription Net Debit",
-                    "type_zh": "美股打新认购净扣款",
+                    "type_zh": "股票打新认购净扣款",
                     "symbol": "USDT",
                     "change": f"{missing_net:+.2f} USDT",
                 }
@@ -1345,8 +1336,8 @@ def build_gate_venue_ledger(
         },
         {
             "key": "stock",
-            "title_zh": "Gate 美股打新与持仓净赚",
-            "label_zh": "Gate 美股打新与持仓净赚",
+            "title_zh": "Gate 股票打新与持仓净赚",
+            "label_zh": "Gate 股票打新与持仓净赚",
             "detail_zh": (
                 f"认购净扣 {launchpad_net_usdt:+.2f} U + 当前股票市值 {stock_equity_usd:.2f} U"
                 if has_launchpad_flow
@@ -1633,7 +1624,7 @@ def build_gate_venue_ledger(
         venue_name=meta.display_name,
         color_token=meta.color_token,
         spot_prices=px_map,
-        excluded_symbols={h["symbol"] for h in stock_bundle.holdings},
+        excluded_symbols={h["symbol"] for h in stock_bundle.holdings if h["channel"] == "1:1 Stock Token"},
     )
 
     fa_pos_m = dec(fa.get("position_margin")) if isinstance(fa, Mapping) else Decimal("0")

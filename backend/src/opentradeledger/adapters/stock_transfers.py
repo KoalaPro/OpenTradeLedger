@@ -136,12 +136,15 @@ def stock_transfer_rows(meta, snapshot: Mapping[str, Any], *, catalog=None):
         if status not in (source.settled_deposits if incoming else source.settled_withdrawals):
             continue
         symbol = str(row.get(source.currency) or "").upper()
-        if not classify_spot_stock_token(symbol, exchange=venue, dynamic_catalog=catalog):
+        token = classify_spot_stock_token(symbol, exchange=venue, dynamic_catalog=catalog)
+        if not token:
             continue
         fee = _first(original, ("transactionFee", "withdrawFee", "fee"))
         currency = _first(original, ("feeCcy", "feeCurrency", "feeCoin", "fee-currency")) or symbol
         event = _movement(meta, symbol, _first(original, source.identifiers), _first(row, source.dates),
                           "Deposit" if incoming else "Withdrawal", row.get(source.amount), incoming, fee, currency)
         if event:
+            if token.get("stock_market"):
+                event["stock_market"] = token["stock_market"]
             result.append(event)
     return result

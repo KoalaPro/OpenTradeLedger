@@ -14,6 +14,13 @@ def _series(tickers: str, name: str, *, prefix: str = "", suffix: str = "") -> d
 _X = "xStocks 美股代币"
 _ONDO = "Ondo 美股代币"
 
+# Binance HK bStocks launch: https://www.binance.com/en/square/post/394044250705433
+BINANCE_HK_BSTOCKS = {
+    "TENCENTB": ("00700", "Tencent 腾讯控股"),
+    "MINIMAXB": ("00100", "MiniMax"),
+    "ZHIPUB": ("02513", "Z.AI 智谱"),
+}
+
 # Offline recognition for persisted balances. Binance and MEXC can additionally
 # identify tokens from their stock catalog saved alongside the same wallet.
 VENUE_STOCK_LISTINGS = {
@@ -24,7 +31,7 @@ VENUE_STOCK_LISTINGS = {
         "MU NBIS NFLX NOK PDD PYPL QCOM RKLB SHAZ SMCI SNDK TSM WDC WEN ZM JPM LLY SECZ USDE EWY "
         "SMH SOXL SOXS SPY",
         "币安 bStock", suffix="B",
-    ),
+    ) | {symbol: (ticker, "币安港股 bStock") for symbol, (ticker, _) in BINANCE_HK_BSTOCKS.items()},
     # /api/v3/market/instruments?category=SPOT: isReality=yes, symbolType=stock,
     # instrumentType=stock/etf and marketRegion=US, plus historical listed assets.
     # https://www.bitget.com/support/articles/12560603892041

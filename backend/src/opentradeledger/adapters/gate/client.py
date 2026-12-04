@@ -15,6 +15,8 @@ import httpx
 from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
 from opentradeledger.adapters.compat_creds import GateManualCredentials
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.adapters.gate.stock_markets import MARKETS, deal_key, deal_metadata, order_id
+from opentradeledger.core.venue_primitives import dec
 from opentradeledger.adapters.gate.stock_flows import token_pair, transaction_key
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
@@ -137,6 +139,7 @@ class GateReadOnlyClient:
     ) -> None:
         self.credentials = credentials
         self._clock_sec = clock_sec or (lambda: int(time.time()))
+        self._last_stock_page_request: dict[str, float] = {}
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=credentials.base_url,
@@ -332,13 +335,7 @@ class GateReadOnlyClient:
             stock_assets = {}
         elif stock_assets is _MISSING:
             stock_assets = {}
-        stock_positions = await self._safe_get(
-            "/stock/positions",
-            default={},
-            field_name="stock_positions",
-            failed_fields=failed_fields,
-            warnings=warnings,
-        )
+        stock_positions = await self._stock_positions_by_market(failed_fields, warnings)
         stock_open_orders = await self._safe_get(
             "/stock/orders",
             default={},
@@ -416,9 +413,7 @@ class GateReadOnlyClient:
             "wallet_fee": wallet_fee if isinstance(wallet_fee, dict) else {},
             "account_detail": account_detail if isinstance(account_detail, dict) else {},
             "stock_assets": dict(unwrapped_stock_assets) if isinstance(unwrapped_stock_assets, dict) else {},
-            "stock_positions": ((stock_positions.get("data") or {}).get("list") or [])
-            if isinstance(stock_positions, dict)
-            else [],
+            "stock_positions": stock_positions,
             "stock_open_orders": ((stock_open_orders.get("data") or {}).get("list") or [])
             if isinstance(stock_open_orders, dict)
             else [],
@@ -436,6 +431,48 @@ class GateReadOnlyClient:
         if warnings:
             out["_warnings"] = warnings
         return out
+
+    async def _stock_position_page(self, market):
+        path = "/stock/positions"
+        for attempt in range(3):
+            delay = self._last_stock_page_request.get(path, 0.0) + 0.35 - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._last_stock_page_request[path] = time.monotonic()
+            try:
+                response = await self.raw_get(path, [("exchange", market.lower())])
+                if isinstance(response, dict) and response.get("label"):
+                    raise GateApiHttpError(200, path, response)
+                return response
+            except GateApiHttpError as exc:
+                label = exc.detail.get("label") if isinstance(exc.detail, dict) else ""
+                if (exc.status_code != 429 and label != "TOO_MANY_REQUESTS") or attempt == 2:
+                    raise
+                await asyncio.sleep(2 ** attempt)
+
+    async def _stock_positions_by_market(self, failed_fields, warnings):
+        positions = {}
+        for market in MARKETS:
+            field = f"stock_positions:{market}"
+            try:
+                response = await self._stock_position_page(market)
+            except (GateApiHttpError, httpx.TransportError) as exc:
+                failed_fields.append(field)
+                warnings.append(f"{field}: {exc}")
+                continue
+            data = response.get("data") if isinstance(response, dict) else response
+            rows = data.get("list") if isinstance(data, dict) else data
+            if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("symbol") for r in rows):
+                failed_fields.append(field)
+                warnings.append(f"{field}: missing Gate position list")
+                continue
+            for row in rows:
+                # Some servers may return multiple markets even with the filter.
+                # Keep the row only for its own exchange, preserving leading zeroes.
+                exchange = str(row.get("exchange") or market).strip().upper()
+                if exchange == market:
+                    positions[(market, row["symbol"])] = {**row, "exchange": market.lower()}
+        return list(positions.values())
 
     async def fetch_contract_specs(self) -> dict[str, dict[str, Any]]:
         rows = await self._safe_get("/futures/usdt/contracts", default=[], signed=False)
@@ -741,37 +778,64 @@ class GateReadOnlyClient:
                 page += 1
         return result
 
-    async def fetch_stock_orders_and_deals(self, *, max_pages: int = 10) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        orders: list[dict[str, Any]] = []
-        for page in range(1, max_pages + 1):
-            resp = await self._safe_get(
-                "/stock/orders/history", [("page", page), ("limit", 50)], default={}
+    async def _stock_order_pages(self, path, params, *, page_size, max_pages, warnings, row_key):
+        result = {}
+        page = 1
+        while max_pages is None or page <= max_pages:
+            # Gate permits five requests/second on each stock endpoint.
+            delay = self._last_stock_page_request.get(path, 0.0) + 0.2 - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._last_stock_page_request[path] = time.monotonic()
+            response = await self._safe_get(
+                path, [*params, ("page", page), ("page_size", page_size)],
+                default=_MISSING, field_name=path, warnings=warnings,
             )
-            data = resp.get("data") if isinstance(resp, dict) else {}
-            lst = (data.get("list") or []) if isinstance(data, dict) else []
-            if not lst:
+            if response is _MISSING:
                 break
-            orders.extend(lst)
-            if len(lst) < 50:
+            data = response.get("data") if isinstance(response, dict) else response
+            rows = data.get("list") if isinstance(data, dict) else data
+            if not isinstance(rows, list) or not all(isinstance(r, dict) and row_key(r) for r in rows):
+                warnings.append(f"{path}: invalid Gate stock records")
                 break
+            total_pages = int(dec(data.get("total_page"))) if isinstance(data, dict) else 0
+            batch = {row_key(row): row for row in rows}
+            if not batch:
+                if page <= total_pages:
+                    warnings.append(f"{path}: incomplete Gate stock page {page}")
+                break
+            if result.keys() >= batch.keys():
+                warnings.append(f"{path}: Gate stock pagination did not advance")
+                break
+            result.update(batch)
+            if page >= total_pages > 0 or (not total_pages and len(rows) < page_size):
+                break
+            page += 1
+        return list(result.values())
 
-        deals: list[dict[str, Any]] = []
-        seen_orders: set[str] = set()
+    async def fetch_stock_orders_and_deals(
+        self, *, max_pages: int = 10, known_quantities=None, warnings_out=None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        warnings = warnings_out if warnings_out is not None else []
+        orders = await self._stock_order_pages(
+            "/stock/orders/history", [], page_size=50, max_pages=max_pages,
+            warnings=warnings, row_key=order_id,
+        )
+        deals = []
         for order in orders:
-            oid = str(order.get("id") or "").strip()
-            filled = float(order.get("filled_total") or order.get("filled_amount") or 0)
-            if not oid or oid in seen_orders or filled <= 0:
+            oid = order_id(order)
+            filled = dec(order.get("fill_volume") or order.get("filled_total") or order.get("filled_amount"))
+            if filled <= 0 or (known_quantities or {}).get(oid) == filled:
                 continue
-            seen_orders.add(oid)
-            d_resp = await self._safe_get(
-                "/stock/orders/deals", [("order_id", oid), ("page", 1), ("page_size", 50)], default={}
+            fills = await self._stock_order_pages(
+                "/stock/orders/deals", [("order_id", oid)], page_size=100, max_pages=None,
+                warnings=warnings, row_key=deal_key,
             )
-            d_data = d_resp.get("data") if isinstance(d_resp, dict) else {}
-            d_lst = (d_data.get("list") or []) if isinstance(d_data, dict) else []
-            for d in d_lst:
-                if "order_id" not in d:
-                    d = {**d, "order_id": oid}
-                deals.append(d)
+            for fill in fills:
+                if str(fill.get("order_id") or oid) != oid:
+                    warnings.append(f"stock_deals: unexpected Gate order ID for {oid}")
+                    continue
+                deals.append({**deal_metadata(fill, order), "order_id": oid})
         return orders, deals
 
     async def fetch_stock_transactions(

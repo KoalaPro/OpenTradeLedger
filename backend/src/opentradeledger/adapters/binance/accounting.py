@@ -18,7 +18,8 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.binance.client import binance_stock_catalog
-from opentradeledger.adapters.binance.equity_receipts import personal_equity_rows
+from opentradeledger.adapters.binance.equity_receipts import personal_equity_rows, stock_convert_rows
+from opentradeledger.adapters.binance.hk_stocks import hk_cash_activity, hk_holdings
 from opentradeledger.adapters.spot_trade_activity import spot_trade_cash_rows
 from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.adapters.stock_transfers import stock_transfer_rows
@@ -1168,6 +1169,7 @@ def _build_binance_stock_section(
                     "name": US_EQUITY_TICKERS.get(sym_bn, sym_bn),
                     "channel": "US Equity",
                     "channel_zh": "美股正股",
+                    "stock_market": "US",
                     "shares": f2(net_sh, 4),
                     "avg_cost_usd": f2(recon_bn["avg_cost_usd"], 2),
                     "current_price_usd": f2(live_q_px if live_q_px > 0 else recon_bn["avg_cost_usd"], 2),
@@ -1177,8 +1179,15 @@ def _build_binance_stock_section(
                 }
             )
 
+    hk_snapshot = bn_sb.get("hk_equity") or {}
+    hk_positions = hk_holdings(meta, hk_snapshot, corporate_actions=bn_sb.get("corporate_actions") or [],
+                              account_uid=str(bn_lb.get("uid") or ""))
+    # HK shares live in the Funding wallet. The wallet total already includes them.
+    holdings.extend(hk_positions)
+    total_upnl += sum((dec(pos["pnl_usd"]) for pos in hk_positions), Decimal("0"))
     bn_sp_trades_map = bn_sb.get("spot_stock_trades") or {}
-    cash_rows = {}
+    cash_rows, hk_fees_usd, unconverted_fees = hk_cash_activity(meta, hk_snapshot)
+    total_fees_usd += hk_fees_usd
     for bt in [*bn_eq_trades, *(bn_sb.get("equity_flow_trades") or [])]:
         if not isinstance(bt, Mapping):
             continue
@@ -1192,6 +1201,7 @@ def _build_binance_stock_section(
             fee=bt.get("commission") or bt.get("fee"), fee_asset=bt.get("commissionAsset") or "",
         )
         if row:
+            row["stock_market"] = "US"
             cash_rows[row["flow_id"]] = row
     flow_catalog = {**bn_dyn_cat, **binance_stock_catalog(bn_sb.get("flow_tokenized_assets") or [])}
     for trades in (bn_sp_trades_map, bn_sb.get("spot_flow_trades") or {}):
@@ -1217,9 +1227,13 @@ def _build_binance_stock_section(
             quote_price_map=bn_tickers,
         )
         spot_stk_val += val_bn
-        stock_net_pnl += recon_sp["net_pnl_usd"]
+        hk_token = t_info.get("stock_market") == "HK"
+        basis_known = not hk_token or (recon_sp["net_qty_from_fills"] == q_bn and recon_sp["avg_cost_usd"] > 0)
+        pnl_known = basis_known and (not hk_token or px_bn > 0)
+        if pnl_known:
+            stock_net_pnl += recon_sp["net_pnl_usd"]
+            total_upnl += recon_sp["unrealized_pnl_usd"]
         total_fees_usd += recon_sp["total_fee_usd"]
-        total_upnl += recon_sp["unrealized_pnl_usd"]
         holdings.append(
             {
                 "venue_id": "binance",
@@ -1227,14 +1241,15 @@ def _build_binance_stock_section(
                 "venue_name_zh": meta.display_name_zh,
                 "symbol": t_info["token_symbol"],
                 "name": t_info["name"],
-                "channel": "1:1 Stock Token",
-                "channel_zh": "1:1美股代币",
+                "channel": "HK Stock Token" if hk_token else "1:1 Stock Token",
+                "channel_zh": t_info["channel_zh"] if hk_token else "1:1美股代币",
+                "stock_market": t_info.get("stock_market") or "US",
                 "shares": f2(q_bn, 6),
-                "avg_cost_usd": f2(recon_sp["avg_cost_usd"], 2),
-                "current_price_usd": f2(px_bn, 2),
-                "market_value_usd": f2(val_bn, 2),
-                "pnl_usd": f2(recon_sp["unrealized_pnl_usd"], 2),
-                "pnl_pct": f2(recon_sp["pnl_pct"], 2),
+                "avg_cost_usd": f2(recon_sp["avg_cost_usd"], 2) if basis_known else None,
+                "current_price_usd": f2(px_bn, 2) if px_bn > 0 or not hk_token else None,
+                "market_value_usd": f2(val_bn, 2) if px_bn > 0 or not hk_token else None,
+                "pnl_usd": f2(recon_sp["unrealized_pnl_usd"], 2) if pnl_known else None,
+                "pnl_pct": f2(recon_sp["pnl_pct"], 2) if pnl_known else None,
             }
         )
 
@@ -1257,6 +1272,7 @@ def _build_binance_stock_section(
             "venue_id": "binance",
             "venue_name": meta.display_name,
             "venue_name_zh": meta.display_name_zh,
+            "holding_channels": ["1:1 Stock Token", "HK Stock Token"] if has_bn_cr else ["US Equity"],
             "summary": en_lbl,
             "summary_zh": zh_lbl,
             "maker_fee_pct": f2(bn_m_pct, 3),
@@ -1269,11 +1285,13 @@ def _build_binance_stock_section(
             equity_usd=f2(tot_eq_stk, 2),
             unrealized_pnl_usd=f2(total_upnl, 2),
             non_perp_fees_usd=f2(total_fees_usd, 4),
+            non_perp_fee_unconverted=unconverted_fees,
             maker_fee_pct=f2(bn_m_pct, 3),
             taker_fee_pct=f2(bn_t_pct, 3),
             venue_fee_rate=venue_fee_rate,
             holdings=holdings,
             cash_ledger=[*cash_rows.values(), *personal_equity_rows(meta, bn_sb, str(bn_lb.get("uid") or "")),
+                         *stock_convert_rows(meta, cashflows, flow_catalog),
                          *stock_transfer_rows(meta, {"cashflows": cashflows}, catalog=flow_catalog)],
         ),
         spot_stk_val,
