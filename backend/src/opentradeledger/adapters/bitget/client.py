@@ -709,6 +709,10 @@ class BitgetReadOnlyClient:
                     warnings.append(f"stock_token_fills: {exc}")
                     return result
                 rows = res.get("list") if isinstance(res, dict) else res
+                # UTA explicitly returns a null list on empty pages. Missing fields
+                # are a different response and must leave the scan retryable.
+                if uta and isinstance(res, dict) and "list" in res and "cursor" in res and rows is None:
+                    rows = []
                 if not isinstance(rows, list):
                     if not warnings:
                         warnings.append("stock_token_fills: missing Bitget trade list")
@@ -717,12 +721,10 @@ class BitgetReadOnlyClient:
                     warnings.append("stock_token_fills: invalid Bitget trade")
                     return result
                 result.extend(r for r in rows if token_pair(r))
-                if not rows:
-                    break
                 cursor = res.get("cursor") if uta and isinstance(res, dict) else (rows[-1].get("tradeId") if len(rows) == 100 else None)
                 if not cursor and len(rows) < 100:
                     break
-                if not cursor or cursor in seen:
+                if not isinstance(cursor, (str, int)) or not cursor or cursor in seen:
                     warnings.append("stock_token_fills: Bitget pagination did not advance")
                     return result
                 params["cursor" if uta else "idLessThan"] = cursor

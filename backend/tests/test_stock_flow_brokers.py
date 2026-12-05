@@ -195,6 +195,49 @@ async def test_stock_endpoint_failure_keeps_prior_evidence_and_retries_missing_p
 
 
 @pytest.mark.asyncio
+async def test_bitget_null_fill_window_preserves_later_trades_and_checkpoint(tmp_path):
+    scope = LedgerStore(tmp_path).venue_scope("bitget")
+    live = {"account_mode": "UTA", "stock_bundle": {"spot_stock_fills": {}}}
+    token = {"symbol": "MSFTONUSDT", "execId": "new-fill", "side": "buy", "execQty": "2",
+             "execPrice": "10", "createdTime": TS, "feeDetail": [{"feeCoin": "USDT", "totalFee": "0.03"}]}
+    windows = set()
+
+    def handler(req):
+        args = req.url.params
+        start, end = int(args["startTime"]), int(args["endTime"])
+        windows.add((start, end))
+        if start <= TS <= end:
+            data = {"list": [token], "cursor": None} if args.get("cursor") else {"list": [], "cursor": "next"}
+        else:
+            data = {"list": None, "cursor": None}
+        return httpx.Response(200, json={"code": "00000", "data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = BitgetReadOnlyClient(BitgetCredentials("local", "local", "local"), http_client=http)
+        for _ in range(2):
+            assert not await bg.archive_stock_history(scope, client, live, {}, NOW, True)
+            assert scope.get_kv("stock_token_history_sec:UTA") == NOW
+            assert scope.load_records("stock_token_fills") == [token]
+    ordered = sorted(windows)
+    assert len(ordered) == 4 and ordered[-1][1] == NOW * 1000
+    assert all(a[1] + 1 == b[0] for a, b in zip(ordered, ordered[1:]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", [{}, {"cursor": None}, {"list": "invalid", "cursor": None},
+                                  {"list": None, "cursor": "repeated"}])
+async def test_bitget_incomplete_fill_response_keeps_checkpoint_for_retry(tmp_path, page):
+    scope = LedgerStore(tmp_path).venue_scope("bitget")
+    live = {"account_mode": "UTA", "stock_bundle": {"spot_stock_fills": {}}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"code": "00000", "data": page})
+    )) as http:
+        client = BitgetReadOnlyClient(BitgetCredentials("local", "local", "local"), http_client=http)
+        assert await bg.archive_stock_history(scope, client, live, {}, NOW, False)
+    assert not scope.get_kv("stock_token_history_sec:UTA")
+
+
+@pytest.mark.asyncio
 async def test_gate_native_backfill_reads_all_pages_retries_and_preserves_legacy_legs(tmp_path):
     store = LedgerStore(tmp_path)
     scope = store.venue_scope("gate")
