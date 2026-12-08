@@ -631,6 +631,41 @@ describe('ledger access and settings races', () => {
     }
   })
 
+  it('refreshes the Gate master’s open transfer view after a background sync with the same credentials', async () => {
+    vi.useFakeTimers()
+    let synced = 1
+    try {
+      await act(async () => {
+        serve(async path => {
+          if (path === '/api/v1/auth/status') {
+            return Response.json({ authenticated: true, explicit_demo_mode: false, account_revision: 'same', last_sync_ms: synced })
+          }
+          if (path === '/api/v1/dashboard') return Response.json({ ...mockDashboard, demo_mode: false })
+          if (path === '/api/v1/exchanges') return Response.json({ adapters: [{
+            venue_id: 'gate', display_name: 'Gate', display_name_zh: 'Gate', configured: true,
+            accounts: [{
+              account_id: 'gate', adapter_id: 'gate', configured: true, account_role: 'master',
+              gate_subaccounts: { status: 'ok', accounts: [{
+                name: '结算子账户', masked_uid: '12***78', connected: false, balances_status: 'ok', balances: [],
+                transfers_status: 'ok', transfers: [
+                  { record_id: '1', time_ms: 1735689600000, amount: String(synced), currency: 'BTC', direction: 'to' },
+                ],
+              }] },
+            }],
+          }] })
+        })
+      })
+      await act(async () => { fireEvent.click(screen.getByTestId('nav-settings')) })
+      fireEvent.click(screen.getByRole('button', { name: /子账户与划转/ }))
+      expect(screen.getByRole('dialog').textContent).toContain('1 BTC')
+      synced = 2
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+      expect(screen.getByRole('dialog').textContent).toContain('2 BTC')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lets a slow dashboard finish and coalesces newer NAS syncs', async () => {
     vi.useFakeTimers()
     let synced = 0

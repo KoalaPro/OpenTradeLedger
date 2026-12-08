@@ -13,6 +13,7 @@ import {
   ExchangeDeleteModal,
   type DeletingExchangeTarget,
 } from '../components/settings/ExchangeDeleteModal'
+import { GateSubaccounts } from '../components/settings/GateSubaccounts'
 import { PreferencesAndGoalSection } from '../components/settings/PreferencesAndGoalSection'
 import {
   AccountHealthAlerts,
@@ -460,6 +461,9 @@ export function SettingsPage({
                       </div>
                     </div>
 
+                    {!demoMode && ad.venue_id === 'gate' && acct.gate_subaccounts && (
+                      <GateSubaccounts view={acct.gate_subaccounts} accountLabel={acctDisplayLabel} />
+                    )}
                     <AccountHealthAlerts
                       accountId={acct.account_id}
                       status={vStatus}
@@ -585,6 +589,9 @@ export function SettingsPage({
                             </div>
                           </div>
 
+                          {!demoMode && ad.venue_id === 'gate' && acct.gate_subaccounts && (
+                            <GateSubaccounts view={acct.gate_subaccounts} accountLabel={fullDisplayLabel} />
+                          )}
                           <AccountHealthAlerts
                             accountId={acct.account_id}
                             status={vStatus}

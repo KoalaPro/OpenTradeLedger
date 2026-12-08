@@ -60,6 +60,7 @@ from opentradeledger.adapters.gate.accounting import (
     extract_gate_spot_prices,
 )
 from opentradeledger.adapters.gate.client import GateReadOnlyClient
+from opentradeledger.adapters.gate.subaccounts import is_gate_subaccount_only_error, synced_gate_role
 from opentradeledger.adapters.gate.sync import sync_gate_venue
 from opentradeledger.adapters.htx.accounting import (
     build_htx_fee_matrix_row,
@@ -367,13 +368,12 @@ class GateAdapter(BaseExchangeAdapter):
                         raise IdentityProbeTransientError(str(fut_exc)) from fut_exc
             try:
                 subs = await client.raw_get("/sub_accounts")
-                if isinstance(subs, list):
+                if isinstance(subs, list) and any(isinstance(s, dict) and _clean_uid_candidate(s.get("user_id")) for s in subs):
                     out["account_role"] = "master"
             except Exception as sub_exc:
                 if is_transient_upstream_error(sub_exc):
                     raise IdentityProbeTransientError(str(sub_exc)) from sub_exc
-                msg = str(sub_exc).lower()
-                if "sub_account" in msg or "sub-account" in msg or "subaccount" in msg:
+                if is_gate_subaccount_only_error(sub_exc):
                     out["account_role"] = "subaccount"
             return out
         finally:
@@ -383,6 +383,9 @@ class GateAdapter(BaseExchangeAdapter):
     async def sync_venue(self, client: Any, store: "LedgerStore", *, now_s: int, force_full: bool = False) -> VenueSyncOutcome:
         return await sync_gate_venue(client, store, now_s=now_s, force_full=force_full)
 
+    def synced_account_role(self, scope: Any, uid: str, now_s: int) -> str:
+        return synced_gate_role(scope, uid, now_s)
+
     def has_venue_data(self, store: "LedgerStore") -> bool:
         sc = store.venue_scope("gate")
         return bool(sc.get_kv("live_bundle") or sc.count_records("futures_closes") > 0 or sc.count_records("spot_account_book") > 0)
@@ -390,8 +393,8 @@ class GateAdapter(BaseExchangeAdapter):
     def extract_spot_prices(self, store: "LedgerStore") -> dict[str, float]:
         return extract_gate_spot_prices(store)
 
-    def build_venue_ledger(self, store: "LedgerStore", *, journals: Mapping[str, Mapping[str, Any]], now_s: float, global_spot_prices: Mapping[str, float] | None = None) -> VenueLedgerBundle | None:
-        return build_gate_venue_ledger(store, self.meta, journals=journals, now_s=now_s, global_spot_prices=global_spot_prices)
+    def build_venue_ledger(self, store: "LedgerStore", *, journals: Mapping[str, Mapping[str, Any]], now_s: float, global_spot_prices: Mapping[str, float] | None = None, family_capital: Mapping[str, Any] | None = None) -> VenueLedgerBundle | None:
+        return build_gate_venue_ledger(store, self.meta, journals=journals, now_s=now_s, global_spot_prices=global_spot_prices, family_capital=family_capital)
 
     def build_fee_matrix_row(self, bundle: VenueLedgerBundle, range_trades: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
         return build_gate_fee_matrix_row(bundle, range_trades)

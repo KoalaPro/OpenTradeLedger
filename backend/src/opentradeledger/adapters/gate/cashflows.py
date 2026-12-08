@@ -4,7 +4,13 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 
+def is_subaccount_transfer(tp: str, code: str) -> bool:
+    return code in {"1401", "150215", "150216", "150217", "150218", "150219"} or tp in {"sub_account_transfer", "subaccount_trf"}
+
+
 def external_flow_kind(tp: str, code: str, change: Decimal) -> str:
+    if is_subaccount_transfer(tp, code):
+        return ""
     # Gate's account-book code supersedes the deprecated type on P2P rows.
     if code in {"305", "315"}:
         return "buy" if change > 0 else ""

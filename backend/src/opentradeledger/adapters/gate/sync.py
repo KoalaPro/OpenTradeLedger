@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.gate.stock_markets import MARKETS, deal_key, order_id, position_market
 from opentradeledger.adapters.gate.stock_flows import archive_stock_history, transaction_key
-from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
+from opentradeledger.adapters.gate.subaccounts import sync_subaccounts
+from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind, is_subaccount_transfer
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.gate.client import GateApiHttpError, GateReadOnlyClient
 from opentradeledger.core.venue_primitives import dec, fmt_bj
@@ -122,14 +123,6 @@ async def sync_gate_venue(
         key_fn=lambda r, i: str(r.get("id") or f"{r.get('time')}_{r.get('type')}_{i}"),
         ts_fn=lambda r: float(r.get("time") or 0),
     )
-    flow_points = (
-        (str(row.get("currency") or ""), row.get("time"))
-        for row in scope.load_records("spot_account_book")
-        if book_status_ok(row) and external_flow_kind(
-            str(row.get("type") or ""), str(row.get("code") or ""), dec(row.get("change"))
-        ) in {"in", "out"}
-    )
-    await update_transfer_prices(scope, flow_points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     scope.upsert_records(
         "stock_orders",
         [o for o in stk_orders if order_id(o)],
@@ -157,6 +150,18 @@ async def sync_gate_venue(
     live_bundle = dict(live_bundle) if isinstance(live_bundle, dict) else {}
     failed_fields = [str(x) for x in (live_bundle.pop("_failed_fields", None) or ()) if x]
     warnings = [str(w) for w in (live_bundle.get("_warnings") or ()) if w]
+    if isinstance(client, GateReadOnlyClient):
+        warnings.extend(await sync_subaccounts(client, store, live_bundle, now_s, force_full, FULL_BACKFILL_LOOKBACK_SEC))
+    flow_points = []
+    for row in scope.load_records("spot_account_book"):
+        tp, code = str(row.get("type") or ""), str(row.get("code") or "")
+        if book_status_ok(row) and (is_subaccount_transfer(tp, code) or external_flow_kind(tp, code, dec(row.get("change"))) in {"in", "out"}):
+            flow_points.append((str(row.get("currency") or ""), row.get("time")))
+    flow_points.extend(
+        (row["currency"], row["time_ms"]) for row in scope.load_records("gate_subaccount_transfers")
+        if str(row.get("status") or "success").lower() == "success"
+    )
+    await update_transfer_prices(scope, flow_points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     warnings.extend(stock_order_warnings)
     warnings.extend(stock_tx_warnings)
     warnings.extend(await archive_stock_history(scope, client, live_bundle, prev_live or {}, now_s, do_full))
@@ -164,7 +169,10 @@ async def sync_gate_venue(
         warnings.extend(spot_book_warnings)
     if warnings:
         live_bundle["_warnings"] = warnings
-    if not isinstance(prev_live, dict) and {"wallet_total", "unified", "futures_account"}.issubset(set(failed_fields)):
+    missing_balances = set(failed_fields)
+    if (live_bundle.get("unified") or {}).get("mode") == "classic":
+        missing_balances.add("unified")
+    if not isinstance(prev_live, dict) and {"wallet_total", "unified", "futures_account"} <= missing_balances:
         raise GateApiHttpError(
             200,
             "/wallet/total_balance",

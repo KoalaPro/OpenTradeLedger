@@ -535,6 +535,13 @@ class GateReadOnlyClient:
         except Exception as exc:
             if _is_fatal_gate_error(exc):
                 raise
+            # An unopened Unified account is an authoritative classic-mode response.
+            # A generic permission denial must still retain the previous snapshot and warn.
+            if (field_name == "unified" and subpath == "/unified/accounts" and not query_params
+                    and isinstance(exc, GateApiHttpError) and exc.status_code == 403
+                    and isinstance(exc.detail, dict) and exc.detail.get("label") == "REQUEST_FORBIDDEN"
+                    and str(exc.detail.get("message", "")).strip().lower() == "please open the unified account"):
+                return {"mode": "classic", "balances": {}}
             logger.debug("Optional Gate GET %s skipped: %s", subpath, exc)
             if warnings is not None:
                 warnings.append(f"{field_name or subpath}: {exc}")

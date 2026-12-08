@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { VenueBadge } from '../components/VenueBadge'
 import { I18nProvider } from '../i18n'
 import { api } from '../lib/api'
@@ -156,6 +156,128 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
       api_key: 'sub2-key',
       api_secret: 'sub2-sec',
     })
+  })
+
+  it('opens only the selected Gate master’s subaccounts and shows observed transfers even with partial balances', async () => {
+    const adapters: ExchangeAdapterInfo[] = [{
+      venue_id: 'gate', display_name: 'Gate', display_name_zh: 'Gate', color_token: 'gate',
+      requires_passphrase: false, capabilities: {}, docs_url: '', api_base_url: '', configured: true,
+      accounts: [
+        {
+          account_id: 'gate', adapter_id: 'gate', account_role: 'master', configured: true,
+          gate_subaccounts: { status: 'ok', accounts: [] },
+        },
+        {
+          account_id: 'gate__second', adapter_id: 'gate', label: '第二个主账户', account_role: 'master', configured: true,
+          gate_subaccounts: { status: 'ok', transfers_from_ms: 1735603200000, accounts: [{
+            name: '策略一', masked_uid: '12***78', connected: true,
+            balances_status: 'partial', balances: [{ account_type: 'spot', currency: 'BTC', amount: '0.00000234' }],
+            transfers_status: 'ok', transfers: [
+              { record_id: '100', time_ms: 1735689600000, currency: 'USDT', amount: '25.10', direction: 'to' },
+              { record_id: '99', time_ms: 1735689540000, currency: 'BTC', amount: '0.002', direction: 'from' },
+            ],
+          }, {
+            name: '策略二', masked_uid: '12***99', connected: false, balances_status: 'unavailable', balances: [],
+            transfers_status: 'unavailable', transfers: [],
+          }, {
+            name: '往期账号', masked_uid: '12***13', discovered: false, connected: false,
+            balances_status: 'unavailable', balances: [], transfers_status: 'stale', transfers: [],
+          }] },
+        },
+      ],
+    }]
+    render(
+      <I18nProvider locale="zh-CN">
+        <SettingsPage settings={baseSettings} adapters={adapters} demoMode={false}
+          onUpdateSettings={vi.fn()} onUpsertExchange={vi.fn()} onDeleteExchange={vi.fn()}
+          onTestExchange={vi.fn()} onToggleDemo={vi.fn()} />
+      </I18nProvider>,
+    )
+    const button = (id: string) => within(screen.getByTestId(`account-row-${id}`))
+      .getByRole('button', { name: /子账户与划转/ })
+    fireEvent.click(button('gate'))
+    expect(screen.getByRole('dialog').textContent).toContain('未发现子账户')
+    expect(screen.getByRole('dialog').textContent).not.toContain('策略一')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(button('gate__second'))
+    const dialog = within(screen.getByRole('dialog', { name: /子账户与划转/ }))
+    expect(dialog.getByText('策略一').closest('.sensitive')).toBeTruthy()
+    expect(dialog.getByText('UID 12***78').closest('.sensitive')).toBeTruthy()
+    expect(dialog.getByText('已单独接入')).toBeTruthy()
+    expect(dialog.getByText('由主账户读取')).toBeTruthy()
+    expect(dialog.getByText('仅历史划转')).toBeTruthy()
+    expect(dialog.getByText(/划转查询起点/).textContent).toContain('2024-12-31 08:00:00')
+    expect(dialog.getByText(/部分钱包余额/)).toBeTruthy()
+    expect(dialog.getByText('余额数据暂不可用')).toBeTruthy()
+    expect(dialog.getByText('划转记录暂不可用')).toBeTruthy()
+    expect(dialog.getByText('0.00000234 BTC').closest('.sensitive')).toBeTruthy()
+    expect(dialog.getByText('主账户 → 子账户')).toBeTruthy()
+    expect(dialog.getByText('子账户 → 主账户')).toBeTruthy()
+    expect(dialog.getByText('25.10 USDT').closest('.sensitive')).toBeTruthy()
+    expect(dialog.getByText('2025-01-01 08:00:00')).toBeTruthy()
+  })
+
+  it('shows unknown inventory separately from an empty successful result on a single Gate account', () => {
+    const adapters: ExchangeAdapterInfo[] = [{
+      venue_id: 'gate', display_name: 'Gate', display_name_zh: 'Gate', color_token: 'gate',
+      requires_passphrase: false, capabilities: {}, docs_url: '', api_base_url: '', configured: true,
+      accounts: [{
+        account_id: 'gate', adapter_id: 'gate', account_role: 'master', configured: true,
+        gate_subaccounts: { status: 'unavailable', accounts: [] },
+      }],
+    }]
+    render(
+      <I18nProvider locale="en">
+        <SettingsPage settings={{ ...baseSettings, locale: 'en' }} adapters={adapters} demoMode={false}
+          onUpdateSettings={vi.fn()} onUpsertExchange={vi.fn()} onDeleteExchange={vi.fn()}
+          onTestExchange={vi.fn()} onToggleDemo={vi.fn()} />
+      </I18nProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Subaccounts and transfers/i }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.textContent).toContain('Subaccount list unavailable')
+    expect(dialog.textContent).not.toContain('No subaccounts')
+  })
+
+  it('reveals each credential independently and starts masked again when editing the account', () => {
+    const adapters: ExchangeAdapterInfo[] = [{
+      venue_id: 'okx', display_name: 'OKX', display_name_zh: 'OKX', color_token: 'okx',
+      requires_passphrase: true, capabilities: {}, docs_url: '', api_base_url: '', configured: true,
+      accounts: [{ account_id: 'okx', adapter_id: 'okx', configured: true }],
+    }]
+    render(
+      <I18nProvider locale="en">
+        <SettingsPage settings={{ ...baseSettings, locale: 'en' }} adapters={adapters} demoMode={false}
+          onUpdateSettings={vi.fn()} onUpsertExchange={vi.fn()} onDeleteExchange={vi.fn()}
+          onTestExchange={vi.fn()} onToggleDemo={vi.fn()} />
+      </I18nProvider>,
+    )
+    const fields = [
+      ['key', 'API Key'], ['secret', 'API Secret'], ['passphrase', 'Passphrase'],
+    ]
+    const input = (id: string) => screen.getByTestId(`exchange-${id}-input`) as HTMLInputElement
+    fireEvent.click(screen.getByTestId('add-account-okx'))
+    for (const [id, name] of fields) {
+      expect(input(id).type).toBe('password')
+      fireEvent.change(input(id), { target: { value: `fixture-${id}` } })
+      const toggle = screen.getByRole('button', { name: `Show ${name}` }) as HTMLButtonElement
+      expect(toggle.type).toBe('button')
+      fireEvent.click(toggle)
+      expect(input(id).type).toBe('text')
+      expect(input(id).value).toBe(`fixture-${id}`)
+      for (const [other] of fields.filter(([k]) => k !== id)) expect(input(other).type).toBe('password')
+      fireEvent.click(screen.getByRole('button', { name: `Hide ${name}` }))
+      expect(input(id).type).toBe('password')
+      expect(input(id).value).toBe(`fixture-${id}`)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Show API Secret' }))
+    fireEvent.click(screen.getByTestId('cancel-exchange-modal-btn'))
+    fireEvent.click(screen.getByTestId('edit-adapter-okx'))
+    for (const [id] of fields) {
+      expect(input(id).type).toBe('password')
+      expect(input(id).value).toBe('')
+    }
   })
 
   it('supports Hyperliquid keyless 0x wallet connection and on-chain subaccount discovery', async () => {

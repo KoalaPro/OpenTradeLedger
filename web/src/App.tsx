@@ -175,7 +175,7 @@ export default function App() {
   const currencyRequest = useRef(0)
   const [pendingCurrency, setPendingCurrency] = useState<CurrencyCode | null>(null)
   const bootstrappedRef = useRef(false)
-  const observedLedger = useRef<{ accounts?: string; sync?: number } | null>(null)
+  const observedLedger = useRef<{ accounts?: string; sync?: number; exchangeSync?: number } | null>(null)
   const bootstrapRequest = useRef(0)
   const lastRefreshCheck = useRef<AuthStatusPayload | null>(null)
   const [rangeKey, setRangeKey] = useState('all')
@@ -409,23 +409,28 @@ export default function App() {
   }, [authChecked, isAuthLocked, generation, rangeKey, effVenue, effSymbol, loadAll, loadDashboardOnly])
 
   const { account_revision: accounts, last_sync_ms: sync } = authStatus
+  const gateSettingsVisible = page === 'settings' && !authStatus.explicit_demo_mode &&
+    adapters.some(adapter => adapter.venue_id === 'gate' && adapter.configured)
   useEffect(() => {
     if (!authChecked || isAuthLocked) return
     const previous = observedLedger.current
     if (!previous) {
-      observedLedger.current = { accounts, sync }
+      observedLedger.current = { accounts, sync, exchangeSync: sync }
       return
     }
     // A busy NAS can complete several syncs during a single dashboard read.
     // Consume only the newest revision once the current request has settled.
     if (bootstrapLoading || dashboardLoading || lastRefreshCheck.current === authStatus) return
-    if (previous.accounts === accounts && previous.sync === sync) return
+    const refreshExchanges = previous.accounts !== accounts || (gateSettingsVisible && previous.exchangeSync !== sync)
+    if (!refreshExchanges && previous.sync === sync) return
     lastRefreshCheck.current = authStatus
-    const read = previous.accounts !== accounts ? loadAll : loadDashboardOnly
+    const read = refreshExchanges ? loadAll : loadDashboardOnly
     void read().then(loaded => {
-      if (loaded && observedLedger.current === previous) observedLedger.current = { accounts, sync }
+      if (loaded && observedLedger.current === previous) {
+        observedLedger.current = { accounts, sync, exchangeSync: refreshExchanges ? sync : previous.exchangeSync }
+      }
     })
-  }, [authStatus, authChecked, isAuthLocked, accounts, sync, bootstrapLoading, dashboardLoading, loadAll, loadDashboardOnly])
+  }, [authStatus, authChecked, isAuthLocked, accounts, sync, gateSettingsVisible, bootstrapLoading, dashboardLoading, loadAll, loadDashboardOnly])
 
   useEffect(() => {
     if (!authChecked || isAuthLocked) return

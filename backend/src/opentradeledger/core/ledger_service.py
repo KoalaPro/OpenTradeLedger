@@ -27,6 +27,7 @@ from opentradeledger.core.account_partition import (
 from opentradeledger.core.ai_reviewer import build_zero_trade_texts, reconcile_review_transmission
 from opentradeledger.core.demo_provider import build_demo_dashboard
 from opentradeledger.core.position_lifecycle import exit_counts_by_day, trade_daily_amounts
+from opentradeledger.core.gate_subaccounts import consolidate_gate_equity, gate_family_capital_flows
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
 from opentradeledger.core.venue_primitives import dec, f2, fmt_bj
@@ -621,6 +622,7 @@ class LedgerService:
                     global_spot_prices.setdefault(sym, px)
 
         # 2. Compute each active account's self-contained ledger bundle independently
+        gate_capital = gate_family_capital_flows(self.store, account_targets, creds_by_acct)
         raw_bundles: list[tuple[BaseExchangeAdapter, str, VenueLedgerBundle]] = []
         isolated_build_errors: list[tuple[BaseExchangeAdapter, str, str]] = []
         sibling_counts: dict[str, int] = defaultdict(int)
@@ -634,6 +636,7 @@ class LedgerService:
                     journals=scoped_journals,
                     now_s=now_s,
                     global_spot_prices=global_spot_prices,
+                    **({"family_capital": gate_capital[acct_id]} if acct_id in gate_capital else {}),
                 )
             except Exception as exc:
                 logger.warning("Isolated venue ledger build failure for %s: %s", acct_id, exc)
@@ -650,6 +653,7 @@ class LedgerService:
                 raw_bundles.append((adapter, acct_id, bundle))
                 sibling_counts[ad_id] += 1
 
+        consolidate_gate_equity(self.store, raw_bundles, creds_by_acct)
         ordinals: dict[str, int] = defaultdict(int)
         active_entries: list[tuple[BaseExchangeAdapter, VenueLedgerBundle]] = []
         for adapter, acct_id, bundle in raw_bundles:

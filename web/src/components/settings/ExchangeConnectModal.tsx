@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { AlertTriangle, Check, ExternalLink, Eye, EyeOff, RefreshCw, ShieldCheck } from 'lucide-react'
 import { AnimatedCollapse } from '../AnimatedCollapse'
 import { FloatingModal } from '../FloatingModal'
 import { VenueBadge } from '../VenueBadge'
@@ -37,6 +37,39 @@ interface ExchangeConnectModalProps {
   ) => Promise<{
     failedSubaccounts?: Array<{ address: string; name: string; error?: string; error_zh?: string }>
   } | void>
+}
+
+function CredentialInput({ name, label, testId, placeholder, value, onChange, autoComplete = 'new-password' }: {
+  name: string
+  label: string
+  testId: string
+  placeholder: string
+  value: string
+  onChange: (value: string) => void
+  autoComplete?: string
+}) {
+  const { locale } = useI18n()
+  const id = useId()
+  const [visible, setVisible] = useState(false)
+  const action = locale === 'zh-CN' ? (visible ? '隐藏' : '显示') : (visible ? 'Hide' : 'Show')
+  const buttonLabel = `${action} ${name}`
+  const Icon = visible ? EyeOff : Eye
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-[13px] font-medium text-[var(--fg-2)]">{label}</label>
+      <div className="relative">
+        <input id={id} type={visible ? 'text' : 'password'} data-testid={testId}
+          autoComplete={autoComplete} autoCapitalize="none" spellCheck={false}
+          value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder}
+          className="otl-input h-9 w-full pr-10 font-mono" />
+        <button type="button" aria-controls={id} aria-label={buttonLabel} title={buttonLabel}
+          onClick={() => setVisible(previous => !previous)}
+          className="absolute inset-y-0 right-0 inline-flex w-10 items-center justify-center rounded-md text-[var(--fg-3)] hover:text-[var(--fg)]">
+          <Icon size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
 }
 
 export function ExchangeConnectModal({
@@ -327,7 +360,7 @@ export function ExchangeConnectModal({
       }
     >
       {selectedAdapter && (
-        <div className={`p-6 space-y-3.5 text-[12.5px] ${modalShake ? 'otl-shake' : ''}`}>
+        <div key={session?.seq} className={`p-6 space-y-3.5 text-[12.5px] ${modalShake ? 'otl-shake' : ''}`}>
           <div
             data-testid="exchange-ceremony-stepper"
             data-stage={ceremonyStage}
@@ -566,55 +599,16 @@ export function ExchangeConnectModal({
               </div>
             ) : (
               <>
-                <label className="block space-y-1">
-                  <span className="text-[13px] font-medium text-[var(--fg-2)]">
-                    {isZh ? '只读 API Key *' : 'Read-Only API Key *'}
-                  </span>
-                  <input
-                    type="text"
-                    data-testid="exchange-key-input"
-                    autoComplete="off"
-                    value={apiKey}
-                    onChange={e => setApiKey(e.target.value)}
-                    placeholder={isZh ? '粘贴交易所生成的 API Key' : 'Paste Read-Only API Key'}
-                    className="otl-input h-9 w-full font-mono"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[13px] font-medium text-[var(--fg-2)]">
-                    {isZh ? 'API Secret 密钥 *' : 'API Secret *'}
-                  </span>
-                  <input
-                    type="password"
-                    data-testid="exchange-secret-input"
-                    autoComplete="new-password"
-                    value={apiSecret}
-                    onChange={e => setApiSecret(e.target.value)}
-                    placeholder={isZh ? '粘贴对应的 API Secret' : 'Paste API Secret'}
-                    className="otl-input h-9 w-full font-mono"
-                  />
-                </label>
-
+                <CredentialInput name="API Key" label={isZh ? '只读 API Key *' : 'Read-Only API Key *'}
+                  testId="exchange-key-input" value={apiKey} onChange={setApiKey} autoComplete="off"
+                  placeholder={isZh ? '粘贴交易所生成的 API Key' : 'Paste Read-Only API Key'} />
+                <CredentialInput name="API Secret" label={isZh ? 'API Secret 密钥 *' : 'API Secret *'}
+                  testId="exchange-secret-input" value={apiSecret} onChange={setApiSecret}
+                  placeholder={isZh ? '粘贴对应的 API Secret' : 'Paste API Secret'} />
                 {selectedAdapter.requires_passphrase && (
-                  <label className="block space-y-1">
-                    <span className="text-[13px] font-medium text-[var(--fg-2)]">
-                      {isZh ? 'API 口令 (Passphrase) *' : 'API Passphrase *'}
-                    </span>
-                    <input
-                      type="password"
-                      data-testid="exchange-passphrase-input"
-                      autoComplete="new-password"
-                      value={passphrase}
-                      onChange={e => setPassphrase(e.target.value)}
-                      placeholder={
-                        isZh
-                          ? '创建该 API Key 时设置的口令'
-                          : 'Passphrase set when creating this API key'
-                      }
-                      className="otl-input h-9 w-full font-mono"
-                    />
-                  </label>
+                  <CredentialInput name={isZh ? 'API 口令' : 'Passphrase'} label={isZh ? 'API 口令 (Passphrase) *' : 'API Passphrase *'}
+                    testId="exchange-passphrase-input" value={passphrase} onChange={setPassphrase}
+                    placeholder={isZh ? '创建该 API Key 时设置的口令' : 'Passphrase set when creating this API key'} />
                 )}
               </>
             )}

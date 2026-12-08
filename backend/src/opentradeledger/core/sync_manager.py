@@ -528,15 +528,17 @@ class SyncManager:
                         kv_role = str(raw_scope.get_kv("account_role") or "").strip()
                         probed_uid = kv_uid
                         probed_role = kv_role
-                        need_uid = not (cred.remote_uid or kv_uid)
-                        need_role = not (cred.account_role or kv_role) and not raw_scope.get_kv("identity_backfilled_v1")
+                        known_uid = str(cred.remote_uid or kv_uid or "").strip()
+                        synced_role = adapter.synced_account_role(raw_scope, known_uid, now_s)
+                        need_uid = not known_uid
+                        need_role = not (synced_role or cred.account_role or kv_role) and not raw_scope.get_kv("identity_backfilled_v1")
                         if need_uid or need_role:
                             info = await adapter.probe_identity(cred)
                             if isinstance(info, dict):
                                 probed_uid = str(info.get("remote_uid") or probed_uid or "").strip()
                                 probed_role = str(info.get("account_role") or probed_role or "").strip()
                         eff_uid = str(cred.remote_uid or probed_uid or "").strip()
-                        eff_role = str(cred.account_role or probed_role or "").strip()
+                        eff_role = str(synced_role or cred.account_role or probed_role or "").strip()
 
                         duplicate_owner = None
                         if eff_uid:
@@ -801,8 +803,9 @@ class SyncManager:
                     or post_sync_kv_uid
                     or ""
                 ).strip()
+                synced_role = adapter.synced_account_role(raw_scope, resolved_uid, now_s)
                 resolved_role = str(
-                    probed.get("account_role")
+                    synced_role or probed.get("account_role")
                     or getattr(cred, "account_role", "")
                     or (raw_scope.get_kv("account_role") if resolved_uid and resolved_uid == prev_bound_uid else "")
                     or ""

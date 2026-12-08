@@ -337,6 +337,10 @@ class BaseExchangeAdapter(ABC):
                 return {"_transient_error": str(exc)}
             return {}
 
+    def synced_account_role(self, scope: Any, uid: str, now_s: int) -> str:
+        """Return a role verified for this UID during the current sync, when supported."""
+        return ""
+
     def extract_cached_account_uid(self, store: "LedgerStore") -> str:
         """Extract cached UID/address from partition KV, plugin snapshot, or legacy live_bundle."""
         sc = store.venue_scope(self.meta.venue_id)
