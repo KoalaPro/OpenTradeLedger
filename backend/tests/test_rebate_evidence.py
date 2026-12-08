@@ -130,3 +130,11 @@ def test_hyperliquid_negative_fee_from_account_fills_verified_without_a_cash_reb
     receipt, = bundle.trades[0]["rebate_attributions"]
     assert receipt == {"source_basis": "receipt", "amount": "0.0123456", "currency": "USD", "valuation": "usd_equivalent",
                        "recipient_account_id": "hyperliquid", "recipient_label": "Child"}
+
+
+def test_legacy_invalid_bill_does_not_hide_other_wallet_receipts(tmp_path):
+    scope = LedgerStore(tmp_path).for_account("okx", "okx")
+    valid = {"billId": "1", "type": "173", "ccy": "USDT", "ts": 1732280000000, "balChg": "1.12"}
+    scope.venue_scope("okx").set_kv("snapshot", {"fills": [None], "asset_bills": [None, valid]})
+    receipt, = annotate("okx", scope, []).fee_context["unassigned_rebate_receipts"]
+    assert receipt["amount"] == "1.12"

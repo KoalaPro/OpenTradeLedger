@@ -35,6 +35,12 @@ def _cash(row, receipt_id, timestamp, currency, value, *, symbol="", order_id=""
                  str(symbol), str(order_id or ""), fill_time_ms, fill_fee)
 
 
+def _snapshot_rows(snapshot, stream):
+    rows = snapshot.get(stream) if isinstance(snapshot, dict) else None
+    if isinstance(rows, list):
+        yield from (row for row in rows if isinstance(row, dict))
+
+
 def _bitget(scope):
     for row in scope.load_records("bills"):
         # The tax export can mirror a funding bill without providing its ID.
@@ -44,12 +50,12 @@ def _bitget(scope):
 
 
 def _okx(snap):
-    embedded = {str(f["billId"]) for f in snap.get("fills") or [] if f.get("billId")
+    embedded = {str(f["billId"]) for f in _snapshot_rows(snap, "fills") if f.get("billId")
                 and (reported_amount(f.get("fee")) or 0) > 0}
-    for row in snap.get("asset_bills") or []:
+    for row in _snapshot_rows(snap, "asset_bills"):
         if str(row.get("type")) in {"68", "173", "299", "300"}:
             yield _cash(row, row.get("billId"), row.get("ts"), row.get("ccy"), "balChg")
-    for row in snap.get("bills") or []:
+    for row in _snapshot_rows(snap, "bills"):
         if str(row.get("billId")) in embedded:
             continue
         # Trading-account subtype 173 is funding, while funding-account type 173 is an affiliate rebate.
@@ -62,8 +68,8 @@ def _okx(snap):
 
 def _bybit(snap):
     fills = {(e.get("symbol"), str(e["execId"]), str(e.get("orderId") or "")): e.get("execTime")
-             for e in snap.get("executions") or [] if e.get("execId")}
-    for row in snap.get("tx_logs") or []:
+             for e in _snapshot_rows(snap, "executions") if e.get("execId")}
+    for row in _snapshot_rows(snap, "tx_logs"):
         if row.get("type") == "TRADE" and (reported_amount(row.get("fee")) or 0) < 0:
             timestamp = fills.get((row.get("symbol"), str(row.get("tradeId") or ""), str(row.get("orderId") or "")))
             yield _cash(row, row.get("id"), row.get("transactionTime"), row.get("currency"), "fee",
@@ -76,7 +82,7 @@ def _bybit(snap):
 
 
 def _htx(snap):
-    for row in snap.get("financials") or []:
+    for row in _snapshot_rows(snap, "financials"):
         if str(row.get("type")) == "29":
             currency = row.get("asset") or row.get("currency")
             # Financial IDs can repeat across different margin accounts.
@@ -86,14 +92,14 @@ def _htx(snap):
 
 
 def _kucoin(snap):
-    for row in snap.get("tx_history") or []:
+    for row in _snapshot_rows(snap, "tx_history"):
         if str(row.get("type")).upper() == "REBATE" and str(row.get("status")).upper() == "COMPLETED":
             rid = row.get("offset")
             yield _cash(row, str(rid) if rid is not None else None, row.get("time"), row.get("currency"), "amount")
 
 
 def _bingx(snap):
-    for row in snap.get("income") or []:
+    for row in _snapshot_rows(snap, "income"):
         if row.get("incomeType") in {"COMMISSION_REBATE", "FEE_REBATE", "REBATE"}:
             yield _cash(row, row.get("tranId"), row.get("time"), row.get("asset"), "income")
 
