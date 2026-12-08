@@ -54,19 +54,21 @@ function walletName(type: string, isZh: boolean) {
   }
 }
 
-export function ExchangeSubaccounts({ view, accountLabel, platform }: { view?: ExchangeSubaccountView; accountLabel: string; platform: string }) {
+export function ExchangeSubaccounts({ view, child, accountLabel, platform }: { view?: ExchangeSubaccountView; child?: ExchangeSubaccountView['accounts'][number]; accountLabel: string; platform: string }) {
   const { locale } = useI18n()
   const isZh = locale === 'zh-CN'
   const [open, setOpen] = useState(false)
   if (!view) return null
   const title = isZh ? '子账户与划转' : 'Subaccounts and transfers'
+  const visibleChildren = child ? [child] : view.accounts
+  const count = view.accounts.filter(row => row.discovered !== false).length
   const discoveryStatus = view.discovery_status ?? view.status
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
         className="otl-btn inline-flex items-center gap-1.5">
         <UsersRound size={13} aria-hidden="true" />
-        {title}{(discoveryStatus === 'ok' || view.accounts.length > 0) && ` (${view.accounts.length})`}
+        {child ? (isZh ? '查看详情' : 'View details') : title}{!child && (discoveryStatus === 'ok' || count > 0) && ` (${count})`}
       </button>
       <FloatingModal open={open} onClose={() => setOpen(false)} title={title}
         subtitle={<span className="sensitive">{accountLabel}</span>}>
@@ -89,8 +91,8 @@ export function ExchangeSubaccounts({ view, accountLabel, platform }: { view?: E
               <StatusNote field="transfers" status={view.transfers_status} isZh={isZh} />
             </>
           )}
-          {view.accounts.map((child, index) => (
-            <details key={`${child.masked_uid}-${child.name}-${index}`} open={view.accounts.length === 1 || index === 0}
+          {visibleChildren.map((child, index) => (
+            <details key={child.tree_key ?? `${child.masked_uid}-${index}`} open={view.accounts.length === 1 || index === 0}
               className="group overflow-hidden rounded-lg border border-[var(--border)]">
               <summary className="flex cursor-pointer list-none items-center gap-2 bg-[var(--surface-2)] px-3 py-2.5 [&::-webkit-details-marker]:hidden">
                 <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">

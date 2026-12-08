@@ -13,6 +13,7 @@ import {
   ExchangeDeleteModal,
   type DeletingExchangeTarget,
 } from '../components/settings/ExchangeDeleteModal'
+import { AccountFamilyList, familyChildren } from '../components/settings/AccountFamilyList'
 import { ExchangeSubaccounts } from '../components/settings/ExchangeSubaccounts'
 import { PreferencesAndGoalSection } from '../components/settings/PreferencesAndGoalSection'
 import {
@@ -358,7 +359,9 @@ export function SettingsPage({
                 )
               }
 
-              if (accounts.length === 1) {
+              const discoveredOnly = demoMode ? 0 : accounts.reduce((count, account) =>
+                count + familyChildren(account).filter(child => !child.linked_account_id).length, 0)
+              if (accounts.length === 1 && !discoveredOnly) {
                 const acct = accounts[0]
                 const vStatus = getAccountVisualStatus(acct)
                 const roleBadge = formatRoleLabel(
@@ -473,7 +476,7 @@ export function SettingsPage({
                 )
               }
 
-              // Multi-account (>= 2 accounts on this exchange)
+              // Present bound and master-discovered accounts in the same family list.
               return (
                 <div
                   key={ad.venue_id}
@@ -484,7 +487,7 @@ export function SettingsPage({
                     <div className="flex items-center gap-2.5">
                       <VenueBadge strong venueId={ad.venue_id} name={adName} />
                       <span className="text-[12px] text-[var(--fg-3)]">
-                        {isZh ? `已管理 ${accounts.length} 个账号` : `${accounts.length} accounts`}
+                        {isZh ? `已管理 ${accounts.length + discoveredOnly} 个账号` : `${accounts.length + discoveredOnly} accounts`}
                       </span>
                     </div>
                     <button
@@ -498,11 +501,11 @@ export function SettingsPage({
                     </button>
                   </div>
 
-                  <div className="pl-3.5 border-l border-[var(--border)] divide-y divide-[var(--border)]">
-                    {accounts.map((acct, idx) => {
+                  <AccountFamilyList accounts={accounts} platform={adName} isZh={isZh} demoMode={demoMode}
+                    renderAccount={(acct, idx, inferredRole) => {
                       const vStatus = getAccountVisualStatus(acct)
                       const roleBadge = formatRoleLabel(
-                        acct.account_role || acct.credential?.account_role,
+                        inferredRole || acct.account_role || acct.credential?.account_role,
                         isZh,
                       )
                       const uidTag = acct.masked_uid || acct.credential?.masked_uid || ''
@@ -530,12 +533,12 @@ export function SettingsPage({
                         <div
                           key={acct.account_id}
                           data-testid={`account-row-${acct.account_id}`}
-                          className="py-2.5 first:pt-1 last:pb-0.5 space-y-1.5"
+                          className="min-w-0 space-y-1.5 py-2"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-[13px] font-medium text-[var(--fg)]">
+                                <span className="sensitive break-all text-[13px] font-medium text-[var(--fg)]">
                                   {rawLbl}
                                 </span>
                                 {roleBadge && (
@@ -597,8 +600,8 @@ export function SettingsPage({
                           />
                         </div>
                       )
-                    })}
-                  </div>
+                    }}
+                  />
                 </div>
               )
             })}

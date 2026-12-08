@@ -719,6 +719,8 @@ export interface ExchangeSubaccountView {
   unattributed_transfer_count?: number
   transfers_from_ms?: number | null
   accounts: {
+    tree_key?: string
+    linked_account_id?: string
     discovered?: boolean
     name: string
     masked_uid: string

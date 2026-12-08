@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 
-from opentradeledger.core.account_partition import mask_uid
+from opentradeledger.core.account_partition import deterministic_uid_suffix, mask_uid
 from opentradeledger.core.venue_primitives import dec, f2
 
 
@@ -24,8 +24,55 @@ def _status(value):
     )
 
 
-def family_view(scope, connected, venue):
-    meta = scope.get_kv(f"{venue}_subaccounts", {}) or {}
+def family_tree_links(snapshots, owner_uids):
+    """Resolve one exchange's display relationships before masking any identity."""
+    partitions = defaultdict(list)
+    for account_id, uid in owner_uids.items():
+        if uid:
+            partitions[uid.casefold()].append(account_id)
+
+    claims = defaultdict(set)
+    for parent, snapshot in snapshots.items():
+        if snapshot.get("discovery_status") not in {"current", "stale", "partial"}:
+            continue
+        for child in snapshot.get("accounts", []):
+            uid = str(child.get("uid") or "").strip().casefold()
+            if (
+                uid
+                and child.get("identity_verified", True)
+                and child.get("discovered", True)
+            ):
+                claims[uid].add(parent)
+
+    links = defaultdict(dict)
+    parent_of = {}
+    for uid, parents in claims.items():
+        matches = partitions.get(uid, [])
+        if len(parents) != 1 or len(matches) > 1:
+            continue
+        parent = next(iter(parents))
+        child_id = matches[0] if matches else None
+        if child_id != parent:
+            links[parent][uid] = child_id
+            if child_id:
+                parent_of[child_id] = parent
+
+    # Cyclic ownership claims are inconsistent. Keep the affected accounts visible as roots.
+    for child_id in parent_of:
+        ancestor = parent_of[child_id]
+        seen = set()
+        while ancestor in parent_of and ancestor not in seen:
+            if ancestor == child_id:
+                links[parent_of[child_id]].pop(owner_uids[child_id].casefold(), None)
+                break
+            seen.add(ancestor)
+            ancestor = parent_of[ancestor]
+    return dict(links)
+
+
+def family_view(scope, connected, venue, *, meta=None, links=None):
+    if meta is None:
+        meta = scope.get_kv(f"{venue}_subaccounts", {}) or {}
     if not meta or meta.get("discovery_status") == "not_applicable":
         return None
     by_child = defaultdict(list)
@@ -43,8 +90,15 @@ def family_view(scope, connected, venue):
     children = []
     for child in meta.get("accounts", []):
         uid = child["uid"]
+        relation = {}
+        owner = uid.casefold()
+        if links is not None and owner in links:
+            relation["tree_key"] = deterministic_uid_suffix(venue, uid)
+            if links[owner]:
+                relation["linked_account_id"] = links[owner]
         children.append(
             {
+                **relation,
                 "name": public_name(child),
                 "masked_uid": mask_uid(uid),
                 "connected": uid.casefold() in connected,

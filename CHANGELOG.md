@@ -4,6 +4,11 @@ All notable changes to **OpenTradeLedger (交易账本)** are documented in this
 
 ---
 
+## [v1.4.27] — 主子账户分组
+
+- 「设置与连接」将已确认归属的子账户缩进到对应主账户下，以连线展示。同平台的其他主账户独立成组。
+- 单独绑定的子账户保留自己的检测、密钥和移除操作。仅由主账户读取的子账户可直接查看该账户余额与划转，单独绑定后同一行显示为已接入。
+
 ## [v1.4.26] — 多交易所子账户余额与划转
 
 - 在「设置与连接」查看币安、OKX、MEXC、Bitget、Bybit、KuCoin、BingX、HTX 和 Hyperliquid 的子账户。同一交易所内按账户 UID 或钱包地址去重。Gate 继续支持原有的余额及划转查询。

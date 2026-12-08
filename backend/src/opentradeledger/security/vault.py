@@ -161,7 +161,7 @@ class CredentialVault:
         )
         store[venue_id] = normalized.model_dump()
         self._write_all(store)
-        return self._mask_record(normalized)
+        return self.mask_record(normalized)
 
     def delete(self, venue_id: str) -> bool:
         vid = venue_id.strip().lower()
@@ -190,10 +190,10 @@ class CredentialVault:
         return all_recs
 
     def list_masked(self) -> list[dict[str, Any]]:
-        return [self._mask_record(rec) for rec in self.list_decrypted()]
+        return [self.mask_record(rec) for rec in self.list_decrypted()]
 
     @staticmethod
-    def _mask_record(rec: ExchangeCredentialRecord) -> dict[str, Any]:
+    def mask_record(rec: ExchangeCredentialRecord) -> dict[str, Any]:
         ad_id = rec.effective_adapter_id
         return {
             "venue_id": rec.venue_id,

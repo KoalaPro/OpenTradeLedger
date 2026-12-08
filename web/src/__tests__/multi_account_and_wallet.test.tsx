@@ -158,6 +158,43 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
     })
   })
 
+  it.each(['gate', 'binance', 'okx', 'mexc', 'bitget', 'bybit', 'kucoin', 'bingx', 'htx', 'hyperliquid'])(
+    'groups bound and discovered children under the verified %s master and targets its own actions', async venue => {
+      const id = venue + '__child'
+      const sample = { connected: false, masked_uid: '639***3535', balances_status: 'ok' as const,
+        balances: [], transfers_status: 'ok' as const, transfers: [] }
+      const parent = { account_id: venue, adapter_id: venue, configured: true, label: '策略主号',
+        subaccounts: { status: 'ok' as const, accounts: [
+          { ...sample, name: '线上子号', tree_key: 'key-one', linked_account_id: id, connected: true },
+          { ...sample, name: '自动发现', tree_key: 'key-two' },
+          { ...sample, name: '往期记录', discovered: false },
+        ] } }
+      const platform: ExchangeAdapterInfo = { venue_id: venue, display_name: venue, display_name_zh: venue, color_token: venue,
+        requires_passphrase: false, configured: true, docs_url: '', api_base_url: '', capabilities: {},
+        accounts: [
+          { account_id: id, adapter_id: venue, configured: true, label: '已接入子号' },
+          parent, { account_id: venue + '__other', adapter_id: venue, configured: true, label: '独立主号' },
+        ] }
+      const testConnection = vi.fn().mockResolvedValue(undefined)
+      render(<I18nProvider locale="zh-CN"><SettingsPage settings={baseSettings} adapters={[platform]} demoMode={false}
+        onUpdateSettings={vi.fn()} onUpsertExchange={vi.fn()} onDeleteExchange={vi.fn()}
+        onTestExchange={testConnection} onToggleDemo={vi.fn()} /></I18nProvider>)
+      const group = within(screen.getByRole('list', { name: '策略主号的子账户' }))
+      const local = group.getByTestId('account-row-' + id)
+      expect(screen.getAllByTestId('account-row-' + id)).toHaveLength(1)
+      expect(group.queryByText('独立主号')).toBeNull()
+      expect(group.queryByText('往期记录')).toBeNull()
+      expect(group.getByText('自动发现')).toBeTruthy()
+      expect(within(local).getByText('子账户')).toBeTruthy()
+      expect(screen.getByText('已管理 4 个账号')).toBeTruthy()
+      fireEvent.click(within(local).getByTestId('test-adapter-' + id))
+      await waitFor(() => expect(testConnection.mock.calls[0][0]).toBe(id))
+      fireEvent.click(group.getByRole('button', { name: '查看详情' }))
+      const dialog = within(screen.getByRole('dialog'))
+      expect(dialog.getByText('自动发现')).toBeTruthy()
+      expect(dialog.queryByText('线上子号')).toBeNull()
+    })
+
   it.each(['gate', 'okx', 'mexc'])('opens only the selected %s master’s subaccounts and shows observed transfers even with partial balances', async venue => {
     const adapters: ExchangeAdapterInfo[] = [{
       venue_id: venue, display_name: venue, display_name_zh: venue, color_token: venue,

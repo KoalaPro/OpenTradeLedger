@@ -1788,3 +1788,59 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   .otl-stock-holdings-table td:nth-child(5) { grid-column: 1 / -1; }
   .otl-holding-label { display: block; font-size: var(--text-sm); font-weight: 400; color: var(--fg-2); }
 }
+
+
+/* Family lines end at the last child, including when account actions wrap. */
+.otl-account-families, .otl-account-children {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.otl-account-families > li {
+  min-width: 0;
+  padding: .3rem 0;
+}
+.otl-account-families > li + li {
+  border-top: 1px solid var(--border);
+}
+.otl-account-children {
+  --family-indent: clamp(1.1rem, 3vw, 2.35rem);
+  position: relative;
+  margin-inline-start: .5rem;
+  padding-inline-start: var(--family-indent);
+}
+.otl-account-children::before, .otl-account-branch::before, .otl-account-branch::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-color: var(--accent);
+  border-style: solid;
+  border-width: 0;
+}
+.otl-account-children::before {
+  inset-inline-start: 0;
+  top: -.4rem;
+  height: .4rem;
+  border-inline-start-width: 2px;
+}
+.otl-account-branch {
+  position: relative;
+  min-width: 0;
+  padding-inline: .65rem .4rem;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-radius: .35rem;
+}
+.otl-account-branch + .otl-account-branch { margin-top: .25rem; }
+.otl-account-branch::before {
+  inset-inline-start: calc(-1 * var(--family-indent));
+  top: 0;
+  bottom: -.25rem;
+  border-inline-start-width: 2px;
+}
+.otl-account-branch:last-child::before { height: 1.3rem; bottom: auto; }
+.otl-account-branch::after {
+  inset-inline-start: calc(-1 * var(--family-indent));
+  top: 1.3rem;
+  width: var(--family-indent);
+  border-top-width: 2px;
+}

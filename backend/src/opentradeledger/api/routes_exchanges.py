@@ -19,7 +19,7 @@ from opentradeledger.core.account_partition import (
     normalize_evm_address,
     parse_adapter_id,
 )
-from opentradeledger.core.subaccounts import family_view
+from opentradeledger.core.subaccounts import family_tree_links, family_view
 from opentradeledger.core.ledger_service import LedgerService
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.sync_manager import CandidateRollbackError, CandidateSaveError, SyncManager
@@ -256,16 +256,11 @@ def register_exchange_routes(
 
     @app.get("/api/v1/exchanges")
     async def list_exchanges() -> dict[str, Any]:
-        configured_list = vault.list_masked()
+        credentials = {c.venue_id: c for c in vault.list_decrypted()}
+        configured_list = [vault.mask_record(c) for c in credentials.values()]
         configured = {item["venue_id"]: item for item in configured_list}
         sched_venues = sync_manager.get_schedule_summary().get("venues") or {}
         available = []
-        connected_uids: dict[str, set[str]] = {}
-        for credential in vault.list_decrypted():
-            if credential.enabled:
-                uid = credential.remote_uid or store.venue_scope(credential.venue_id).get_kv("account_uid")
-                if uid:
-                    connected_uids.setdefault(credential.effective_adapter_id, set()).add(str(uid).casefold())
         error_count = 0
         for meta in reg.list_all():
             ad_id = meta.venue_id.lower()
@@ -281,6 +276,8 @@ def register_exchange_routes(
                     acct_ids.append(pid)
 
             accounts_out: list[dict[str, Any]] = []
+            family_snapshots = {}
+            owner_uids = {}
             for acct_id in acct_ids:
                 c_item = configured.get(acct_id)
                 is_c = c_item is not None
@@ -312,11 +309,13 @@ def register_exchange_routes(
                     if c_item is not None
                     else None
                 )
-                family = family_view(raw_sc, connected_uids.get(ad_id, set()), ad_id)
+                credential = credentials.get(acct_id)
+                owner_uids[acct_id] = str((credential.remote_uid if credential else "") or cached_uid_raw or "")
+                snapshot = raw_sc.get_kv(f"{ad_id}_subaccounts") or {}
+                if snapshot:
+                    family_snapshots[acct_id] = snapshot
                 accounts_out.append(
                     {
-                        **({"subaccounts": family} if family else {}),
-                        **({"gate_subaccounts": family} if family and ad_id == "gate" else {}),
                         "account_id": acct_id,
                         "adapter_id": ad_id,
                         "label": saved_label,
@@ -329,6 +328,21 @@ def register_exchange_routes(
                         "health": h_st,
                     }
                 )
+
+            connected_uids = {
+                uid.casefold() for account_id, uid in owner_uids.items()
+                if uid and account_id in credentials and credentials[account_id].enabled
+            }
+            links = family_tree_links(family_snapshots, owner_uids)
+            for account in accounts_out:
+                acct_id = account["account_id"]
+                if acct_id in family_snapshots:
+                    family = family_view(store.venue_scope(acct_id), connected_uids, ad_id,
+                                         meta=family_snapshots[acct_id], links=links.get(acct_id, {}))
+                    if family:
+                        account["subaccounts"] = family
+                        if ad_id == "gate":
+                            account["gate_subaccounts"] = family
 
             primary_acct = next((a for a in accounts_out if a["configured"]), accounts_out[0] if accounts_out else None)
             if primary_acct is not None:
