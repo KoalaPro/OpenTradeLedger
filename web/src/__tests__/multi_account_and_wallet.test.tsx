@@ -163,7 +163,9 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
       const id = venue + '__child'
       const sample = { connected: false, masked_uid: '639***3535', balances_status: 'ok' as const,
         balances: [], transfers_status: 'ok' as const, transfers: [] }
-      const parent = { account_id: venue, adapter_id: venue, configured: true, label: '策略主号',
+      const label = venue === 'gate' ? 'GATE' : '策略主号'
+      const displayLabel = venue === 'gate' ? 'gate #2' : label
+      const parent = { account_id: venue, adapter_id: venue, configured: true, label,
         subaccounts: { status: 'ok' as const, accounts: [
           { ...sample, name: '线上子号', tree_key: 'key-one', linked_account_id: id, connected: true },
           { ...sample, name: '自动发现', tree_key: 'key-two' },
@@ -179,7 +181,7 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
       render(<I18nProvider locale="zh-CN"><SettingsPage settings={baseSettings} adapters={[platform]} demoMode={false}
         onUpdateSettings={vi.fn()} onUpsertExchange={vi.fn()} onDeleteExchange={vi.fn()}
         onTestExchange={testConnection} onToggleDemo={vi.fn()} /></I18nProvider>)
-      const group = within(screen.getByRole('list', { name: '策略主号的子账户' }))
+      const group = within(screen.getByRole('list', { name: displayLabel + '的子账户' }))
       const local = group.getByTestId('account-row-' + id)
       expect(screen.getAllByTestId('account-row-' + id)).toHaveLength(1)
       expect(group.queryByText('独立主号')).toBeNull()
@@ -191,6 +193,7 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
       await waitFor(() => expect(testConnection.mock.calls[0][0]).toBe(id))
       fireEvent.click(group.getByRole('button', { name: '查看详情' }))
       const dialog = within(screen.getByRole('dialog'))
+      expect(dialog.getByText(displayLabel, { exact: true })).toBeTruthy()
       expect(dialog.getByText('自动发现')).toBeTruthy()
       expect(dialog.queryByText('线上子号')).toBeNull()
     })

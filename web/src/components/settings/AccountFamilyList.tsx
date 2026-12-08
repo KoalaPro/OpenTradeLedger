@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ExchangeAccountInstance, ExchangeSubaccountView } from '../../lib/types'
+import type { ExchangeAccountInstance, ExchangeAdapterInfo, ExchangeSubaccountView } from '../../lib/types'
 import { ExchangeSubaccounts } from './ExchangeSubaccounts'
 
 type Child = ExchangeSubaccountView['accounts'][number]
@@ -9,14 +9,16 @@ export function familyChildren(account: ExchangeAccountInstance) {
 }
 
 type Props = {
+  adapter: ExchangeAdapterInfo
   accounts: ExchangeAccountInstance[]
   platform: string
   isZh: boolean
   demoMode: boolean
-  renderAccount: (account: ExchangeAccountInstance, index: number, inferredRole: string) => ReactNode
+  renderAccount: (account: ExchangeAccountInstance, displayLabel: string, inferredRole: string) => ReactNode
 }
 
-export function AccountFamilyList({ accounts, platform, isZh, demoMode, renderAccount }: Props) {
+export function AccountFamilyList({ adapter, accounts, platform, isZh, demoMode, renderAccount }: Props) {
+  const defaultLabels = [adapter.venue_id, adapter.display_name, adapter.display_name_zh].map(name => name?.toLowerCase())
   const byId = new Map(accounts.map((account, index) => [account.account_id, index]))
   const belowParent = new Set(accounts.flatMap(account => demoMode ? [] :
     familyChildren(account).map(child => child.linked_account_id).filter(Boolean)))
@@ -25,9 +27,10 @@ export function AccountFamilyList({ accounts, platform, isZh, demoMode, renderAc
     const children = demoMode ? [] : familyChildren(account)
     const view = account.subaccounts ?? account.gate_subaccounts
     const index = byId.get(account.account_id)!
-    const label = account.label || account.credential?.label || `${platform} #${index + 1}`
+    const savedLabel = (account.credential?.label || account.label || '').trim()
+    const label = !savedLabel || defaultLabels.includes(savedLabel.toLowerCase()) ? `${platform} #${index + 1}` : savedLabel
     return <>
-      {renderAccount(account, index, isChild ? 'subaccount' : children.length ? 'master' : '')}
+      {renderAccount(account, label, isChild ? 'subaccount' : children.length ? 'master' : '')}
       {!!children.length && view && (
         <ul role="list" className="otl-account-children" aria-label={isZh ? `${label}的子账户` : `Subaccounts of ${label}`}>
           {children.map(child => {

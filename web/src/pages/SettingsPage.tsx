@@ -501,21 +501,14 @@ export function SettingsPage({
                     </button>
                   </div>
 
-                  <AccountFamilyList accounts={accounts} platform={adName} isZh={isZh} demoMode={demoMode}
-                    renderAccount={(acct, idx, inferredRole) => {
+                  <AccountFamilyList adapter={ad} accounts={accounts} platform={adName} isZh={isZh} demoMode={demoMode}
+                    renderAccount={(acct, rawLbl, inferredRole) => {
                       const vStatus = getAccountVisualStatus(acct)
                       const roleBadge = formatRoleLabel(
                         inferredRole || acct.account_role || acct.credential?.account_role,
                         isZh,
                       )
                       const uidTag = acct.masked_uid || acct.credential?.masked_uid || ''
-                      const credLbl = (acct.credential?.label || acct.label || '').trim()
-                      const isDefaultCredLbl =
-                        !credLbl ||
-                        credLbl.toLowerCase() === ad.venue_id.toLowerCase() ||
-                        credLbl.toLowerCase() === ad.display_name.toLowerCase() ||
-                        credLbl.toLowerCase() === (ad.display_name_zh || '').toLowerCase()
-                      const rawLbl = isDefaultCredLbl ? `${adName} #${idx + 1}` : credLbl
                       const maskedKey =
                         acct.configured && acct.credential ? acct.credential.masked_api_key : ''
                       const errReason = isZh
