@@ -33,6 +33,10 @@ from opentradeledger.security.readonly_guard import assert_readonly_request
 TZ_UTC8 = timezone(timedelta(hours=8))
 
 KUCOIN_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/api/ua/v2/user/sub-account-list",
+    "/api/ua/v2/sub-account/balance",
+    "/api/v2/sub/user",
+    "/api/v1/accounts/ledgers",
     "/api/v1/hf/accounts/ledgers",
     "/api/v1/hf/fills",
     "/api/v1/user/api-key",

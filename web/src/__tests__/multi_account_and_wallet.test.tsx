@@ -158,18 +158,18 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
     })
   })
 
-  it('opens only the selected Gate master’s subaccounts and shows observed transfers even with partial balances', async () => {
+  it.each(['gate', 'okx', 'mexc'])('opens only the selected %s master’s subaccounts and shows observed transfers even with partial balances', async venue => {
     const adapters: ExchangeAdapterInfo[] = [{
-      venue_id: 'gate', display_name: 'Gate', display_name_zh: 'Gate', color_token: 'gate',
+      venue_id: venue, display_name: venue, display_name_zh: venue, color_token: venue,
       requires_passphrase: false, capabilities: {}, docs_url: '', api_base_url: '', configured: true,
       accounts: [
         {
-          account_id: 'gate', adapter_id: 'gate', account_role: 'master', configured: true,
-          gate_subaccounts: { status: 'ok', accounts: [] },
+          account_id: venue, adapter_id: venue, account_role: 'master', configured: true,
+          subaccounts: { status: 'ok', accounts: [] },
         },
         {
-          account_id: 'gate__second', adapter_id: 'gate', label: '第二个主账户', account_role: 'master', configured: true,
-          gate_subaccounts: { status: 'ok', transfers_from_ms: 1735603200000, accounts: [{
+          account_id: venue + '__second', adapter_id: venue, label: '第二个主账户', account_role: 'master', configured: true,
+          subaccounts: { status: 'ok', transfers_from_ms: 1735603200000, accounts: [{
             name: '策略一', masked_uid: '12***78', connected: true,
             balances_status: 'partial', balances: [{ account_type: 'spot', currency: 'BTC', amount: '0.00000234' }],
             transfers_status: 'ok', transfers: [
@@ -195,12 +195,12 @@ describe('Multi-Account Settings, Subaccount Role Badges & Hyperliquid Keyless M
     )
     const button = (id: string) => within(screen.getByTestId(`account-row-${id}`))
       .getByRole('button', { name: /子账户与划转/ })
-    fireEvent.click(button('gate'))
+    fireEvent.click(button(venue))
     expect(screen.getByRole('dialog').textContent).toContain('未发现子账户')
     expect(screen.getByRole('dialog').textContent).not.toContain('策略一')
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    fireEvent.click(button('gate__second'))
+    fireEvent.click(button(venue + '__second'))
     const dialog = within(screen.getByRole('dialog', { name: /子账户与划转/ }))
     expect(dialog.getByText('策略一').closest('.sensitive')).toBeTruthy()
     expect(dialog.getByText('UID 12***78').closest('.sensitive')).toBeTruthy()

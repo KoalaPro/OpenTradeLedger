@@ -709,24 +709,26 @@ export interface DiscoveredSubaccount {
   equity_usd?: string
 }
 
-export type GateSubaccountStatus = 'ok' | 'partial' | 'stale' | 'unavailable'
+export type ExchangeSubaccountStatus = 'ok' | 'partial' | 'stale' | 'unavailable' | 'not_applicable'
 
-export interface GateSubaccountView {
-  status: GateSubaccountStatus
-  discovery_status?: GateSubaccountStatus
-  transfers_status?: GateSubaccountStatus
+export interface ExchangeSubaccountView {
+  status: ExchangeSubaccountStatus
+  discovery_status?: ExchangeSubaccountStatus
+  transfers_status?: ExchangeSubaccountStatus
   updated_at_ms?: number | null
+  unattributed_transfer_count?: number
   transfers_from_ms?: number | null
   accounts: {
     discovered?: boolean
     name: string
     masked_uid: string
     connected: boolean
-    balances_status: GateSubaccountStatus
+    balance_scope?: string | string[] | null
+    balances_status: ExchangeSubaccountStatus
     balance_asof_ms?: number | null
     balances: { account_type: string; currency: string; amount: string }[]
     equity_usd?: string | null
-    transfers_status: GateSubaccountStatus
+    transfers_status: ExchangeSubaccountStatus
     transfers: {
       record_id: string
       time_ms: number
@@ -738,7 +740,8 @@ export interface GateSubaccountView {
 }
 
 export interface ExchangeAccountInstance {
-  gate_subaccounts?: GateSubaccountView
+  subaccounts?: ExchangeSubaccountView
+  gate_subaccounts?: ExchangeSubaccountView
   account_id: string
   adapter_id: string
   label?: string

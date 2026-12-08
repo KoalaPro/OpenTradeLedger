@@ -102,6 +102,9 @@ def _is_fatal_mexc_error(exc: BaseException) -> bool:
 _ALLOWED_SPOT_GET_PATHS: frozenset[str] = frozenset(
     {
         "/api/v3/time",
+        "/api/v3/sub-account/list",
+        "/api/v3/sub-account/asset",
+        "/api/v3/capital/sub-account/universalTransfer",
         "/api/v3/exchangeInfo",
         "/api/v3/ticker/price",
         "/api/v3/klines",

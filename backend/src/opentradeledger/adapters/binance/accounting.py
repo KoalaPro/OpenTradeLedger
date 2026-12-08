@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.cycle_evidence import event_fill
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
@@ -219,7 +220,6 @@ def _build_binance_closed_records(
     rebates_by_trade: dict[tuple[str, str], dict[str, Any]] = {}
     all_rebate_rows: list[tuple[tuple[str, str], float, Decimal, Decimal, str, str]] = []
     funding_by_sym: dict[str, list[tuple[int, float, Decimal]]] = defaultdict(list)
-    pm_transfer_usd = Decimal("0")
 
     for idx_inc, inc in enumerate(binance_income):
         inc_tp = str(inc.get("incomeType") or "").upper()
@@ -245,8 +245,6 @@ def _build_binance_closed_records(
             all_rebate_rows.append((k_tr, ts_i, val_usd, bnb_q, sym_i, asset_i))
         elif inc_tp == "FUNDING_FEE" and amt_i != 0:
             funding_by_sym[sym_i].append((idx_inc, ts_i, val_usd))
-        elif inc_tp == "TRANSFER":
-            pm_transfer_usd += val_usd
 
     matched_reb_total_usd = Decimal("0")
     matched_fee_total_usd = Decimal("0")
@@ -802,7 +800,6 @@ def _build_binance_closed_records(
         "unmatched_funding_usd": unmatched_fund_usd,
         "daily_extra_pnl": dict(daily_extra_pnl),
         "daily_unmatched_funding": dict(daily_unmatched_funding),
-        "pm_transfer_usd": pm_transfer_usd,
         "bnb_burned_qty": total_bnb_burned_qty,
         "bnb_discount_saved_usd": total_bnb_saved_usd,
         "live_rebate_rate": bn_live_rebate_rate,
@@ -817,20 +814,25 @@ def _reconcile_binance_principal(
     *,
     binance_cashflows: Sequence[Mapping[str, Any]],
     transfer_prices: Mapping[str, Any],
-    pm_transfer_usd: Decimal,
     bnb_daily_prices: Mapping[str, Any],
     now_s: float,
     c2c_backfilled: bool,
-) -> tuple[Decimal, Decimal, bool, bool]:
+    family_peers: set[str],
+) -> tuple[Decimal, Decimal, bool, bool, bool]:
     fiat_buy_usd = Decimal("0")
     net_flow_usd = Decimal("0")
     fiat_buy_incomplete = net_incomplete = not c2c_backfilled
 
-    has_ext_flow = False
+    has_valued_flow = False
     for cf in binance_cashflows:
         tp = str(cf.get("cf_type") or "").upper()
         asset = str(cf.get("asset") or "").upper()
         amt = dec(cf.get("amount"))
+        if tp == "PAY" and amt < 0:
+            raw = cf.get("raw") or {}
+            recipient = raw.get("receiverInfo") if isinstance(raw, Mapping) else None
+            if isinstance(recipient, Mapping) and str(recipient.get("binanceId") or "") in family_peers:
+                continue
         ts_s = norm_sec(cf.get("time_ms"))
         if tp in ("C2C_BUY", "C2C_SELL") and amt > 0:
             raw = cf.get("raw") if isinstance(cf.get("raw"), Mapping) else {}
@@ -853,15 +855,13 @@ def _reconcile_binance_principal(
             value = transfer_usd(asset, abs(amt), cf.get("time_ms"), transfer_prices)
         else:
             continue
-        has_ext_flow = True
         if value is None:
             net_incomplete = True
         else:
+            has_valued_flow = True
             net_flow_usd += value if tp in ("C2C_BUY", "DEPOSIT") else -value
 
-    if not has_ext_flow:
-        net_flow_usd = max(Decimal("0"), pm_transfer_usd)
-    return net_flow_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete
+    return net_flow_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete, has_valued_flow
 
 
 def _build_binance_copy_trading(
@@ -1371,15 +1371,15 @@ def build_binance_venue_ledger(
     if not has_binance:
         return None
 
-    bn_principal_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete = _reconcile_binance_principal(
+    bn_principal_usd, fiat_buy_usd, fiat_buy_incomplete, net_incomplete, has_valued_flow = _reconcile_binance_principal(
         binance_cashflows=binance_cashflows,
         transfer_prices=scope.get_kv(PRICE_KEY, {}),
-        pm_transfer_usd=bn_meta["pm_transfer_usd"],
         bnb_daily_prices=bn_bnb_prices if isinstance(bn_bnb_prices, Mapping) else {},
         now_s=now_s,
         c2c_backfilled=bn_lb.get("_c2c_history_backfilled") is True,
+        family_peers=verified_peers(store, "binance"),
     )
-    net_incomplete |= bn_lb.get("_capital_history_verified") is False
+    net_incomplete |= bn_lb.get("_capital_history_verified") is False or (not has_valued_flow and bn_total_equity_usd != 0)
     bn_copy = _build_binance_copy_trading(
         bn_wallet_rows=bn_wallet_rows,
         binance_cashflows=binance_cashflows,
@@ -1415,7 +1415,7 @@ def build_binance_venue_ledger(
     bn_futures_net_usd = bn_raw_closed_sum + bn_non_copy_unmatched_reb_usd + bn_meta["unmatched_funding_usd"] + bn_unrealized_usd
     bn_copy_net_usd = bn_copy["_raw_combined_pnl"] if has_bn_copy else Decimal("0")
 
-    if bn_total_equity_usd > 0 or bn_principal_usd != 0:
+    if has_valued_flow:
         bn_net_pnl_usd = bn_total_equity_usd - bn_principal_usd
         bn_raw_adj_usd = bn_net_pnl_usd - (bn_futures_net_usd + bn_copy_net_usd + bn_stock_net_usd + bn_non_usdt_tokens_usd)
     else:
@@ -1492,7 +1492,7 @@ def build_binance_venue_ledger(
 
     eq_2dp = f2(bn_total_equity_usd, 2)
     prin_2dp = f2(bn_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (bn_total_equity_usd > 0 or bn_principal_usd != 0) else f2(bn_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if has_valued_flow else f2(bn_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1652,6 +1652,7 @@ def build_binance_venue_ledger(
             "fiat_buy_usd": reported_fiat_buys(fiat_buy_usd, fiat_buy_incomplete),
             "fiat_buy_incomplete": fiat_buy_incomplete,
             "net_principal_incomplete": net_incomplete,
+            "net_principal_basis": "observed_transfers" if has_valued_flow else None,
             "net_principal_usd": prin_2dp,
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(bn_eff_futures_eq, 2),

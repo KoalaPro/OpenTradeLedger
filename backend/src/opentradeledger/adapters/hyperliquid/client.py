@@ -36,6 +36,8 @@ HYPERLIQUID_ALLOWED_INFO_TYPES: tuple[str, ...] = (
     "userNonFundingLedgerUpdates",
     "userVaultEquities",
     "subAccounts",
+    "userRole",
+    "userAbstraction",
     "allMids",
     "meta",
     "spotMeta",
@@ -62,6 +64,14 @@ def _is_valid_hl_num(val: Any) -> bool:
         except ValueError:
             return False
     return False
+
+
+def standalone_perp_equity(snapshot: dict[str, Any]) -> float:
+    """Unified and portfolio-margin balances are carried in spotClearinghouseState."""
+    if snapshot.get("abstraction_mode") in {"unifiedAccount", "portfolioMargin"}:
+        return 0.0
+    clearinghouse = snapshot.get("clearinghouse") or {}
+    return float((clearinghouse.get("marginSummary") or {}).get("accountValue") or 0)
 
 
 def _fmt_bj_ms(ms: int) -> str:
@@ -536,7 +546,32 @@ class HyperliquidReadOnlyClient:
         if "spot_meta" in failed_fields:
             failed_fields.extend(["spot_tickers", "spot_token_prices", "has_spot_meta", "stock_pairs"])
 
+        # Role and abstraction are independent public queries. A missing optional
+        # response cannot discard the regular ledger or an already verified mode.
+        address_info = {}
+        try:
+            mode = await self.request_info({"type": "userAbstraction", "user": self.wallet_address})
+            if isinstance(mode, str) and mode in {"default", "disabled", "dexAbstraction", "unifiedAccount", "portfolioMargin"}:
+                address_info["abstraction_mode"] = mode
+        except (httpx.HTTPError, HyperliquidApiError):
+            pass
+        if "abstraction_mode" not in address_info:
+            failed_fields.append("abstraction_mode")
+        try:
+            role = await self.request_info({"type": "userRole", "user": self.wallet_address})
+            if isinstance(role, dict) and role.get("role") in {"user", "vault", "agent", "missing"}:
+                address_info["family_parent_uid"] = ""
+            elif isinstance(role, dict) and role.get("role") == "subAccount" and isinstance(role.get("data"), dict):
+                parent = normalize_evm_address(str(role["data"].get("master") or ""))
+                if parent and parent != self.wallet_address:
+                    address_info["family_parent_uid"] = parent
+        except (httpx.HTTPError, HyperliquidApiError):
+            pass
+        if "family_parent_uid" not in address_info:
+            failed_fields.append("family_parent_uid")
+
         out: dict[str, Any] = {
+            **address_info,
             "venue_id": "hyperliquid",
             "wallet_address": self.wallet_address,
             "clearinghouse": clearinghouse,

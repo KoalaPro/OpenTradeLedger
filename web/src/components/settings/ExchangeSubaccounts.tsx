@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, UsersRound } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { beijingDateTime } from '../../lib/format'
-import type { GateSubaccountStatus, GateSubaccountView } from '../../lib/types'
+import type { ExchangeSubaccountStatus, ExchangeSubaccountView } from '../../lib/types'
 import { FloatingModal } from '../FloatingModal'
 import { formatWalletType } from '../SpotWalletTable'
 
@@ -26,15 +26,27 @@ const statusLabels = {
 
 function StatusNote({ field, status, isZh }: {
   field: keyof typeof statusLabels
-  status?: GateSubaccountStatus
+  status?: ExchangeSubaccountStatus
   isZh: boolean
 }) {
-  if (!status || status === 'ok') return null
+  if (!status || status === 'ok' || status === 'not_applicable') return null
   return <p className="m-0 text-[12px] text-[var(--warn)]">{statusLabels[field][status][isZh ? 0 : 1]}</p>
 }
 
 function walletName(type: string, isZh: boolean) {
   switch (type.toLowerCase()) {
+    case 'spot, default perpetual market, vault equities': return isZh ? '现货、默认永续市场和金库' : type
+    case 'all wallets (usdt equivalent); funding wallet asset quantities': return isZh ? '全钱包折算总额和资金账户逐币余额' : type
+    case 'spot, margin, otc and point accounts': return isZh ? '现货、杠杆、场外和点卡账户' : type
+    case 'usd total': return isZh ? '账户美元总额' : type
+    case 'trading': case 'trade': return isZh ? '交易账户' : 'Trading account'
+    case 'usd_m': case 'usdt-futures': return isZh ? 'U 本位合约' : 'USD-margined futures'
+    case 'coin_m': case 'coin_futures': case 'coin-futures': return isZh ? '币本位合约' : 'Coin-margined futures'
+    case 'coin_swap': return isZh ? '币本位永续' : 'Coin-margined swaps'
+    case 'linear_cross': return isZh ? 'U 本位全仓合约' : 'Linear cross margin'
+    case 'linear_isolated': return isZh ? 'U 本位逐仓合约' : 'Linear isolated margin'
+    case 'perp': return isZh ? '永续合约' : 'Perpetuals'
+    case 'vault': return isZh ? '金库' : 'Vault'
     case 'futures': return isZh ? '合约账户' : 'Futures account'
     case 'margin': return isZh ? '逐仓杠杆账户' : 'Isolated margin account'
     case 'cross_margin': return isZh ? '全仓杠杆账户' : 'Cross margin account'
@@ -42,10 +54,11 @@ function walletName(type: string, isZh: boolean) {
   }
 }
 
-export function GateSubaccounts({ view, accountLabel }: { view: GateSubaccountView; accountLabel: string }) {
+export function ExchangeSubaccounts({ view, accountLabel, platform }: { view?: ExchangeSubaccountView; accountLabel: string; platform: string }) {
   const { locale } = useI18n()
   const isZh = locale === 'zh-CN'
   const [open, setOpen] = useState(false)
+  if (!view) return null
   const title = isZh ? '子账户与划转' : 'Subaccounts and transfers'
   const discoveryStatus = view.discovery_status ?? view.status
   return (
@@ -59,13 +72,17 @@ export function GateSubaccounts({ view, accountLabel }: { view: GateSubaccountVi
         subtitle={<span className="sensitive">{accountLabel}</span>}>
         <div className="space-y-3 px-4 py-4 sm:px-6">
           <div className="text-[12px] text-[var(--fg-3)]">
-            {isZh ? '数据来源于该 Gate 主账户' : 'Data from this Gate main account'}
+            {isZh ? `数据来自 ${platform} 主账户` : `Data from this ${platform} main account`}
             {view.updated_at_ms != null && <> · {isZh ? '最近同步' : 'Last sync'} {beijingDateTime(view.updated_at_ms)} (UTC+8)</>}
             {view.transfers_from_ms != null && <div>
               {isZh ? '划转查询起点' : 'Transfer history starts'} {beijingDateTime(view.transfers_from_ms)} (UTC+8)
             </div>}
           </div>
           <StatusNote field="discovery" status={discoveryStatus} isZh={isZh} />
+          {!!view.unattributed_transfer_count && <p className="m-0 text-[12px] text-[var(--warn)]">
+            {isZh ? `有 ${view.unattributed_transfer_count} 笔内部划转缺少对方账号，无法归到具体子账户。`
+              : `${view.unattributed_transfer_count} internal transfers have no identifiable counterparty.`}
+          </p>}
           {view.accounts.length === 0 && (
             <>
               {discoveryStatus === 'ok' && <p>{isZh ? '未发现子账户' : 'No subaccounts found'}</p>}
@@ -88,6 +105,11 @@ export function GateSubaccounts({ view, accountLabel }: { view: GateSubaccountVi
               <div className="space-y-4 p-3 text-[12px]">
                 {child.discovered !== false && <section className="space-y-1.5">
                   <h3 className="m-0 text-[13px] font-semibold">{isZh ? '钱包余额' : 'Wallet balances'}</h3>
+                  {child.balance_scope?.length ? <p className="m-0 text-[var(--fg-3)]">
+                    {isZh ? '已读取的钱包范围' : 'Wallet coverage'} · {Array.isArray(child.balance_scope)
+                      ? child.balance_scope.map(v => walletName(v, isZh)).join(isZh ? '、' : ', ')
+                      : walletName(child.balance_scope, isZh)}
+                  </p> : null}
                   <StatusNote field="balances" status={child.balances_status} isZh={isZh} />
                   {child.balance_asof_ms != null && <p className="m-0 text-[var(--fg-3)]">
                     {isZh ? '余额快照' : 'Balance snapshot'} {beijingDateTime(child.balance_asof_ms)} (UTC+8)

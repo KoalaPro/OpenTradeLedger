@@ -27,7 +27,8 @@ from opentradeledger.core.account_partition import (
 from opentradeledger.core.ai_reviewer import build_zero_trade_texts, reconcile_review_transmission
 from opentradeledger.core.demo_provider import build_demo_dashboard
 from opentradeledger.core.position_lifecycle import exit_counts_by_day, trade_daily_amounts
-from opentradeledger.core.gate_subaccounts import consolidate_gate_equity, gate_family_capital_flows
+from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
+from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
 from opentradeledger.core.venue_primitives import dec, f2, fmt_bj
@@ -622,6 +623,12 @@ class LedgerService:
                     global_spot_prices.setdefault(sym, px)
 
         # 2. Compute each active account's self-contained ledger bundle independently
+        family_peers = verified_family_peers(self.store, account_targets, creds_by_acct)
+        peer_scopes = {
+            (adapter.meta.venue_id, owner_uid(self.store, adapter, acct_id, creds_by_acct)): self.store.venue_scope(acct_id)
+            for adapter, acct_id in account_targets
+            if adapter.attach_peer_receipts and acct_id in creds_by_acct and family_peers.get(acct_id)
+        }
         gate_capital = gate_family_capital_flows(self.store, account_targets, creds_by_acct)
         raw_bundles: list[tuple[BaseExchangeAdapter, str, VenueLedgerBundle]] = []
         isolated_build_errors: list[tuple[BaseExchangeAdapter, str, str]] = []
@@ -629,8 +636,13 @@ class LedgerService:
         for adapter, acct_id in account_targets:
             ad_id = adapter.meta.venue_id.lower()
             scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
+            scoped_store.family_peer_uids = family_peers.get(acct_id, set())
             scoped_journals = scope_journals_for_account(journals, acct_id)
             try:
+                if adapter.attach_peer_receipts and scoped_store.family_peer_uids:
+                    scopes = [peer_scopes[(ad_id, uid)] for uid in scoped_store.family_peer_uids
+                              if (ad_id, uid) in peer_scopes]
+                    adapter.attach_peer_receipts(scoped_store, scopes)
                 bundle = adapter.build_venue_ledger(
                     scoped_store,
                     journals=scoped_journals,
@@ -653,7 +665,7 @@ class LedgerService:
                 raw_bundles.append((adapter, acct_id, bundle))
                 sibling_counts[ad_id] += 1
 
-        consolidate_gate_equity(self.store, raw_bundles, creds_by_acct)
+        consolidate_family_equity(self.store, raw_bundles, creds_by_acct)
         ordinals: dict[str, int] = defaultdict(int)
         active_entries: list[tuple[BaseExchangeAdapter, VenueLedgerBundle]] = []
         for adapter, acct_id, bundle in raw_bundles:

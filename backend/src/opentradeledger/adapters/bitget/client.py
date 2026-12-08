@@ -51,6 +51,13 @@ def _is_valid_bitget_spot_assets(res: Any) -> bool:
 
 _ALLOWED_GET_PATHS = frozenset(
     {
+        "/api/v3/user/sub-list",
+        "/api/v2/user/virtual-subaccount-list",
+        "/api/v3/account/sub-unified-assets",
+        "/api/v3/account/sub-transfer-record",
+        "/api/v2/spot/account/subaccount-assets",
+        "/api/v2/mix/account/sub-account-assets",
+        "/api/v2/spot/account/sub-main-trans-record",
         # Public market quotes
         "/api/v2/spot/market/tickers",
         "/api/v3/market/history-candles",

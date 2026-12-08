@@ -19,6 +19,7 @@ from opentradeledger.adapters.base import (
 )
 from opentradeledger.adapters.bybit.client import normalize_bybit_closed_trades
 from opentradeledger.adapters.bybit.client import validate_snapshot_funding
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.venue_primitives import (
@@ -57,11 +58,20 @@ TRANSFER_FIELDS = {
 }
 
 
-def bybit_principal_flows(snapshot: Mapping[str, Any]) -> Iterator[tuple[str, Decimal, Any]]:
+# Earlier archives queried only the default on-chain withdrawal type.
+TRANSFER_MARKERS = {field: f"_{field}_backfilled_v1" for field in TRANSFER_FIELDS}
+TRANSFER_MARKERS["withdrawals"] = "_withdrawals_backfilled_v2"
+
+
+def bybit_principal_flows(snapshot: Mapping[str, Any], peer_uids: frozenset | set = frozenset()) -> Iterator[tuple[str, Decimal, Any]]:
     for field, (time_key, completed) in TRANSFER_FIELDS.items():
         for row in snapshot.get(field) or []:
             status = str(row.get("status") if row.get("status") is not None else "").strip().lower()
             if status and status not in completed:
+                continue
+            if field == "internal_deposits" and str(row.get("fromMemberId") or "") in peer_uids:
+                continue
+            if field == "withdrawals" and str(row.get("withdrawType")) == "1" and str(row.get("toAddress") or "") in peer_uids:
                 continue
             quantity = dec(row.get("amount"))
             if field == "withdrawals":
@@ -144,7 +154,7 @@ def build_bybit_venue_ledger(
     prices = store.venue_scope("bybit").get_kv(PRICE_KEY, {})
     principal = Decimal(0)
     unpriced = set()
-    for coin, quantity, timestamp in bybit_principal_flows(snap):
+    for coin, quantity, timestamp in bybit_principal_flows(snap, verified_peers(store, "bybit")):
         value = transfer_usd(coin, quantity, timestamp, prices)
         if value is None:
             unpriced.add(coin)
@@ -319,7 +329,7 @@ def build_bybit_venue_ledger(
             "equity_usd": equity_2dp,
             "net_principal_usd": principal_usd,
             "net_principal_unpriced_assets": sorted(unpriced),
-            "net_principal_incomplete": bool(unpriced) or not all(snap.get(f"_{field}_backfilled_v1") for field in TRANSFER_FIELDS),
+            "net_principal_incomplete": bool(unpriced) or not all(snap.get(marker) for marker in TRANSFER_MARKERS.values()),
             "net_pnl_usd": net_pnl,
             "futures_equity_usd": round(bybit_futures_equity_usd, 2),
             "available_margin_usd": round(available_usd, 2),

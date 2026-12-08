@@ -22,6 +22,27 @@
 
 总览按完整 Gate UID 合并。只有本次成功估值且尚未计入独立分区的子账户余额才加到主账户权益。子账户绑定自己的 API 后可以核对该账户的成交、手续费和到账流水。内部划转按方向展示，与净投入分开。返佣报表的来源 UID 标识产生佣金的交易者，实际收款方按入账账户流水核对。[Gate 钱包文档](https://www.gate.com/docs/developers/apiv4/zh_CN/wallet/) · [Gate 返佣文档](https://www.gate.com/docs/developers/apiv4/en/rebate/)
 
+### 其他平台的子账户
+
+在「设置与连接」选择对应主账户，打开「子账户与划转」。页面给出本次读取的钱包范围、可核实的主子划转和查询状态。以下为普通账户的只读数据范围。访问权限、产品模式和交易所可查询的历史窗口会影响结果。
+
+| 平台 | 主账户可读取的数据 | 官方接口 |
+| --- | --- | --- |
+| 币安 | 普通子账户、现货及已启用的全仓杠杆和合约钱包，通用及现货划转 | [Binance Sub Account](https://developers.binance.com/en/docs/catalog/vip-and-institutional-sub-account/api/rest-api/asset-management) |
+| OKX | 普通子账户的交易权益、资金钱包及主子划转账单 | [OKX Sub-account](https://www.okx.com/docs-v5/en/#sub-account-rest-api-get-sub-account-trading-balance) |
+| MEXC | 子账户现货可用和冻结余额，主子账户间的通用划转 | [MEXC Spot v3](https://mexcdevelop.github.io/apidocs/spot_v3_en/) |
+| Bitget | 普通及虚拟子账户的统一交易钱包，或经典现货和合约钱包；按双方 UID 查划转。缺少全钱包估值时只展示已取得的余额 | [Bitget Sub-accounts](https://www.bitget.com/docs/catalog/account/sub-accounts) |
+| Bybit | 普通子账户权益、可用的逐币资产及可读取的跨 UID 划转。划转查询需要相应权限 | [Bybit Asset](https://bybit-exchange.github.io/docs/v5/asset/balance/all-balance) |
+| KuCoin | 子账户及已报告产品余额。内部划转有对方 UID 才归到具体账户，缺少对方的单列笔数 | [KuCoin Sub-account](https://www.kucoin.com/docs-new/rest/account-info/sub-account/get-subaccount-list-spot-balance-v2) |
+| BingX | 子账户的钱包估值、资金钱包逐币余额及主子划转 | [BingX Sub-account](https://github.com/BingX-API/api-ai-skills/blob/main/skills/sub-account/api-reference.md) |
+| HTX | 子账户现货、杠杆及合约资产，按对方账户及产品核对划转 | [HTX API](https://huobiapi.github.io/docs/spot/v1/en/) |
+| Hyperliquid | 使用主钱包公开地址读取子地址、现货、默认永续市场、金库以及有双方地址的资金移动 | [Hyperliquid Info](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) |
+| EasiCoin（易币） | 官方文档提供当前 UID 的资金记录。其他账户须分别接入 | [EasiCoin API](https://www.easicoin.io/api-doc/common/Info) |
+
+账本按同一交易所的完整 UID 或钱包地址检查单独接入的子账户。相同金额或昵称不能确认账户归属。主子划转保留在设置页，净投入只使用能归为外部投入的流水。仅有主账户视角时，能看见的资产范围与成交、手续费、返佣的读取权限各自独立。
+
+子账户产生交易费后的收款方取决于平台的返佣计划和收款流水。OKX 的托管交易子账户不参加相应返佣，Hyperliquid 的子账户共享手续费档位，推荐折扣不适用。核对返佣时以实际入账账户、币种、金额和平台记录为准。[OKX 返佣说明](https://www.okx.com/help/okx-affiliate-and-referral-program-faq) · [Hyperliquid 子账户说明](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/sub-accounts)
+
 ### 总览的累计法币买入与净投入本金
 
 累计法币买入汇总币安 C2C 买单、Gate 现货账本的 C2C 买入和 OKX 资金账单的已成交买入。资产构成按账户显示，尚未接入该数据的交易所显示「—」。净投入本金按各平台资金流入和流出计算，用于收益核算。回本目标由用户单独设置。

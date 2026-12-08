@@ -35,6 +35,9 @@ THIRTY_DAYS_MS = 30 * 86_400 * 1000 - 1000
 TRANSFER_HISTORY_WINDOWS = 13
 
 BYBIT_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/v5/asset/total-members-assets",
+    "/v5/asset/asset-overview",
+    "/v5/asset/transfer/query-universal-transfer-list",
     "/v5/market/time",
     "/v5/market/kline",
     "/v5/market/tickers",
@@ -489,7 +492,7 @@ class BybitReadOnlyClient:
     ) -> list[dict[str, Any]]:
         return await self._paginate_30d_windows(
             "/v5/asset/withdraw/query-record",
-            {},
+            {"withdrawType": 2},
             id_fn=lambda r: str(r.get("withdrawId") or r.get("txID") or f"{r.get('createTime')}_{r.get('amount')}"),
             limit=min(50, limit),
             since_ms=since_ms, received=received,

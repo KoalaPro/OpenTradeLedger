@@ -209,6 +209,7 @@ class AccountScopedStore:
         self._store = store
         self.account_id = account_id.strip().lower()
         self.adapter_id = parse_adapter_id(adapter_id or self.account_id)
+        self.family_peer_uids: set[str] = set()
         self._acct_id = self.account_id
         self._adapter_id = self.adapter_id
 

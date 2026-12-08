@@ -33,6 +33,9 @@ HTX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/v1/order/openOrders",
     "/v1/order/matchresults",
     "/v2/user/uid",
+    "/v2/sub-user/user-list",
+    "/v2/account/ledger",
+    "/v2/account/asset-valuation",
     "/v2/user/api-key",
     "/v1/account/accounts",
     "/v1/query/deposit-withdraw",
@@ -48,6 +51,13 @@ HTX_ALLOWED_SWAP_POST_PATHS: tuple[str, ...] = (
     "/linear-swap-api/v3/swap_cross_matchresults_exact",
     "/linear-swap-api/v3/swap_matchresults_exact",
     "/linear-swap-api/v1/swap_fee",
+    "/linear-swap-api/v1/swap_sub_account_info_list",
+    "/linear-swap-api/v1/swap_cross_sub_account_info_list",
+    "/linear-swap-api/v1/swap_master_sub_transfer_record",
+    "/swap-api/v1/swap_sub_account_info_list",
+    "/swap-api/v1/swap_master_sub_transfer_record",
+    "/api/v1/contract_sub_account_info_list",
+    "/api/v1/contract_master_sub_transfer_record",
 )
 
 
@@ -172,6 +182,7 @@ class HtxReadOnlyClient:
         *,
         signed: bool = True,
         with_next_time: bool = False,
+        with_next_id: bool = False,
     ) -> Any:
         assert_readonly_request("GET", path, HTX_ALLOWED_GET_PATHS)
         if signed:
@@ -198,6 +209,8 @@ class HtxReadOnlyClient:
             raise HtxApiError(
                 f"HTX GET {path} error: {payload.get('err-code') or code} {payload.get('err-msg') or payload.get('message') or ''}"
             )
+        if with_next_id:
+            return payload.get("data"), payload.get("nextId")
         if with_next_time:
             return payload.get("data"), payload.get("next-time")
         return payload.get("data")

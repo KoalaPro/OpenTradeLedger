@@ -9,6 +9,7 @@ from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.hyperliquid.accounting import _compute_hl_principal
 from opentradeledger.adapters.hyperliquid.client import (
     HyperliquidApiError, cached_hyperliquid_stock_pairs, funding_record_key, resolve_hyperliquid_spot_price,
+    standalone_perp_equity,
 )
 from opentradeledger.core.venue_primitives import STABLECOINS, dec
 
@@ -24,8 +25,7 @@ HYPERLIQUID_MERGE_SPECS = {
 
 def extract_hyperliquid_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool, tuple[int, ...]]:
     ch = snap.get("clearinghouse") if isinstance(snap.get("clearinghouse"), dict) else {}
-    ms = ch.get("marginSummary") if isinstance(ch.get("marginSummary"), dict) else {}
-    perp_eq = float(ms.get("accountValue") or 0.0)
+    perp_eq = standalone_perp_equity(snap)
 
     spot_eq = 0.0
     spot = snap.get("spot") if isinstance(snap.get("spot"), dict) else {}

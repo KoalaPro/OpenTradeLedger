@@ -6,6 +6,8 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.family_read import verified_peers
+from opentradeledger.adapters.okx.family import family_cashflow
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.adapters.stock_transfers import stock_transfer_rows
 from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
@@ -158,8 +160,12 @@ def build_okx_venue_ledger(
         return value
 
     ext_asset_flow = Decimal(0)
+    peers = verified_peers(store, "okx")
+    peer_receipts = getattr(store, "okx_peer_receipts", {})
     for kind in ("deposits", "withdrawals"):
         for row in snap.get(kind) or []:
+            if family_cashflow(kind, row, peers, peer_receipts):
+                continue
             if str(row.get("state") or "2") == "2":
                 value = external_asset_usd(str(row.get("ccy") or "").strip().upper(), dec(row.get("amt")), row.get("ts"))
                 ext_asset_flow += value if kind == "deposits" else -value
@@ -184,8 +190,7 @@ def build_okx_venue_ledger(
             has_valued_external_flow = True
             if is_buy:
                 fiat_buy_usd += value
-        elif any(token in ab_type for token in ("uid", "sub")):
-            ext_asset_flow += external_asset_usd(ccy, quantity, ab.get("ts"))
+    net_incomplete |= not has_valued_external_flow and equity_usd != 0
     principal_usd = float(round(ext_asset_flow, 2))
 
     # Trading-account and funding-account bill types use different code tables.

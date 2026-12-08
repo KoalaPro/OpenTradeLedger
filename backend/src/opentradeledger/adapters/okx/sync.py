@@ -126,8 +126,6 @@ async def sync_okx_venue(
     )
     points = [(str(row.get("ccy") or ""), row.get("ts")) for field in ("deposits", "withdrawals")
               for row in snap.get(field, []) if str(row.get("state") or "2") == "2"]
-    points.extend((str(row.get("ccy") or ""), row.get("ts")) for row in snap.get("asset_bills", [])
-                  if any(token in str(row.get("type") or "").lower() for token in ("uid", "sub")))
     await update_transfer_prices(store.venue_scope("okx"), points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s)
     eq_usd, has_open, fp_after = extract_okx_snapshot_activity(snap)
     return VenueSyncOutcome(

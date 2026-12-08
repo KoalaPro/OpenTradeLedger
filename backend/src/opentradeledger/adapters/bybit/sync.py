@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
-from opentradeledger.adapters.bybit.accounting import TRANSFER_FIELDS, bybit_principal_flows
+from opentradeledger.adapters.bybit.accounting import TRANSFER_FIELDS, TRANSFER_MARKERS, bybit_principal_flows
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bybit.client import valid_funding_balance, validate_snapshot_funding
 from opentradeledger.core.venue_primitives import STABLECOINS
@@ -32,7 +32,7 @@ HISTORY_MARKERS = {
     "closed_pnl": "_closed_pnl_backfilled_v2",
     "executions": "_executions_backfilled_v1",
     "tx_logs": "_tx_logs_backfilled_v1",
-    **{field: f"_{field}_backfilled_v1" for field in TRANSFER_FIELDS},
+    **TRANSFER_MARKERS,
 }
 
 

@@ -427,6 +427,18 @@ class BaseExchangeAdapter(ABC):
                             fps.add(fp)
         return fps
 
+    family_client_type: type | None = None
+
+    fetch_family = None
+    attach_peer_receipts = None
+
+    async def sync_with_subaccounts(self, client, store, *, now_s, force_full, identity):
+        from opentradeledger.core.family_sync import sync_family
+
+        outcome = await self.sync_venue(client, store, now_s=now_s, force_full=force_full)
+        await sync_family(self, client, store, now_s, force_full, identity)
+        return outcome
+
     async def sync_venue(
         self,
         client: Any,

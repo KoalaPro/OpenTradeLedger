@@ -18,6 +18,7 @@ from opentradeledger.adapters.binance.accounting import (
     extract_binance_spot_prices,
 )
 from opentradeledger.adapters.binance.client import BinanceReadOnlyClient
+from opentradeledger.adapters.binance.family import fetch_family as fetch_binance_family
 from opentradeledger.adapters.binance.sync import sync_binance_venue
 from opentradeledger.adapters.bingx.accounting import (
     build_bingx_fee_matrix_row,
@@ -25,6 +26,7 @@ from opentradeledger.adapters.bingx.accounting import (
     extract_bingx_spot_prices,
 )
 from opentradeledger.adapters.bingx.client import BingxReadOnlyClient
+from opentradeledger.adapters.bingx.family import fetch_family as fetch_bingx_family
 from opentradeledger.adapters.bingx.sync import sync_bingx_venue
 from opentradeledger.adapters.bitget.accounting import (
     build_bitget_fee_matrix_row,
@@ -32,6 +34,7 @@ from opentradeledger.adapters.bitget.accounting import (
     extract_bitget_spot_prices,
 )
 from opentradeledger.adapters.bitget.client import BitgetReadOnlyClient
+from opentradeledger.adapters.bitget.family import fetch_family as fetch_bitget_family
 from opentradeledger.adapters.bitget.sync import sync_bitget_venue
 from opentradeledger.adapters.bybit.accounting import (
     build_bybit_fee_matrix_row,
@@ -39,6 +42,7 @@ from opentradeledger.adapters.bybit.accounting import (
     extract_bybit_spot_prices,
 )
 from opentradeledger.adapters.bybit.client import BybitReadOnlyClient
+from opentradeledger.adapters.bybit.family import fetch_family as fetch_bybit_family
 from opentradeledger.adapters.bybit.sync import sync_bybit_venue
 from opentradeledger.adapters.compat_creds import (
     BinanceCredentials,
@@ -68,6 +72,7 @@ from opentradeledger.adapters.htx.accounting import (
     extract_htx_spot_prices,
 )
 from opentradeledger.adapters.htx.client import HtxReadOnlyClient
+from opentradeledger.adapters.htx.family import fetch_family as fetch_htx_family
 from opentradeledger.adapters.htx.sync import sync_htx_venue
 from opentradeledger.adapters.hyperliquid.accounting import (
     build_hyperliquid_fee_matrix_row,
@@ -75,6 +80,7 @@ from opentradeledger.adapters.hyperliquid.accounting import (
     extract_hyperliquid_spot_prices,
 )
 from opentradeledger.adapters.hyperliquid.client import HyperliquidReadOnlyClient
+from opentradeledger.adapters.hyperliquid.family import fetch_family as fetch_hyperliquid_family
 from opentradeledger.adapters.hyperliquid.sync import sync_hyperliquid_venue
 from opentradeledger.adapters.kucoin.accounting import (
     build_kucoin_fee_matrix_row,
@@ -82,6 +88,7 @@ from opentradeledger.adapters.kucoin.accounting import (
     extract_kucoin_spot_prices,
 )
 from opentradeledger.adapters.kucoin.client import KucoinReadOnlyClient
+from opentradeledger.adapters.kucoin.family import fetch_family as fetch_kucoin_family
 from opentradeledger.adapters.kucoin.sync import sync_kucoin_venue
 from opentradeledger.adapters.mexc.accounting import (
     build_mexc_fee_matrix_row,
@@ -89,6 +96,7 @@ from opentradeledger.adapters.mexc.accounting import (
     extract_mexc_spot_prices,
 )
 from opentradeledger.adapters.mexc.client import MexcReadOnlyClient
+from opentradeledger.adapters.mexc.family import fetch_family as fetch_mexc_family
 from opentradeledger.adapters.mexc.sync import sync_mexc_venue
 from opentradeledger.adapters.okx.accounting import (
     build_okx_fee_matrix_row,
@@ -96,6 +104,8 @@ from opentradeledger.adapters.okx.accounting import (
     extract_okx_spot_prices,
 )
 from opentradeledger.adapters.okx.client import OkxReadOnlyClient
+from opentradeledger.adapters.okx.family import attach_peer_receipts as attach_okx_receipts
+from opentradeledger.adapters.okx.family import fetch_family as fetch_okx_family
 from opentradeledger.adapters.okx.sync import sync_okx_venue
 from opentradeledger.core.venue_health import IdentityProbeTransientError, is_transient_upstream_error
 from opentradeledger.security.vault import ExchangeCredentialRecord
@@ -105,6 +115,8 @@ if TYPE_CHECKING:
 
 
 class BinanceAdapter(BaseExchangeAdapter):
+    family_client_type = BinanceReadOnlyClient
+    fetch_family = staticmethod(fetch_binance_family)
     meta = AdapterMeta(
         venue_id="binance",
         display_name="Binance",
@@ -181,6 +193,9 @@ class BinanceAdapter(BaseExchangeAdapter):
 
 
 class OkxAdapter(BaseExchangeAdapter):
+    family_client_type = OkxReadOnlyClient
+    fetch_family = staticmethod(fetch_okx_family)
+    attach_peer_receipts = staticmethod(attach_okx_receipts)
     meta = AdapterMeta(
         venue_id="okx",
         display_name="OKX",
@@ -243,6 +258,8 @@ class OkxAdapter(BaseExchangeAdapter):
 
 
 class BybitAdapter(BaseExchangeAdapter):
+    family_client_type = BybitReadOnlyClient
+    fetch_family = staticmethod(fetch_bybit_family)
     meta = AdapterMeta(
         venue_id="bybit",
         display_name="Bybit",
@@ -401,6 +418,8 @@ class GateAdapter(BaseExchangeAdapter):
 
 
 class BitgetAdapter(BaseExchangeAdapter):
+    family_client_type = BitgetReadOnlyClient
+    fetch_family = staticmethod(fetch_bitget_family)
     meta = AdapterMeta(
         venue_id="bitget",
         display_name="Bitget",
@@ -488,6 +507,8 @@ class BitgetAdapter(BaseExchangeAdapter):
 
 
 class MexcAdapter(BaseExchangeAdapter):
+    family_client_type = MexcReadOnlyClient
+    fetch_family = staticmethod(fetch_mexc_family)
     meta = AdapterMeta(
         venue_id="mexc",
         display_name="MEXC",
@@ -585,6 +606,8 @@ class EasiCoinAdapter(BaseExchangeAdapter):
 
 
 class HyperliquidAdapter(BaseExchangeAdapter):
+    family_client_type = HyperliquidReadOnlyClient
+    fetch_family = staticmethod(fetch_hyperliquid_family)
     meta = AdapterMeta(
         venue_id="hyperliquid",
         display_name="Hyperliquid",
@@ -644,6 +667,8 @@ class HyperliquidAdapter(BaseExchangeAdapter):
 
 
 class KucoinAdapter(BaseExchangeAdapter):
+    family_client_type = KucoinReadOnlyClient
+    fetch_family = staticmethod(fetch_kucoin_family)
     meta = AdapterMeta(
         venue_id="kucoin",
         display_name="KuCoin",
@@ -735,6 +760,8 @@ class KucoinAdapter(BaseExchangeAdapter):
 
 
 class BingxAdapter(BaseExchangeAdapter):
+    family_client_type = BingxReadOnlyClient
+    fetch_family = staticmethod(fetch_bingx_family)
     meta = AdapterMeta(
         venue_id="bingx",
         display_name="BingX",
@@ -796,6 +823,8 @@ class BingxAdapter(BaseExchangeAdapter):
 
 
 class HtxAdapter(BaseExchangeAdapter):
+    family_client_type = HtxReadOnlyClient
+    fetch_family = staticmethod(fetch_htx_family)
     meta = AdapterMeta(
         venue_id="htx",
         display_name="HTX",

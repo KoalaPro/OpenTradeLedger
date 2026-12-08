@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
 from opentradeledger.core.position_lifecycle import dated_cash, trade_daily_amounts
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.base import (
     AdapterMeta,
@@ -120,7 +121,7 @@ def _has_native_transfers(bills: Sequence[Mapping[str, Any]]) -> bool:
     return any(row.get("_source") in ("v3_deposit", "v3_withdraw") for row in bills)
 
 
-def bitget_principal_flows(bills: Sequence[Mapping[str, Any]]) -> Iterator[tuple[str, Decimal, Any]]:
+def bitget_principal_flows(bills: Sequence[Mapping[str, Any]], peer_uids: frozenset | set = frozenset()) -> Iterator[tuple[str, Decimal, Any]]:
     has_native = _has_native_transfers(bills)
     seen = set()
     for row in bills:
@@ -130,6 +131,10 @@ def bitget_principal_flows(bills: Sequence[Mapping[str, Any]]) -> Iterator[tuple
         when = _bill_timestamp(row)
         if not amount:
             continue
+        if row.get("dest") == "internal_transfer":
+            peer_field = "fromAddress" if source == "v3_deposit" else "toAddress" if source == "v3_withdraw" else None
+            if peer_field and str(row.get(peer_field) or "") in peer_uids:
+                continue
         status = str(row.get("status") or "success").strip().lower()
         if has_native:
             if status not in ("success", "completed", "done"):
@@ -165,6 +170,7 @@ def _build_bitget_closed_records(
     bitget_fills: Sequence[Mapping[str, Any]],
     bitget_orders: Sequence[Mapping[str, Any]],
     bitget_bills: Sequence[Mapping[str, Any]],
+    peer_uids: frozenset | set = frozenset(),
     bitget_fee_rates: Mapping[str, Mapping[str, Any]] | None,
     transfer_prices: Mapping[str, Any],
     spot_tickers: Mapping[str, Any],
@@ -197,7 +203,7 @@ def _build_bitget_closed_records(
     has_ext_flow = False
     net_principal = Decimal(0)
     unpriced_assets = set()
-    for coin, quantity, when in bitget_principal_flows(bitget_bills):
+    for coin, quantity, when in bitget_principal_flows(bitget_bills, peer_uids):
         has_ext_flow = True
         value = transfer_usd(coin, quantity, when, transfer_prices)
         if value is None:
@@ -1047,6 +1053,7 @@ def build_bitget_venue_ledger(
         bitget_fills=fills,
         bitget_orders=orders,
         bitget_bills=bills,
+        peer_uids=verified_peers(store, "bitget"),
         transfer_prices=scope.get_kv(PRICE_KEY, {}),
         bitget_fee_rates=bg_fee_rates,
         spot_tickers=bg_spot_tickers,
@@ -1134,7 +1141,11 @@ def build_bitget_venue_ledger(
         return None
 
     bg_book_raw_sum = sum((dec(r.get("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_all_records), Decimal("0"))
-    if bg_meta["has_ext_flow"]:
+    family = scope.get_kv("bitget_subaccounts", {}) or {}
+    family_evidence = bool(family.get("accounts") or scope.get_kv("account_role") == "subaccount"
+                           or scope.count_records("bitget_subaccount_transfers"))
+    estimate_principal = not family_evidence and not bg_meta["has_ext_flow"]
+    if not estimate_principal:
         bg_principal_usd = bg_meta["ext_net_principal_usd"]
     else:
         bg_principal_usd = max(
@@ -1151,7 +1162,8 @@ def build_bitget_venue_ledger(
 
     has_bg_copy = bool((bg_meta.get("copy_sessions") or []) or bg_sess_records)
     bg_futures_net_usd = bg_raw_closed_sum + bg_unrealized_usd
-    if bg_total_equity_usd > 0 or bg_principal_usd != 0 or bg_meta["has_ext_flow"]:
+    reconcile_to_equity = bg_meta["has_ext_flow"] or (estimate_principal and (bg_total_equity_usd > 0 or bg_principal_usd != 0))
+    if reconcile_to_equity:
         bg_net_pnl_usd = bg_total_equity_usd - bg_principal_usd
         bg_raw_adj_usd = bg_net_pnl_usd - (bg_futures_net_usd + bg_copy_net_usd + bg_stock_net_usd + bg_non_usdt_tokens_usd)
     else:
@@ -1215,7 +1227,7 @@ def build_bitget_venue_ledger(
 
     eq_2dp = f2(bg_total_equity_usd, 2)
     prin_2dp = f2(bg_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (bg_total_equity_usd > 0 or bg_principal_usd != 0 or bg_meta["has_ext_flow"]) else f2(bg_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if reconcile_to_equity else f2(bg_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1337,7 +1349,7 @@ def build_bitget_venue_ledger(
             "connected": True,
             "equity_usd": eq_2dp,
             "net_principal_usd": prin_2dp,
-            "net_principal_basis": "observed_transfers" if bg_meta["has_ext_flow"] else "equity_estimate",
+            "net_principal_basis": "equity_estimate" if estimate_principal else "observed_transfers",
             "net_principal_incomplete": (not bg_meta["has_ext_flow"] or bool(bg_meta["unpriced_assets"])
                                          or not coverage.get("complete")
                                          or coverage.get("account_mode") != (bg_lb.get("account_mode") or "UTA")),

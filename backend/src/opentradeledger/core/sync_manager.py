@@ -487,11 +487,12 @@ class SyncManager:
                     client: Any = None
                     try:
                         client = adapter.create_client(cred)
-                        outcome = await adapter.sync_venue(
+                        outcome = await adapter.sync_with_subaccounts(
                             client,
                             scoped_store,
                             now_s=now_s,
                             force_full=force_this,
+                            identity={"remote_uid": cred.remote_uid, "account_role": cred.account_role},
                         )
                         if outcome.mode == "custom_noop":
                             await adapter.test_connection(cred)
@@ -719,6 +720,10 @@ class SyncManager:
                     await self.backfill_unattributed_sibling_uids(adapter_id, exclude_acct_id=acct_id)
 
                 probed = await adapter.probe_identity(cred)
+                family_identity = {
+                    "remote_uid": probed.get("remote_uid") or cred.remote_uid,
+                    "account_role": probed.get("account_role") or cred.account_role,
+                }
                 early_uid = str(probed.get("remote_uid") or getattr(cred, "remote_uid", "") or "").strip()
                 must_verify_uid = bool(uses_probe_uid)
                 if (
@@ -756,11 +761,12 @@ class SyncManager:
                         include_legacy_fallback=True,
                     )
                     self.store.clear_venue_partition_only(acct_id)
-                    outcome = await adapter.sync_venue(
+                    outcome = await adapter.sync_with_subaccounts(
                         client,
                         scoped_store,
                         now_s=now_s,
                         force_full=True,
+                        identity=family_identity,
                     )
                     fresh_fps = adapter.extract_archive_record_fingerprints(
                         scoped_store,
@@ -773,18 +779,20 @@ class SyncManager:
                             exchange_name_zh=adapter.meta.display_name_zh,
                         )
                     self.store.restore_venue_partition(acct_id, partition_snap)
-                    outcome = await adapter.sync_venue(
+                    outcome = await adapter.sync_with_subaccounts(
                         client,
                         scoped_store,
                         now_s=now_s,
                         force_full=True,
+                        identity=family_identity,
                     )
                 else:
-                    outcome = await adapter.sync_venue(
+                    outcome = await adapter.sync_with_subaccounts(
                         client,
                         scoped_store,
                         now_s=now_s,
                         force_full=True,
+                        identity=family_identity,
                     )
 
                 if outcome.mode == "custom_noop" and not probed:

@@ -983,7 +983,11 @@ def build_mexc_venue_ledger(
         return None
 
     mx_real_raw_sum = sum((dec(r.get("_raw_realized_net", r["realized_net_pnl_usd"])) for r in mx_closed_records), Decimal("0"))
-    if mx_meta["has_ext_flow"]:
+    family = scope.get_kv("mexc_subaccounts", {}) or {}
+    family_without_receipts = bool(family.get("accounts")) and not mx_meta["has_ext_flow"]
+    if family_without_receipts:
+        mx_principal_usd = Decimal("0")
+    elif mx_meta["has_ext_flow"]:
         mx_principal_usd = mx_meta["ext_net_principal_usd"]
     else:
         mx_principal_usd = max(
@@ -998,7 +1002,10 @@ def build_mexc_venue_ledger(
     mx_saved_total_usd = mx_meta["mx_discount_saved_usd"]
     mx_futures_net_usd = mx_raw_closed_sum + mx_unrealized_usd + mx_meta["kickback_rebate_usd"]
 
-    if mx_total_equity_usd > 0 or mx_principal_usd != 0 or mx_meta["has_ext_flow"]:
+    use_equity_difference = not family_without_receipts and not mx_meta["unpriced_assets"] and (
+        mx_total_equity_usd > 0 or mx_principal_usd != 0 or mx_meta["has_ext_flow"]
+    )
+    if use_equity_difference:
         mx_net_pnl_usd = mx_total_equity_usd - mx_principal_usd
         mx_raw_adj_usd = mx_net_pnl_usd - (mx_futures_net_usd + mx_stock_net_usd + mx_non_usdt_tokens_usd)
     else:
@@ -1063,7 +1070,7 @@ def build_mexc_venue_ledger(
 
     eq_2dp = f2(mx_total_equity_usd, 2)
     prin_2dp = f2(mx_principal_usd, 2)
-    pnl_2dp = round(eq_2dp - prin_2dp, 2) if (mx_total_equity_usd > 0 or mx_principal_usd != 0 or mx_meta["has_ext_flow"]) else f2(mx_net_pnl_usd, 2)
+    pnl_2dp = round(eq_2dp - prin_2dp, 2) if use_equity_difference else f2(mx_net_pnl_usd, 2)
 
     reconcile_streams: list[dict[str, Any]] = [
         {
@@ -1156,7 +1163,9 @@ def build_mexc_venue_ledger(
             # The spot API only exposes the most recent 90 days. Local rows
             # beyond that window survive syncs, but cannot establish lifetime coverage.
             "net_principal_incomplete": True,
-            "net_principal_basis": "observed_transfers" if mx_meta["has_ext_flow"] else "equity_estimate",
+            "net_principal_basis": None if family_without_receipts else (
+                "observed_transfers" if mx_meta["has_ext_flow"] else "equity_estimate"
+            ),
             "net_principal_unpriced_assets": mx_meta["unpriced_assets"],
             "net_pnl_usd": pnl_2dp,
             "futures_equity_usd": f2(mx_futures_equity_usd, 2),

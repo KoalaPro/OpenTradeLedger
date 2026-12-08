@@ -44,6 +44,10 @@ OKX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/api/v5/market/tickers",
     "/api/v5/market/history-candles",
     "/api/v5/account/config",
+    "/api/v5/users/subaccount/list",
+    "/api/v5/account/subaccount/balances",
+    "/api/v5/asset/subaccount/balances",
+    "/api/v5/asset/subaccount/bills",
     "/api/v5/account/balance",
     "/api/v5/account/positions",
     "/api/v5/account/positions-history",
@@ -206,6 +210,8 @@ class OkxReadOnlyClient:
         params: Optional[dict[str, Any]] = None,
     ) -> list[dict[str, Any]]:
         assert_readonly_request(method, path, OKX_ALLOWED_GET_PATHS)
+        if path not in OKX_ALLOWED_GET_PATHS:
+            raise ReadOnlyGuardError("OKX request is outside the exact GET endpoint allowlist")
         clean_params = {k: str(v) for k, v in (params or {}).items() if v is not None and v != ""}
         request_path = f"{path}?{urlencode(sorted(clean_params.items()))}" if clean_params else path
         public = path.startswith("/api/v5/public/") or path == "/api/v5/market/history-candles"

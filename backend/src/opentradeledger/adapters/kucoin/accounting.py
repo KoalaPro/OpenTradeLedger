@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import open_reduction_key
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.stock_transfers import stock_transfer_rows
 from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
@@ -110,10 +111,14 @@ def build_kucoin_venue_ledger(
         for x in (snap.get("deposits") or [])
         if isinstance(x, dict) and _is_completed_kucoin_cashflow(x)
     )
+    family_uids = verified_peers(store, "kucoin")
     wd = sum(
         _coin_usd(str(x.get("currency") or ""), float(x.get("amount") or 0.0) + float(x.get("fee") or 0.0))
         for x in (snap.get("withdrawals") or [])
         if isinstance(x, dict) and _is_completed_kucoin_cashflow(x)
+        and not (x.get("isInner") is True and not x.get("chain")
+                 and str(x.get("withdrawType") or "UID").upper() == "UID"
+                 and str(x.get("address") or "") in family_uids)
     )
     principal_usd = round(dep - wd, 2)
     warnings = snap.get("warnings") or []

@@ -19,7 +19,7 @@ from opentradeledger.core.account_partition import (
     normalize_evm_address,
     parse_adapter_id,
 )
-from opentradeledger.core.gate_subaccounts import gate_family_view
+from opentradeledger.core.subaccounts import family_view
 from opentradeledger.core.ledger_service import LedgerService
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.sync_manager import CandidateRollbackError, CandidateSaveError, SyncManager
@@ -260,8 +260,12 @@ def register_exchange_routes(
         configured = {item["venue_id"]: item for item in configured_list}
         sched_venues = sync_manager.get_schedule_summary().get("venues") or {}
         available = []
-        gate_uids = {str(c.remote_uid or store.venue_scope(c.venue_id).get_kv("account_uid") or "")
-                     for c in vault.list_for_adapter("gate") if c.enabled}
+        connected_uids: dict[str, set[str]] = {}
+        for credential in vault.list_decrypted():
+            if credential.enabled:
+                uid = credential.remote_uid or store.venue_scope(credential.venue_id).get_kv("account_uid")
+                if uid:
+                    connected_uids.setdefault(credential.effective_adapter_id, set()).add(str(uid).casefold())
         error_count = 0
         for meta in reg.list_all():
             ad_id = meta.venue_id.lower()
@@ -308,10 +312,11 @@ def register_exchange_routes(
                     if c_item is not None
                     else None
                 )
-                family = gate_family_view(raw_sc, gate_uids) if ad_id == "gate" else None
+                family = family_view(raw_sc, connected_uids.get(ad_id, set()), ad_id)
                 accounts_out.append(
                     {
-                        **({"gate_subaccounts": family} if family is not None else {}),
+                        **({"subaccounts": family} if family else {}),
+                        **({"gate_subaccounts": family} if family and ad_id == "gate" else {}),
                         "account_id": acct_id,
                         "adapter_id": ad_id,
                         "label": saved_label,

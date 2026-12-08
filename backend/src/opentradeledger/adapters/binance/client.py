@@ -86,6 +86,14 @@ _SPOT_FALLBACK_BASES = (
 _ALLOWED_GET_PATHS = frozenset(
     {
         # Spot & SAPI
+        "/sapi/v1/sub-account/list",
+        "/sapi/v1/sub-account/status",
+        "/sapi/v4/sub-account/assets",
+        "/sapi/v1/sub-account/margin/account",
+        "/sapi/v2/sub-account/futures/account",
+        "/sapi/v1/sub-account/universalTransfer",
+        "/sapi/v1/sub-account/sub/transfer/history",
+        "/sapi/v1/sub-account/futures/internalTransfer",
         "/api/v3/time",
         "/api/v3/account",
         "/api/v3/klines",

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.stock_transfers import stock_transfer_rows
 from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.core.position_lifecycle import trade_daily_amounts
@@ -17,6 +18,7 @@ from opentradeledger.adapters.base import (
 )
 from opentradeledger.adapters.hyperliquid.client import (
     _norm_hl_symbol,
+    standalone_perp_equity,
     normalize_hyperliquid_closed_trades,
     cached_hyperliquid_stock_pairs,
     resolve_hyperliquid_spot_market,
@@ -58,9 +60,10 @@ def extract_hyperliquid_spot_prices(store: "LedgerStore") -> dict[str, float]:
 
 
 def _compute_hl_principal(
-    ledger_updates: list[dict[str, Any]], user_addr: str,
+    ledger_updates: list[dict[str, Any]], user_addr: str, family_addresses: Collection[str] = (),
 ) -> tuple[float, bool, set[str]]:
     addr = (user_addr or "").strip().lower()
+    family = {value.strip().lower() for value in family_addresses if value}
     net = Decimal(0)
     has_inflow = False
     missing_values: set[str] = set()
@@ -75,10 +78,12 @@ def _compute_hl_principal(
             amount = abs(dec(delta.get("usdc")))
             if amount and not incoming:
                 amount += abs(dec(delta.get("fee")))
-        elif kind in {"internalTransfer", "subAccountTransfer", "spotTransfer"}:
+        elif kind in {"internalTransfer", "spotTransfer"}:
             dest = str(delta.get("destination") or "").strip().lower()
             source = str(delta.get("user") or "").strip().lower()
             if not addr or dest == source or addr not in {source, dest}:
+                continue
+            if (source if dest == addr else dest) in family:
                 continue
             incoming = dest == addr
             if kind == "spotTransfer":
@@ -146,7 +151,7 @@ def build_hyperliquid_venue_ledger(
 
     ch = snap.get("clearinghouse") if isinstance(snap.get("clearinghouse"), dict) else {}
     ms = ch.get("marginSummary") if isinstance(ch.get("marginSummary"), dict) else {}
-    perp_equity_usd = float(ms.get("accountValue") or 0.0)
+    perp_equity_usd = standalone_perp_equity(snap)
     withdrawable = ch.get("withdrawable")
     if withdrawable is None:
         withdrawable = ms.get("withdrawable")
@@ -208,9 +213,12 @@ def build_hyperliquid_venue_ledger(
         raw_spot_rows.append(("USDC", vault_equity_usd, vault_equity_usd, "VAULT"))
 
     equity_2dp = round(perp_equity_usd + spot_equity_usd + vault_equity_usd, 2)
+    family_addresses = verified_peers(store, "hyperliquid")
+    if snap.get("family_parent_uid"):
+        family_addresses.add(snap["family_parent_uid"])
     principal_usd, has_inflow, unpriced = _compute_hl_principal(
         snap.get("ledger_updates") or [],
-        str(snap.get("wallet_address") or ""),
+        str(snap.get("wallet_address") or ""), family_addresses,
     )
 
     open_positions: list[dict[str, Any]] = []
