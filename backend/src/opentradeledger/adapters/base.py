@@ -432,6 +432,10 @@ class BaseExchangeAdapter(ABC):
     fetch_family = None
     attach_peer_receipts = None
 
+    def prepare_family_rebate_context(self, store: "LedgerStore", account_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Provide receipt evidence for the visible accounts of this exchange only."""
+        return {}
+
     async def sync_with_subaccounts(self, client, store, *, now_s, force_full, identity):
         from opentradeledger.core.family_sync import sync_family
 

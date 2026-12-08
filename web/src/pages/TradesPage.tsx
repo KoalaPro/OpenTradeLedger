@@ -5,6 +5,7 @@ import { formatDisplayKpiValue } from '../components/KpiCard'
 import { SegmentedPills } from '../components/SegmentedPills'
 import { PositionTimeline, PartialSettlement, isScaleOutTrade, lifecycleStatus } from '../components/PositionTimeline'
 import { VenueBadge } from '../components/VenueBadge'
+import { TradeRebateDetails } from '../components/TradeRebateDetails'
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
@@ -89,7 +90,7 @@ function LegFeeCard({
           </span>
         </div>
         <div>
-          <span className="text-[var(--fg-3)]">{t('leg_rebate_disc')}</span>
+          <span className="text-[var(--fg-3)]">{t(leg.rebate_status === 'PENDING' ? 'rebate_estimated' : 'leg_rebate_disc')}</span>
           <span className={`sensitive ${!feeUnknown && leg.rebate_usd > 0 ? 'txt-pos' : 'text-[var(--fg-3)]'}`}>
             {feeUnknown
               ? '—'
@@ -735,6 +736,7 @@ export function TradesPage({
               const selectedHasBatches = selectedBatches.length > 1
               const stillHolding = Boolean(selected.position_events?.length && selected.position_events.at(-1)?.action !== 'CLOSE')
               const feeDec = selectedScaleOut ? 4 : 3
+              const pendingRebate = selected.rebate_status === 'PENDING' || (selected.pending_rebate_usd ?? 0) > 0
               return (
             <>
               <div
@@ -789,7 +791,7 @@ export function TradesPage({
                       {selected.net_pnl_known === false ? t('lifecycle_unknown') : formatDisplayKpiValue(cur.signedMoney(selected.net_pnl_usd))}
                     </div>
                     <div className="text-[12px] text-[var(--fg-3)] mt-0.5">
-                      {selected.rebate_status === 'PENDING' ? t('detail_net_pending') : t(stillHolding ? 'lifecycle_current_net' : 'detail_net_after_rebate')}
+                      {pendingRebate ? t('detail_net_pending') : t(stillHolding ? 'lifecycle_current_net' : 'detail_net_after_rebate')}
                     </div>
                   </div>
                 </div>
@@ -821,6 +823,7 @@ export function TradesPage({
                   />
                 </div>
 
+                <TradeRebateDetails trade={selected} />
                 <div data-testid="trade-settlement" className="pt-3.5 space-y-1.5 text-[12.5px] tabular-nums">
                   <div className="flex justify-between">
                     <span className="text-[var(--fg-2)]">{t('wf_gross_pnl')}</span>
@@ -855,7 +858,8 @@ export function TradesPage({
                     </div>
                   )}
                   <div className="flex justify-between pt-2 border-t border-[var(--border)] text-[13px] font-semibold">
-                    <span>{t(stillHolding ? 'lifecycle_current_net' : 'wf_final_net')}</span>
+                    <span>{t(pendingRebate ? 'detail_net_pending' : stillHolding ? 'lifecycle_current_net'
+                      : selected.total_rebate_usd > 0 || selected.rebate_attributions?.length ? 'detail_net_after_rebate' : 'wf_final_net')}</span>
                     <span className={`sensitive ${pnlTone(selected.net_pnl_known === false ? 0 : selected.net_pnl_usd)}`}>
                       {selected.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedMoney(selected.net_pnl_usd)}
                     </span>

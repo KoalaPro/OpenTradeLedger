@@ -655,6 +655,7 @@ def build_demo_dashboard(
         "calendar_days": calendar_days,
         "symbol_attribution": symbol_attribution,
         "fee_matrix": fee_matrix,
+        "unassigned_rebate_receipts": [],
         "goal": goal_info,
         "ai_review": default_ai,
         "extensions": {

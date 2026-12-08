@@ -1,4 +1,8 @@
-import type { DashboardData, DashboardWarningItem, ExchangeAdapterInfo } from './types'
+import type { DashboardData, DashboardWarningItem, ExchangeAdapterInfo, Locale, RebateAttribution } from './types'
+
+export function rebateRecipientLabel(record: RebateAttribution, locale: Locale) {
+  return (locale === 'en' && record.recipient_label_en) || record.recipient_label || record.recipient_account_id
+}
 
 export function normalizeZeroAfterRound(value: number, digits = 2): number {
   if (!Number.isFinite(value)) return 0

@@ -19,6 +19,7 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.binance.client import binance_stock_catalog
+from opentradeledger.adapters.binance.family_rebates import cash_key, distinct_rebate_income
 from opentradeledger.adapters.binance.equity_receipts import personal_equity_rows, stock_convert_rows
 from opentradeledger.adapters.binance.hk_stocks import hk_cash_activity, hk_holdings
 from opentradeledger.adapters.spot_trade_activity import spot_trade_cash_rows
@@ -166,6 +167,7 @@ def _build_binance_closed_records(
     binance_commission_rates: Mapping[str, Mapping[str, Any]] | None,
     journals: Mapping[str, Mapping[str, Any]],
     now_f: float,
+    account_id: str = "binance",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     px_by_day, dated_bnb = _build_bnb_price_lookup(binance_bnb_prices, binance_cashflows)
 
@@ -218,31 +220,40 @@ def _build_binance_closed_records(
         return None
 
     rebates_by_trade: dict[tuple[str, str], dict[str, Any]] = {}
-    all_rebate_rows: list[tuple[tuple[str, str], float, Decimal, Decimal, str, str]] = []
+    account_rebate_rates = defaultdict(Decimal)
+    all_rebate_rows = []
+    native_receipts = defaultdict(list)
     funding_by_sym: dict[str, list[tuple[int, float, Decimal]]] = defaultdict(list)
 
     for idx_inc, inc in enumerate(binance_income):
         inc_tp = str(inc.get("incomeType") or "").upper()
         sym_i = str(inc.get("symbol") or "").strip().upper()
-        asset_i = str(inc.get("asset") or "USDT").strip().upper()
+        asset_i = str(inc.get("asset") or "").strip().upper()
         amt_i = dec(inc.get("income"))
         ts_i = norm_sec(inc.get("time"))
         val_usd = (amt_i * _bnb_usd_at(ts_i, px_by_day, dated_bnb)) if asset_i == "BNB" else amt_i
 
         if inc_tp == "COMMISSION_REBATE" and amt_i > 0:
-            tid_i = str(inc.get("tradeId") or inc.get("info") or "").strip()
+            tid_i = str(inc.get("tradeId") or "").strip()
+            if not asset_i or ts_i <= 0:
+                continue
+            if asset_i not in {"USD", "USDT", "USDC", "BNB"}:
+                val_usd = Decimal("0")
             k_tr = (sym_i, tid_i)
             bnb_q = amt_i if asset_i == "BNB" else Decimal("0")
-            if tid_i:
+            if sym_i and tid_i:
+                native_receipts[k_tr].append((inc.get("_recipient_account_id", account_id), asset_i, amt_i))
                 slot = rebates_by_trade.setdefault(
                     k_tr,
                     {"rebate_usd": Decimal("0"), "rebate_bnb": Decimal("0"), "asset": asset_i, "time_sec": int(ts_i)},
                 )
+                if inc.get("_recipient_account_id", account_id) == account_id:
+                    account_rebate_rates[k_tr] += val_usd
                 slot["rebate_usd"] += val_usd
                 slot["rebate_bnb"] += bnb_q
                 if int(ts_i) > slot["time_sec"]:
                     slot["time_sec"] = int(ts_i)
-            all_rebate_rows.append((k_tr, ts_i, val_usd, bnb_q, sym_i, asset_i))
+            all_rebate_rows.append((k_tr, ts_i, val_usd, bnb_q, sym_i, asset_i, inc))
         elif inc_tp == "FUNDING_FEE" and amt_i != 0:
             funding_by_sym[sym_i].append((idx_inc, ts_i, val_usd))
 
@@ -251,7 +262,7 @@ def _build_binance_closed_records(
     for f_pre in binance_fills:
         sym_p = str(f_pre.get("symbol") or "").strip().upper()
         tid_p = str(f_pre.get("id") or "").strip()
-        if not sym_p or not tid_p or (sym_p, tid_p) not in rebates_by_trade:
+        if not sym_p or not tid_p or (sym_p, tid_p) not in account_rebate_rates:
             continue
         comm_p = abs(dec(f_pre.get("commission")))
         if comm_p <= 0:
@@ -263,7 +274,7 @@ def _build_binance_closed_records(
         fee_p_usd = (comm_p * _bnb_usd_at(ts_p, px_by_day, dated_bnb)) if ca_p == "BNB" else comm_p
         if fee_p_usd > 0:
             matched_fee_total_usd += fee_p_usd
-            matched_reb_total_usd += rebates_by_trade[(sym_p, tid_p)]["rebate_usd"]
+            matched_reb_total_usd += account_rebate_rates[(sym_p, tid_p)]
 
     bn_live_rebate_rate = (
         min(Decimal("0.95"), matched_reb_total_usd / matched_fee_total_usd)
@@ -341,6 +352,9 @@ def _build_binance_closed_records(
             "rpnl": rpnl_f,
             "has_rpnl": raw_f.get("realizedPnl") not in (None, ""),
             "execution_id": int(raw_f.get("id") or 0),
+            "receipt_key": (sym_u, tid_s),
+            "fill_qty": abs(dec(raw_f.get("qty"))),
+            "native_fee_credit": max(Decimal(0), -dec(raw_f.get("commission"))),
             "currency_priced": currency_priced,
             "event_fee_known": raw_f.get("commission") not in (None, "") and (
                 signed_commission == 0 or comm_asset in {"USD", "USDT", "USDC"} or (
@@ -541,6 +555,20 @@ def _build_binance_closed_records(
                 )
 
         all_it = entry_items + exit_items
+        amounts = defaultdict(Decimal)
+        for item in all_it:
+            fraction = item["qty"] / item["fill_qty"]
+            for recipient, currency, amount in native_receipts.get(item["receipt_key"], ()):
+                amounts[recipient, currency] += amount * fraction
+            if item["native_fee_credit"]:
+                amounts[account_id, item["fee_asset"]] += item["native_fee_credit"] * fraction
+        evidence = [
+            {"recipient_account_id": recipient, "source_basis": "receipt", "currency": currency, "amount": format(amount, "f")}
+            for (recipient, currency), amount in amounts.items()
+        ]
+        estimate = sum((i["pending_reb_usd"] for i in all_it), Decimal(0))
+        if estimate:
+            evidence.append({"source_basis": "unknown", "currency": "USD", "amount": format(estimate, "f")})
         for it in all_it:
             if it["bnb_qty"] > 0:
                 total_bnb_burned_qty += it["bnb_qty"]
@@ -590,6 +618,7 @@ def _build_binance_closed_records(
         records.append(
             {
                 "record_key": record_key,
+                "rebate_attributions": evidence,
                 "exchange": "BINANCE",
                 "exchange_zh": "币安",
                 "contract": contract,
@@ -746,36 +775,25 @@ def _build_binance_closed_records(
 
     unmatched_reb_usd = Decimal("0")
     unmatched_reb_by_sym: dict[str, Decimal] = defaultdict(Decimal)
-    unmatched_reb_items: list[dict[str, Any]] = []
     daily_extra_pnl: dict[str, Decimal] = defaultdict(Decimal)
     daily_unmatched_funding: dict[str, Decimal] = defaultdict(Decimal)
     earliest_bn_sec = 0.0
 
-    for k_tr, ts_r, r_usd, r_bnb, sym_r, asset_r in all_rebate_rows:
+    unassigned = []
+    for k_tr, ts_r, r_usd, r_bnb, sym_r, asset_r, income_row in all_rebate_rows:
         if ts_r > 0 and (earliest_bn_sec == 0.0 or ts_r < earliest_bn_sec):
             earliest_bn_sec = ts_r
         if k_tr[1] and k_tr in claimed_rebate_keys:
             continue
+        if not income_row.get("_linked_elsewhere"):
+            unassigned.append({"recipient_account_id": account_id, "source_basis": "unknown", "currency": asset_r,
+                               "amount": str(income_row["income"]), "time_ms": norm_ms(income_row["time"])})
         unmatched_reb_usd += r_usd
         total_bnb_rebate_qty += r_bnb
         if sym_r:
             unmatched_reb_by_sym[sym_r] += r_usd
         if ts_r > 0:
             daily_extra_pnl[fmt_bj(ts_r, "%Y-%m-%d")] += r_usd
-        unmatched_reb_items.append(
-            {
-                "symbol": sym_r,
-                "contract": normalize_contract_symbol(sym_r) if sym_r else "USDT",
-                "trade_id": k_tr[1],
-                "time_sec": int(ts_r),
-                "date_bj": fmt_bj(ts_r, "%Y-%m-%d") if ts_r > 0 else "",
-                "time_bj": fmt_bj(ts_r, "%m-%d %H:%M:%S") if ts_r > 0 else "—",
-                "datetime_bj": fmt_bj(ts_r, "%Y-%m-%d %H:%M:%S") if ts_r > 0 else "—",
-                "asset": asset_r,
-                "rebate_usd": r_usd,
-                "rebate_bnb": r_bnb,
-            }
-        )
 
     unmatched_fund_usd = Decimal("0")
     for sym_f, flist in funding_by_sym.items():
@@ -794,9 +812,9 @@ def _build_binance_closed_records(
             earliest_bn_sec = float(rec["open_time_sec"])
 
     bn_meta = {
+        "unassigned_rebate_receipts": unassigned,
         "unmatched_rebate_usd": unmatched_reb_usd,
         "unmatched_rebate_by_sym": dict(unmatched_reb_by_sym),
-        "unmatched_rebate_items": unmatched_reb_items,
         "unmatched_funding_usd": unmatched_fund_usd,
         "daily_extra_pnl": dict(daily_extra_pnl),
         "daily_unmatched_funding": dict(daily_unmatched_funding),
@@ -869,10 +887,7 @@ def _build_binance_copy_trading(
     bn_wallet_rows: Sequence[Mapping[str, Any]],
     binance_cashflows: Sequence[Mapping[str, Any]],
     binance_income: Sequence[Mapping[str, Any]],
-    unmatched_rebate_items: Sequence[Mapping[str, Any]],
-    bn_live_rebate_rate: Decimal,
     bn_spot_usdt_usd: Decimal,
-    meta: AdapterMeta,
 ) -> dict[str, Any]:
     empty_res: dict[str, Any] = {
         "has_copy_trading": False,
@@ -903,19 +918,6 @@ def _build_binance_copy_trading(
     live_copy_equity = dec(copy_w.get("balance")) if copy_w else Decimal("0")
     if not copy_wallet_active and live_copy_equity <= 0:
         return empty_res
-
-    funding_to_main_rows: list[tuple[float, Decimal, str]] = []
-    for cf in binance_cashflows:
-        if str(cf.get("cf_type") or "").upper() != "INTERNAL_TRANSFER":
-            continue
-        if str(cf.get("asset") or "").upper() != "USDT":
-            continue
-        if str(cf.get("tran_dir") or "").upper() == "FUNDING_MAIN":
-            ts_tr = norm_sec(cf.get("time_ms"))
-            amt_tr = abs(dec(cf.get("amount")))
-            if amt_tr > 0 and ts_tr > 0:
-                funding_to_main_rows.append((ts_tr, amt_tr, str(cf.get("tran_id") or cf.get("cf_key") or "")))
-    funding_to_main_rows.sort(key=lambda x: x[0])
 
     sf_events: list[tuple[float, str, Decimal, str]] = []
     for cf in binance_cashflows:
@@ -948,154 +950,28 @@ def _build_binance_copy_trading(
                 sf_events.append(
                     (ts_i, "MAIN_UMFUTURE" if val_i > 0 else "UMFUTURE_MAIN", -val_i, str(inc.get("tranId") or ""))
                 )
-    sf_events.sort(key=lambda x: x[0])
-
-    daily_rebates: dict[str, Decimal] = defaultdict(Decimal)
-    rebate_rows: list[dict[str, Any]] = []
-    reb_total_dec = Decimal("0")
-    for ur in sorted(unmatched_rebate_items, key=lambda x: int(x.get("time_sec") or 0), reverse=True):
-        r_usd = dec(ur.get("rebate_usd"))
-        est_f = (r_usd / bn_live_rebate_rate) if bn_live_rebate_rate > 0 else Decimal("0")
-        t_s = int(ur.get("time_sec") or 0)
-        c_norm = str(ur.get("contract") or "USDT")
-        d_bj = str(ur.get("date_bj") or "")
-        reb_total_dec += r_usd
-        if d_bj:
-            daily_rebates[d_bj] += r_usd
-        rebate_rows.append(
-            {
-                "venue_id": "binance",
-                "venue_name": meta.display_name,
-                "venue_name_zh": meta.display_name_zh,
-                "time_sec": t_s,
-                "time_str": str(ur.get("datetime_bj") or ur.get("time_bj") or "—"),
-                "destination": f"Binance UM Futures USDT · {c_norm}",
-                "destination_zh": f"币安合约 USDT · {c_norm}",
-                "est_gross_fee_usd": f2(est_f, 3),
-                "rebate_usd": f2(r_usd, 4),
-            }
-        )
-
-    transfers: list[dict[str, Any]] = []
-    invested_dec = Decimal("0")
-    redeemed_dec = Decimal("0")
-    used_fm_idx: set[int] = set()
-    settle_sec = 0.0
-    first_in_sec = 0.0
-
-    if unmatched_rebate_items:
-        first_reb_s = float(min(int(x["time_sec"]) for x in unmatched_rebate_items))
-        last_reb_s = float(max(int(x["time_sec"]) for x in unmatched_rebate_items))
-
-        redeem_ev: tuple[float, str, Decimal, str] | None = None
-        for ev in sf_events:
-            if ev[0] >= last_reb_s and ev[2] <= -Decimal("1") and ev[1] in ("MAIN_UMFUTURE", "WITHDRAW", "C2C_SELL"):
-                redeem_ev = ev
-                break
-        win_end_s = redeem_ev[0] if redeem_ev is not None else (last_reb_s + 86400.0)
-
-        win_evs = [ev for ev in sf_events if (first_reb_s - 86400.0) <= ev[0] <= win_end_s]
-        for idx_w, (ts_w, tp_w, delta_w, _) in enumerate(win_evs):
-            if delta_w < Decimal("1") or ts_w > (last_reb_s + 3600.0):
-                continue
-            if tp_w not in ("C2C_BUY", "DEPOSIT", "UMFUTURE_MAIN"):
-                continue
-            matched_pass_through = any(
-                ts_o >= ts_w
-                and ts_o < first_reb_s
-                and delta_o < 0
-                and abs(abs(delta_o) - delta_w) <= Decimal("0.5")
-                for ts_o, _, delta_o, _ in win_evs[idx_w + 1 :]
-            )
-            if matched_pass_through:
-                continue
-
-            eff_ts = ts_w
-            for fm_i, (fm_ts, fm_amt, _) in enumerate(funding_to_main_rows):
-                if fm_i in used_fm_idx:
-                    continue
-                if (ts_w - 120.0) <= fm_ts <= (ts_w + 7200.0) and abs(fm_amt - delta_w) <= Decimal("0.01"):
-                    used_fm_idx.add(fm_i)
-                    eff_ts = fm_ts
-                    break
-
-            is_first = invested_dec == 0
-            invested_dec += delta_w
-            if first_in_sec == 0.0 or eff_ts < first_in_sec:
-                first_in_sec = eff_ts
-            transfers.append(
-                {
-                    "venue_id": "binance",
-                    "venue_name": meta.display_name,
-                    "venue_name_zh": meta.display_name_zh,
-                    "time_sec": int(eff_ts),
-                    "time_str": fmt_bj(eff_ts, "%Y-%m-%d %H:%M"),
-                    "direction": "Transfer to Copy Pool (Spot -> Copy)" if is_first else "Top-up Copy Pool (Spot -> Copy)",
-                    "direction_zh": "划入跟单本金 (现货→跟单)" if is_first else "追加跟单本金 (现货→跟单)",
-                    "amount_usd": f2(delta_w, 2),
-                }
-            )
-
-        if redeem_ev is not None and live_copy_equity <= Decimal("0.01"):
-            r_ts, r_tp, r_delta, _ = redeem_ev
-            redeemed_dec = abs(r_delta)
-            settle_sec = r_ts
-            transfers.append(
-                {
-                    "venue_id": "binance",
-                    "venue_name": meta.display_name,
-                    "venue_name_zh": meta.display_name_zh,
-                    "time_sec": int(r_ts),
-                    "time_str": fmt_bj(r_ts, "%Y-%m-%d %H:%M"),
-                    "direction": "Copy Pool Redemption (Copy -> Futures)" if r_tp == "MAIN_UMFUTURE" else "Copy Pool Redemption (Copy -> Spot)",
-                    "direction_zh": "结清赎回转出 (跟单→合约)" if r_tp == "MAIN_UMFUTURE" else "结清赎回转出 (跟单→现货)",
-                    "amount_usd": f2(redeemed_dec, 2),
-                }
-            )
-
+    # An undifferentiated futures income receipt cannot establish a copy-wallet subscription or redemption.
+    invested = Decimal("0")
     if live_copy_equity > Decimal("0.01"):
-        after_s = settle_sec if settle_sec > 0 else 0.0
-        post_net = sum((ev[2] for ev in sf_events if ev[0] > after_s), Decimal("0"))
-        active_invested = max(Decimal("0"), post_net - bn_spot_usdt_usd)
-        if active_invested >= Decimal("1"):
-            invested_dec += active_invested
-
-    if invested_dec <= 0 and reb_total_dec <= 0 and live_copy_equity <= 0:
+        net_spot_flow = sum((ev[2] for ev in sf_events if ev[0] > 0), Decimal("0"))
+        estimated_investment = net_spot_flow - bn_spot_usdt_usd
+        if estimated_investment >= Decimal("1"):
+            invested = estimated_investment
+    if live_copy_equity <= 0 and invested <= 0:
         return empty_res
-
-    transfers.sort(key=lambda x: x["time_sec"], reverse=True)
-    book_pnl_dec = (redeemed_dec + live_copy_equity - invested_dec) if invested_dec > 0 else Decimal("0")
-    comb_pnl_dec = book_pnl_dec + reb_total_dec
-    is_active = live_copy_equity > Decimal("0.01")
-    end_s = settle_sec if settle_sec > 0 else (
-        float(max(int(x["time_sec"]) for x in unmatched_rebate_items)) if unmatched_rebate_items else first_in_sec
-    )
-    start_s = first_in_sec if first_in_sec > 0 else end_s
-    period_str = (
-        f"{fmt_bj(start_s, '%Y-%m-%d')} ~ {'至今' if is_active else fmt_bj(end_s, '%Y-%m-%d')}"
-        if start_s > 0
-        else ""
-    )
-
+    book_pnl = live_copy_equity - invested if invested else Decimal("0")
+    active = live_copy_equity > Decimal("0.01")
     return {
+        **empty_res,
         "has_copy_trading": True,
-        "status": "ACTIVE" if is_active else "SETTLED",
-        "status_zh": "跟单在途" if is_active else "已结清",
-        "period_zh": period_str,
-        "settle_date_bj": fmt_bj(end_s, "%Y-%m-%d") if end_s > 0 else "",
-        "total_invested_usd": f2(invested_dec, 2),
-        "redeemed_usd": f2(redeemed_dec, 2),
+        "status": "ACTIVE" if active else "SETTLED",
+        "status_zh": "跟单在途" if active else "已结清",
+        "total_invested_usd": f2(invested, 2),
         "current_equity_usd": f2(live_copy_equity, 2),
-        "book_pnl_usd": f2(book_pnl_dec, 2),
-        "rebate_count": len(rebate_rows),
-        "rebate_total_usd": f2(reb_total_dec, 2),
-        "combined_pnl_usd": f2(comb_pnl_dec, 2),
-        "transfers": transfers,
-        "rebates": rebate_rows,
-        "_raw_book_pnl": book_pnl_dec,
-        "_raw_rebate_total": reb_total_dec,
-        "_raw_combined_pnl": comb_pnl_dec,
-        "_daily_rebates": dict(daily_rebates),
+        "book_pnl_usd": f2(book_pnl, 2),
+        "combined_pnl_usd": f2(book_pnl, 2),
+        "_raw_book_pnl": book_pnl,
+        "_raw_combined_pnl": book_pnl,
     }
 
 
@@ -1310,7 +1186,7 @@ def build_binance_venue_ledger(
 ) -> VenueLedgerBundle | None:
     scope = store.venue_scope("binance")
     bn_lb = scope.get_kv("live_bundle", None)
-    binance_income = scope.load_records("income", desc=False)
+    binance_income = list(distinct_rebate_income(scope.load_records("income", desc=False)))
     binance_fills = scope.load_records("fills", desc=False)
     binance_orders = scope.load_records("orders", desc=True)
     binance_cashflows = scope.load_records("cashflows", desc=False)
@@ -1323,9 +1199,18 @@ def build_binance_venue_ledger(
     bn_bnb_prices = scope.get_kv("bnb_prices", {})
     bn_commission_rates = scope.get_kv("commission_rates", {})
 
-    bn_closed_records, bn_meta = _build_binance_closed_records(
+    account_id = getattr(store, "account_id", "binance")
+    family = getattr(store, "family_rebate_context", {})
+    suppressed = family.get("suppress_local_claim", set())
+    linked = family.get("linked_elsewhere", set())
+    if suppressed:
+        binance_income = [
+            {**row, "tradeId": "", "_linked_elsewhere": cash_key(row) in linked}
+            if row.get("incomeType") == "COMMISSION_REBATE" and cash_key(row) in suppressed else row for row in binance_income
+        ]
+    position_inputs = dict(
+        account_id=account_id,
         binance_fills=binance_fills,
-        binance_income=binance_income,
         binance_orders=binance_orders,
         binance_cashflows=binance_cashflows,
         binance_bnb_prices=bn_bnb_prices,
@@ -1333,6 +1218,8 @@ def build_binance_venue_ledger(
         journals=journals,
         now_f=now_s,
     )
+
+    bn_closed_records, bn_meta = _build_binance_closed_records(binance_income=binance_income, **position_inputs)
 
     stock_bundle, bn_spot_stk_val, bn_iso_stk_eq, bn_stock_net_usd = _build_binance_stock_section(bn_lb, meta, binance_cashflows)
 
@@ -1384,14 +1271,11 @@ def build_binance_venue_ledger(
         bn_wallet_rows=bn_wallet_rows,
         binance_cashflows=binance_cashflows,
         binance_income=binance_income,
-        unmatched_rebate_items=bn_meta["unmatched_rebate_items"],
-        bn_live_rebate_rate=bn_meta["live_rebate_rate"],
         bn_spot_usdt_usd=bn_spot_usdt_usd,
-        meta=meta,
     )
     has_bn_copy = bool(bn_copy["has_copy_trading"])
-    bn_non_copy_unmatched_reb_usd = Decimal("0") if has_bn_copy else bn_meta["unmatched_rebate_usd"]
-    bn_non_copy_unmatched_by_sym = {} if has_bn_copy else bn_meta["unmatched_rebate_by_sym"]
+    bn_non_copy_unmatched_reb_usd = bn_meta["unmatched_rebate_usd"]
+    bn_non_copy_unmatched_by_sym = bn_meta["unmatched_rebate_by_sym"]
 
     # BNB live discount %
     bn_bnb_paid_fees = Decimal("0")
@@ -1426,6 +1310,11 @@ def build_binance_venue_ledger(
     bn_early_adj_usd = bn_raw_adj_usd if has_bn_early_adj else Decimal("0")
     bn_small_adj_usd = Decimal("0") if has_bn_early_adj else bn_raw_adj_usd
 
+    # A separately credited execution changes trade economics; each wallet keeps its own dated cash flow.
+    execution_records = bn_closed_records
+    if family.get("incoming"):
+        execution_records, _ = _build_binance_closed_records(
+            binance_income=[*binance_income, *family["incoming"]], **position_inputs)
     public_trades = [
         normalize_internal_record_to_public_trade(
             r,
@@ -1434,8 +1323,11 @@ def build_binance_venue_ledger(
             venue_name_zh=meta.display_name_zh,
             color_token=meta.color_token,
         )
-        for r in bn_closed_records
+        for r in execution_records
     ]
+    for trade, record in zip(public_trades, execution_records, strict=True):
+        if record["rebate_attributions"]:
+            trade["rebate_attributions"] = record["rebate_attributions"]
     stock_bundle.perpetuals = build_venue_stock_perpetuals(
         public_trades,
         venue_id="binance",
@@ -1572,7 +1464,7 @@ def build_binance_venue_ledger(
             daily_pnl[day] += amount
             daily_comp[day]["binance_futures"] += amount
     if has_bn_copy:
-        for d_uf, v_uf in bn_meta["daily_unmatched_funding"].items():
+        for d_uf, v_uf in bn_meta["daily_extra_pnl"].items():
             daily_pnl[d_uf] += v_uf
             daily_comp[d_uf]["binance_futures"] += v_uf
         for d_cr, v_cr in bn_copy["_daily_rebates"].items():
@@ -1681,7 +1573,8 @@ def build_binance_venue_ledger(
             rebates=bn_copy["rebates"] if has_bn_copy else [],
         ),
         stocks=stock_bundle,
-        fee_context={"live_rebate_rate": bn_meta["live_rebate_rate"]},
+        fee_context={"live_rebate_rate": bn_meta["live_rebate_rate"], "_native_rebate_evidence": True,
+                     "unassigned_rebate_receipts": bn_meta["unassigned_rebate_receipts"]},
     )
 
 

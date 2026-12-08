@@ -7,6 +7,8 @@ import { SimpleMarkdown } from '../components/SimpleMarkdown'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
+import { formatExecutionFee } from '../lib/executionFee'
+import { beijingDateTime, rebateRecipientLabel } from '../lib/format'
 import type { DashboardData, UserSettings, VenueFeeRow } from '../lib/types'
 
 function FeeRateCell({ row, side }: { row: VenueFeeRow; side: 'maker' | 'taker' }) {
@@ -205,7 +207,7 @@ export function FeesAiPage({
                   <td className="text-right whitespace-nowrap sensitive">
                     {row.rebate_usd > 0 ? (
                       <span className="txt-pos">
-                        +{cur.money(row.rebate_usd)}{row.total_fee_known !== false && row.gross_fee_usd > 0 && ` (${row.rebate_pct.toFixed(1)}%)`}
+                        {formatExecutionFee(cur, row.rebate_usd, 2)}{row.total_fee_known !== false && row.gross_fee_usd > 0 && ` (${row.rebate_pct.toFixed(1)}%)`}
                       </span>
                     ) : (
                       <span className="text-[var(--fg-3)]">—</span>
@@ -222,6 +224,45 @@ export function FeesAiPage({
           </table>
         </div>
       </section>
+
+      {!!data.unassigned_rebate_receipts?.length && (
+        <details className="otl-chapter px-5">
+          <summary className="cursor-pointer text-[14px] font-semibold">
+            <span>{t('rebate_unassigned')}</span>
+            <span className="ml-2 text-[var(--fg-3)]">({data.unassigned_rebate_receipts.length})</span>
+          </summary>
+          <p className="my-2 text-[12px] text-[var(--fg-2)]">{t('rebate_unassigned_hint')}</p>
+          <div className="overflow-auto max-h-80">
+            <table aria-label={t('rebate_unassigned')} className="otl-table otl-rebate-receipts">
+              <thead className="max-sm:sr-only">
+                <tr>
+                  <th scope="col">{t('rebate_credit_time')} (UTC+8)</th>
+                  <th scope="col">{t('rebate_recipient')}</th>
+                  <th scope="col" className="text-right">{t('rebate_credit_amount')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.unassigned_rebate_receipts.map((row, i) => (
+                  <tr key={i}>
+                    <td>
+                      <span aria-hidden="true" className="sm:hidden">{t('rebate_credit_time')} (UTC+8)</span>
+                      <span className="tabular-nums">{row.time_ms > 0 ? beijingDateTime(row.time_ms) : '—'}</span>
+                    </td>
+                    <td>
+                      <span aria-hidden="true" className="sm:hidden">{t('rebate_recipient')}</span>
+                      <span className="sensitive">{rebateRecipientLabel(row, locale) || t('rebate_recipient_unknown')}</span>
+                    </td>
+                    <td className="text-right tabular-nums">
+                      <span aria-hidden="true" className="sm:hidden">{t('rebate_credit_amount')}</span>
+                      <span className="sensitive">{row.amount} {row.currency}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
 
       {/* Editorial AI & Actuarial Review Chapter */}
       <section className="py-6 px-5 space-y-5">

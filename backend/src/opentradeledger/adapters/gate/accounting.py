@@ -20,6 +20,7 @@ from opentradeledger.adapters.gate.stock_flows import (
 from opentradeledger.adapters.gate.stock_markets import deal_key, deal_metadata, holding, order_id, quote_and_rate, receipt_market, receipt_unit
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind, is_subaccount_transfer
 from opentradeledger.adapters.gate.subaccounts import _uid as gate_uid
+from opentradeledger.adapters.gate.family_rebates import account_uids, prepare_gate_family_rebate_context
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import (
@@ -609,16 +610,39 @@ def build_gate_venue_ledger(
     contract_specs = scope.get_kv("contract_specs", {}) or {}
     eod_snapshots = scope.load_records("eod_snapshots", desc=False)
 
-    account_uid = gate_uid(scope.get_kv("account_uid"))
-    for field, key in (("account_detail", "user_id"), ("unified", "user_id"), ("futures_account", "user")):
-        if account_uid:
-            break
-        account = live_bundle.get(field)
-        if isinstance(account, Mapping):
-            account_uid = gate_uid(account.get(key))
-    paired_rebates, unmatched_fut_rebates, maker_reb_rate, taker_reb_rate = pair_futures_trades_with_rebates(
-        futures_trades, partner_rebates, account_uid=account_uid,
-    )
+    recipient_account = getattr(store, "account_id", "gate")
+    rebate_context = getattr(store, "family_rebate_context", {})
+    has_wallet_rebates = any(r.get("type") == "pu_rebate" for r in spot_account_book)
+    if not rebate_context and has_wallet_rebates:
+        rebate_context = prepare_gate_family_rebate_context(store, [recipient_account]).get(recipient_account, {})
+    if rebate_context:
+        paired_rebates = dict(rebate_context["paired"])
+        # Only a confirmed receipt settles a fee. Cross-account attribution alone
+        # does not establish a pending rebate rate for the source wallet.
+        historical_rates = {}
+        for role in ("maker", "taker"):
+            own = [m for m in paired_rebates.values() if m["role"] == role
+                   and m["attribution"]["recipient_account_id"] == recipient_account]
+            if own:
+                historical_rates[role] = sum(m["rebate_usd"] for m in own) / sum(m["fee"] for m in own)
+        maker_reb_rate = historical_rates.get("maker", Decimal(0))
+        taker_reb_rate = historical_rates.get("taker", Decimal(0))
+    else:
+        paired_rebates = {}
+        maker_reb_rate = taker_reb_rate = Decimal(0)
+    if not has_wallet_rebates and partner_rebates:
+        # Preserve existing figures for local archives predating wallet collection.
+        # These estimates have no credited recipient and may not consume peer cash.
+        identities = account_uids(scope)
+        peer_receipts = rebate_context.get("peer_receipts", set())
+        archive = [r for r in partner_rebates if (norm_ms(r.get("commission_time")),
+                   dec(r.get("commission_amount"))) not in peer_receipts]
+        if len(identities) <= 1:
+            legacy, _, maker_reb_rate, taker_reb_rate = pair_futures_trades_with_rebates(
+                futures_trades, archive, account_uid=next(iter(identities), ""),
+            )
+            for fill_id, estimate in legacy.items():
+                paired_rebates.setdefault(fill_id, estimate)
     order_map: dict[str, Mapping[str, Any]] = {
         str(o.get("id")): o for o in futures_orders if o.get("id")
     }
@@ -741,17 +765,22 @@ def build_gate_venue_ledger(
                     (norm_ms(paired_rebates[k]["commission_time"]), dec(paired_rebates[k]["rebate_usd"]) * share)
                     for k, _, share in (*en_fills_w, *ex_fills_w) if k in paired_rebates
                 ]),
-                "gross_pnl_usd": f2(g_pnl, 4),
-                "funding_pnl_usd": f2(f_pnl, 4),
+                "rebate_attributions": [
+                    {**paired_rebates[k].get("attribution", {"source_basis": "unknown", "currency": "USDT"}),
+                     "amount": format(paired_rebates[k]["rebate_usd"] * share, "f")}
+                    for k, _, share in (*en_fills_w, *ex_fills_w) if k in paired_rebates
+                ],
+                "gross_pnl_usd": float(g_pnl),
+                "funding_pnl_usd": float(f_pnl),
                 "total_fee_usd": float(total_fee),
                 "settled_rebate_usd": float(settled_reb),
                 "pending_rebate_usd": float(pending_reb),
                 "net_fee_usd": float(total_fee - eff_reb),
                 "effective_rebate_pct": f2(eff_reb_pct, 2),
                 "rebate_state": rebate_state,
-                "gate_book_pnl_usd": f2(b_pnl, 4),
-                "realized_net_pnl_usd": f2(realized_net, 4),
-                "expected_net_pnl_usd": f2(expected_net, 4),
+                "gate_book_pnl_usd": float(b_pnl),
+                "realized_net_pnl_usd": float(realized_net),
+                "expected_net_pnl_usd": float(expected_net),
                 "tags": list(j_entry.get("tags") or []),
                 "note": str(j_entry.get("note") or ""),
             }
@@ -975,6 +1004,16 @@ def build_gate_venue_ledger(
         for r in internal_records
     ]
 
+    for trade, raw in zip(public_trades, internal_records, strict=True):
+        if "gate_book_pnl_usd" in raw:
+            trade.update(
+                gross_pnl_usd=raw["gross_pnl_usd"], funding_pnl_usd=raw["funding_pnl_usd"],
+                book_pnl_usd=raw["gate_book_pnl_usd"], net_pnl_usd=raw["expected_net_pnl_usd"],
+                realized_net_pnl_usd=raw["realized_net_pnl_usd"],
+            )
+        if raw.get("rebate_attributions"):
+            trade["rebate_attributions"] = raw["rebate_attributions"]
+
     # Live balances & open positions
     wt = live_bundle.get("wallet_total") or {}
     wt_total = wt.get("total") if isinstance(wt, Mapping) else None
@@ -1094,7 +1133,6 @@ def build_gate_venue_ledger(
     }
     copy_transfers: list[dict[str, Any]] = []
     net_copy_principal = Decimal("0")
-    earliest_copy_sec: float | None = None
     for sb_row in spot_account_book:
         tp = str(sb_row.get("type") or "")
         if tp in copy_labels and str(sb_row.get("currency") or "").upper() == "USDT":
@@ -1104,8 +1142,6 @@ def build_gate_venue_ledger(
             ts_s = norm_sec(sb_row.get("time"))
             if tp in ("fct_out", "fct_in", "fct_refund"):
                 net_copy_principal += -chg
-            if earliest_copy_sec is None or ts_s < earliest_copy_sec:
-                earliest_copy_sec = ts_s
             dir_en, dir_zh = copy_labels[tp]
             copy_transfers.append(
                 {
@@ -1121,49 +1157,10 @@ def build_gate_venue_ledger(
             )
     copy_transfers.sort(key=lambda x: x["time_sec"], reverse=True)
 
-    pu_rebate_entries = [
-        {
-            "id": str(sb_row.get("id") or ""),
-            "sec": norm_sec(sb_row.get("time")),
-            "change": dec(sb_row.get("change")),
-        }
-        for sb_row in spot_account_book
-        if str(sb_row.get("type") or "") == "pu_rebate" and str(sb_row.get("currency") or "").upper() == "USDT"
-    ]
-    used_pu_ids: set[str] = set()
-    copy_rebates: list[dict[str, Any]] = []
-    other_unmatched_rebate_usd = Decimal("0")
-    for ur in sorted(unmatched_fut_rebates, key=lambda x: int(norm_sec(x.get("commission_time"))), reverse=True):
-        ct = int(norm_sec(ur.get("commission_time")))
-        amt = dec(ur.get("commission_amount"))
-        if earliest_copy_sec is not None and ct >= (earliest_copy_sec - 300):
-            for pu in pu_rebate_entries:
-                if pu["id"] and pu["id"] in used_pu_ids:
-                    continue
-                if abs(pu["change"] - amt) <= Decimal("1e-8") and abs(pu["sec"] - float(ct)) <= 10.0:
-                    if pu["id"]:
-                        used_pu_ids.add(pu["id"])
-                    break
-            copy_rebates.append(
-                {
-                    "venue_id": "gate",
-                    "venue_name": meta.display_name,
-                    "venue_name_zh": meta.display_name_zh,
-                    "time_sec": ct,
-                    "time_str": fmt_bj(ct, "%m-%d %H:%M:%S"),
-                    "destination": "Unified Account USDT (pu_rebate)",
-                    "destination_zh": "统一账户 USDT (pu_rebate)",
-                    "est_gross_fee_usd": f2(amt / taker_reb_rate, 3) if taker_reb_rate > 0 else 0.0,
-                    "rebate_usd": f2(amt, 4),
-                }
-            )
-        else:
-            other_unmatched_rebate_usd += amt
-
-    copy_reb_total = sum((dec(x["rebate_usd"]) for x in copy_rebates), Decimal("0"))
+    # Copy-pool transfers establish principal. Neither these nor a generic
+    # FUTURES partner commission identify a copy-trading execution.
     copy_book_pnl = (quant_equity_usd - net_copy_principal) if net_copy_principal > 0 else Decimal("0")
-    copy_combined_pnl = copy_book_pnl + copy_reb_total
-    has_gate_copy = bool(net_copy_principal > 0 or copy_rebates or quant_equity_usd > 0)
+    has_gate_copy = bool(net_copy_principal > 0 or quant_equity_usd > 0)
     gate_copy_platform = (
         {
             "venue_id": "gate",
@@ -1174,9 +1171,9 @@ def build_gate_venue_ledger(
             "invested_usd": f2(net_copy_principal, 2),
             "equity_usd": f2(quant_equity_usd, 2),
             "book_pnl_usd": f2(copy_book_pnl, 2),
-            "rebate_usd": f2(copy_reb_total, 2),
-            "combined_pnl_usd": f2(copy_combined_pnl, 2),
-            "rebate_count": len(copy_rebates),
+            "rebate_usd": 0.0,
+            "combined_pnl_usd": f2(copy_book_pnl, 2),
+            "rebate_count": 0,
         }
         if has_gate_copy
         else None
@@ -1327,10 +1324,14 @@ def build_gate_venue_ledger(
             )
 
     gate_manual_book_usd = sum((dec(r["gate_book_pnl_usd"]) for r in internal_records), Decimal("0")) + gate_open_upl
-    gate_manual_settled_reb_usd = sum((dec(r["settled_rebate_usd"]) for r in internal_records), Decimal("0"))
+    wallet_receipts = rebate_context.get("cash", [])
+    if rebate_context:
+        gate_manual_settled_reb_usd = sum((r["amount"] for r in wallet_receipts if r["own_fill"]), Decimal(0))
+    else:
+        gate_manual_settled_reb_usd = sum((dec(r["settled_rebate_usd"]) for r in internal_records), Decimal(0))
     gate_manual_net_usd = gate_manual_book_usd + gate_manual_settled_reb_usd
+    other_rebates_received = sum((r["amount"] for r in wallet_receipts if not r["own_fill"]), Decimal(0))
 
-    copy_all_net_usd = copy_combined_pnl + other_unmatched_rebate_usd
     gate_real_stock_net_usd = (launchpad_net_usdt + stock_equity_usd) if has_launchpad_flow else dec(stk_assets.get("position_pnl"))
     gate_stock_net_usd = gate_real_stock_net_usd + gate_spot_stk_net
     earn_all_usd = earn_ledger_usdt + finance_equity_usd
@@ -1370,7 +1371,7 @@ def build_gate_venue_ledger(
     if use_equity_and_flows:
         gate_only_net_pnl_usd = gate_total_equity_usd - gate_net_principal_usd - internal_net
         fx_and_voucher_adj_usd = gate_only_net_pnl_usd - (
-            gate_manual_net_usd + copy_all_net_usd + gate_stock_net_usd + earn_all_usd + non_usdt_tokens_usd
+            gate_manual_net_usd + other_rebates_received + copy_book_pnl + gate_stock_net_usd + earn_all_usd + non_usdt_tokens_usd
         )
     else:
         pv_dnw = dec(
@@ -1380,7 +1381,7 @@ def build_gate_venue_ledger(
         # The futures wallet deposit may be the other leg of unverified sub-account funding.
         fx_and_voucher_adj_usd = cv_net_usdt + (0 if incomplete_internal_basis else pv_dnw)
         gate_only_net_pnl_usd = (
-            gate_manual_net_usd + copy_all_net_usd + gate_stock_net_usd + earn_all_usd + non_usdt_tokens_usd + fx_and_voucher_adj_usd
+            gate_manual_net_usd + other_rebates_received + copy_book_pnl + gate_stock_net_usd + earn_all_usd + non_usdt_tokens_usd + fx_and_voucher_adj_usd
         )
 
     eq_2dp = f2(gate_total_equity_usd, 2)
@@ -1399,8 +1400,8 @@ def build_gate_venue_ledger(
             "key": "copy_trading",
             "title_zh": "Gate 实盘跟单综合净赚",
             "label_zh": "Gate 实盘跟单综合净赚",
-            "detail_zh": f"跟单池浮盈 {copy_book_pnl:+.2f} U + 返佣直退统一账户 +{(copy_reb_total + other_unmatched_rebate_usd):.2f} U",
-            "amount_usd": f2(copy_all_net_usd, 2),
+            "detail_zh": f"跟单池浮盈 {copy_book_pnl:+.2f} U",
+            "amount_usd": f2(copy_book_pnl, 2),
         },
         {
             "key": "stock",
@@ -1435,6 +1436,14 @@ def build_gate_venue_ledger(
             "amount_usd": f2(fx_and_voucher_adj_usd, 2),
         },
     ]
+    if other_rebates_received:
+        # The final FX/voucher component absorbs the cent rounding residual.
+        reconcile_streams.insert(-1, {
+            "key": "gate_rebate_receipts", "title_zh": "Gate 钱包实收合伙人返佣", "label_zh": "Gate 钱包实收合伙人返佣",
+            "detail_zh": "钱包已入账，包含其他账户成交产生及来源待确认的佣金",
+            "label": "Gate Partner Rebates Received", "detail": "Wallet credits from linked accounts or unassigned sources",
+            "amount_usd": f2(other_rebates_received, 2),
+        })
     reconcile_streams = clamp_reconcile_streams_to_target(
         reconcile_streams,
         pnl_2dp,
@@ -1459,7 +1468,6 @@ def build_gate_venue_ledger(
         ccy_d = str(sb_row.get("currency") or "").strip().upper()
         tp = str(sb_row.get("type") or "")
         cd = str(sb_row.get("code") or "")
-        rid = str(sb_row.get("id") or "")
         chg = dec(sb_row.get("change"))
         ts_sb = norm_sec(sb_row.get("time"))
         if ts_sb <= 0:
@@ -1478,12 +1486,6 @@ def build_gate_venue_ledger(
         elif tp in ("spot_settle_in", "spot_settle_out"):
             daily_realized_ledger[day_sb] += chg
             daily_comp_realized[day_sb]["manual_futures"] += chg
-        elif tp == "pu_rebate":
-            daily_realized_ledger[day_sb] += chg
-            if rid and rid in used_pu_ids:
-                daily_comp_realized[day_sb]["copy_trading"] += chg
-            else:
-                daily_comp_realized[day_sb]["manual_futures"] += chg
         elif cd in ("688", "150349"):
             daily_realized_ledger[day_sb] += chg
             daily_comp_realized[day_sb]["earn"] += chg
@@ -1504,10 +1506,18 @@ def build_gate_venue_ledger(
             daily_comp_realized[day_sb]["fx_voucher_adj"] += fx_diff
             fx_pending_run = Decimal("0")
 
+    for receipt in wallet_receipts:
+        day = fmt_bj(norm_sec(receipt["time_ms"]), "%Y-%m-%d")
+        daily_realized_ledger[day] += receipt["amount"]
+        key = "manual_futures" if receipt["own_fill"] else "gate_rebate_receipts"
+        daily_comp_realized[day][key] += receipt["amount"]
+
     if not has_spot_settle:
         for rec in internal_records:
-            m_val = dec(rec["gate_book_pnl_usd"]) + dec(rec["settled_rebate_usd"])
-            for day, amount in trade_daily_amounts(rec, m_val).items():
+            m_val = dec(rec["gate_book_pnl_usd"])
+            if not rebate_context:
+                m_val += dec(rec["settled_rebate_usd"])
+            for day, amount in trade_daily_amounts(rec, m_val, include_rebates=not rebate_context).items():
                 daily_realized_ledger[day] += amount
                 daily_comp_realized[day]["manual_futures"] += amount
 
@@ -1580,7 +1590,8 @@ def build_gate_venue_ledger(
     if anchor_day == today_bj_str or len(snap_days) <= 1:
         anchor_targets = {
             "manual_futures": gate_manual_net_usd,
-            "copy_trading": copy_all_net_usd,
+            "copy_trading": copy_book_pnl,
+            "gate_rebate_receipts": other_rebates_received,
             "stock": gate_stock_net_usd,
             "earn": earn_all_usd,
             "airdrop_tokens": non_usdt_tokens_usd,
@@ -1588,15 +1599,15 @@ def build_gate_venue_ledger(
     else:
         a_snap = eod_snap_by_day[anchor_day]
         copy_prin_anchor = sum((v for d_k, v in daily_copy_prin_flow.items() if d_k <= anchor_day), Decimal("0"))
-        copy_reb_anchor = sum(
-            (daily_comp_realized[d_k]["copy_trading"] for d_k in daily_comp_realized if d_k <= anchor_day), Decimal("0")
-        ) + other_unmatched_rebate_usd
         lp_anchor = sum((v for d_k, v in daily_lp_flow.items() if d_k <= anchor_day), Decimal("0"))
         anchor_targets = {
             "manual_futures": sum(
                 (daily_comp_realized[d_k]["manual_futures"] for d_k in daily_comp_realized if d_k <= anchor_day), Decimal("0")
             ),
-            "copy_trading": ((a_snap["quant"] - copy_prin_anchor) if copy_prin_anchor > 0 else Decimal("0")) + copy_reb_anchor,
+            "copy_trading": (a_snap["quant"] - copy_prin_anchor) if copy_prin_anchor > 0 else Decimal("0"),
+            "gate_rebate_receipts": sum(
+                daily_comp_realized[day]["gate_rebate_receipts"] for day in daily_comp_realized if day <= anchor_day
+            ),
             "stock": (lp_anchor + a_snap["stock"]) if has_launchpad_flow else Decimal("0"),
             "earn": sum(
                 (daily_comp_realized[d_k]["earn"] for d_k in daily_comp_realized if d_k <= anchor_day), Decimal("0")
@@ -1621,13 +1632,8 @@ def build_gate_venue_ledger(
                 whole_daily_pnl[gate_first_day] += gap_c
                 daily_comp[gate_first_day]["manual_futures"] += gap_c
         elif c_k == "copy_trading":
-            if other_unmatched_rebate_usd != 0:
-                whole_daily_pnl[gate_first_day] += other_unmatched_rebate_usd
-                daily_comp[gate_first_day]["copy_trading"] += other_unmatched_rebate_usd
-            rem_cp = gap_c - other_unmatched_rebate_usd
-            if rem_cp != 0:
-                whole_daily_pnl[copy_origin_day] += rem_cp
-                daily_comp[copy_origin_day]["copy_trading"] += rem_cp
+            whole_daily_pnl[copy_origin_day] += gap_c
+            daily_comp[copy_origin_day]["copy_trading"] += gap_c
         elif c_k == "stock":
             whole_daily_pnl[stock_origin_day] += gap_c
             daily_comp[stock_origin_day]["stock"] += gap_c
@@ -1658,15 +1664,16 @@ def build_gate_venue_ledger(
             (daily_comp_realized[d_k]["earn"] for d_k in daily_comp_realized if prev_d < d_k <= cur_d), Decimal("0")
         )
         c_prin_between = sum((v for d_k, v in daily_copy_prin_flow.items() if prev_d < d_k <= cur_d), Decimal("0"))
-        c_reb_between = sum(
-            (daily_comp_realized[d_k]["copy_trading"] for d_k in daily_comp_realized if prev_d < d_k <= cur_d), Decimal("0")
+        wallet_reb_between = sum(
+            (daily_comp_realized[d_k]["gate_rebate_receipts"] for d_k in daily_comp_realized if prev_d < d_k <= cur_d), Decimal("0")
         )
         lp_between = sum((v for d_k, v in daily_lp_flow.items() if prev_d < d_k <= cur_d), Decimal("0"))
 
         daily_comp[cur_d]["manual_futures"] = m_between
         daily_comp[cur_d]["copy_trading"] = (
-            eod_snap_by_day[cur_d]["quant"] - eod_snap_by_day[prev_d]["quant"] - c_prin_between + c_reb_between
+            eod_snap_by_day[cur_d]["quant"] - eod_snap_by_day[prev_d]["quant"] - c_prin_between
         )
+        daily_comp[cur_d]["gate_rebate_receipts"] = wallet_reb_between
         daily_comp[cur_d]["stock"] = (
             eod_snap_by_day[cur_d]["stock"]
             - eod_snap_by_day[prev_d]["stock"]
@@ -1676,7 +1683,7 @@ def build_gate_venue_ledger(
         daily_comp[cur_d]["earn"] = e_between
         daily_comp[cur_d]["airdrop_tokens"] = Decimal("0")
         daily_comp[cur_d]["fx_voucher_adj"] = whole_daily_pnl[cur_d] - sum(
-            (daily_comp[cur_d][k] for k in ("manual_futures", "copy_trading", "stock", "earn", "airdrop_tokens")),
+            (daily_comp[cur_d][k] for k in ("manual_futures", "gate_rebate_receipts", "copy_trading", "stock", "earn", "airdrop_tokens")),
             Decimal("0"),
         )
 
@@ -1758,14 +1765,15 @@ def build_gate_venue_ledger(
             invested_usd=f2(net_copy_principal, 2) if has_gate_copy else 0.0,
             active_equity_usd=f2(quant_equity_usd, 2) if has_gate_copy else 0.0,
             book_pnl_usd=f2(copy_book_pnl, 2) if has_gate_copy else 0.0,
-            rebate_usd=f2(copy_reb_total, 2) if has_gate_copy else 0.0,
-            combined_pnl_usd=f2(copy_combined_pnl, 2) if has_gate_copy else 0.0,
+            rebate_usd=0.0,
+            combined_pnl_usd=f2(copy_book_pnl, 2) if has_gate_copy else 0.0,
             platform=gate_copy_platform,
             transfers=copy_transfers if has_gate_copy else [],
-            rebates=copy_rebates if has_gate_copy else [],
+            rebates=[],
         ),
         stocks=stock_bundle,
         fee_context={
+            "unassigned_rebate_receipts": rebate_context.get("unassigned_rebate_receipts", []),
             "maker_reb_rate": maker_reb_rate,
             "taker_reb_rate": taker_reb_rate,
         },
@@ -1790,10 +1798,10 @@ def build_gate_fee_matrix_row(
     g_eff_t_not = g["t_not"] if g["t_not"] > 0 else (g["t_fee"] / Decimal("0.0005") if g["t_fee"] > 0 else Decimal("0"))
     g_savings = max(Decimal("0"), g["t_net"] - (g_eff_t_not * g_m_net_rate))
 
-    gross = f2(g["g_fee"], 2)
-    reb = f2(g["tot_reb"], 2)
-    net_fee = round(max(0.0, f2(g["tot_net"], 2)), 2)
-    reb_pct = round((reb / gross) * 100.0, 1) if gross > 0 else f2(taker_reb_rate * Decimal("100"), 1)
+    gross = float(g["g_fee"])
+    reb = float(g["tot_reb"])
+    net_fee = float(max(Decimal(0), g["tot_net"]))
+    reb_pct = f2(g["tot_reb"] / g["g_fee"] * 100, 1) if gross > 0 else f2(taker_reb_rate * 100, 1)
     blended_gross_bps = (g["g_fee"] / g["tot_not"] * Decimal("10000")) if g["tot_not"] > 0 else Decimal("0")
     blended_net_bps = (max(Decimal("0"), g["tot_net"]) / g["tot_not"] * Decimal("10000")) if g["tot_not"] > 0 else Decimal("0")
 

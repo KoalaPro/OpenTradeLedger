@@ -26,6 +26,7 @@ from opentradeledger.core.account_partition import (
 )
 from opentradeledger.core.ai_reviewer import build_zero_trade_texts, reconcile_review_transmission
 from opentradeledger.core.demo_provider import build_demo_dashboard
+from opentradeledger.core.rebate_evidence import annotate_rebate_recipients
 from opentradeledger.core.position_lifecycle import exit_counts_by_day, trade_daily_amounts
 from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
@@ -45,6 +46,7 @@ _CN_NUMS = (
 _EN_RECONCILE_TITLE_BY_KEY: dict[str, str] = {
     "futures_net": "Futures Realized Net PnL (incl. Rebates & Funding)",
     "manual_futures": "Gate Manual Futures Net PnL",
+    "gate_rebate_receipts": "Gate Partner Rebates Received",
     "easicoin_futures": "EasiCoin Futures Net PnL",
     "easicoin_stock": "EasiCoin Tokenized Stocks Net PnL",
     "easicoin_tokens_adj": "EasiCoin Bonus Tokens & Settlement Adj.",
@@ -243,6 +245,14 @@ def _format_numbered_reconcile_items(
         prev_sum = round(sum(float(x["amount_usd"]) for x in numbered[:-1]), 2)
         numbered[-1]["amount_usd"] = round(round(target_total_2dp, 2) - prev_sum, 2)
     return numbered
+
+
+def _set_receipt_account_label(row, names):
+    labels = names.get(row.get("recipient_account_id"))
+    if labels:
+        row["recipient_label"] = labels[0]
+        if labels[1] != labels[0]:
+            row["recipient_label_en"] = labels[1]
 
 
 def _trade_matches_range(close_time_ms: int, close_date: str, range_key: str, now_s: float) -> bool:
@@ -630,6 +640,20 @@ class LedgerService:
             if adapter.attach_peer_receipts and acct_id in creds_by_acct and family_peers.get(acct_id)
         }
         gate_capital = gate_family_capital_flows(self.store, account_targets, creds_by_acct)
+        family_receipts = {}
+        evidence_warnings = set()
+        ids_by_venue: dict[str, list[str]] = defaultdict(list)
+        for adapter, acct_id in account_targets:
+            ids_by_venue[adapter.meta.venue_id].append(acct_id)
+        for adapter in self.registry.iter_adapters():
+            account_ids = ids_by_venue.get(adapter.meta.venue_id, [])
+            if account_ids:
+                try:
+                    family_receipts.update(adapter.prepare_family_rebate_context(self.store, account_ids))
+                except (ValueError, TypeError, ArithmeticError, KeyError) as exc:
+                    logger.warning("Could not corroborate family rebate receipts for %s: %s", adapter.meta.venue_id, type(exc).__name__)
+                    evidence_warnings.update(account_ids)
+
         raw_bundles: list[tuple[BaseExchangeAdapter, str, VenueLedgerBundle]] = []
         isolated_build_errors: list[tuple[BaseExchangeAdapter, str, str]] = []
         sibling_counts: dict[str, int] = defaultdict(int)
@@ -637,6 +661,7 @@ class LedgerService:
             ad_id = adapter.meta.venue_id.lower()
             scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
             scoped_store.family_peer_uids = family_peers.get(acct_id, set())
+            scoped_store.family_rebate_context = family_receipts.get(acct_id, {})
             scoped_journals = scope_journals_for_account(journals, acct_id)
             try:
                 if adapter.attach_peer_receipts and scoped_store.family_peer_uids:
@@ -682,6 +707,11 @@ class LedgerService:
             )
             saved_role = str((cred_rec.account_role if cred_rec else "") or raw_sc.get_kv("account_role") or "")
             saved_label = str((cred_rec.label if cred_rec else "") or raw_sc.get_kv("account_label") or "")
+            try:
+                annotate_rebate_recipients(ad_id, acct_id, saved_label, bundle, scoped_for_uid)
+            except (ValueError, TypeError, ArithmeticError, KeyError) as exc:
+                logger.warning("Incomplete rebate evidence for %s: %s", acct_id, type(exc).__name__)
+                evidence_warnings.add(acct_id)
             promote_spot_stock_tokens_from_wallets(bundle, adapter_id=ad_id)
             stamp_bundle_for_account(
                 bundle,
@@ -721,6 +751,10 @@ class LedgerService:
         all_trades_unfiltered: list[dict[str, Any]] = []
         venue_scoped_all_time_trades: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
+        unassigned_rebate_receipts = []
+        recipient_labels = {
+            b.venue_id: (b.exchange_card["display_name_zh"], b.exchange_card["display_name"]) for _, b in active_entries
+        }
 
         copy_platforms: list[dict[str, Any]] = []
         copy_transfers: list[dict[str, Any]] = []
@@ -749,6 +783,13 @@ class LedgerService:
             is_err = is_conf and (vh.get("status") == "error")
             raw_sc = self.store.venue_scope(vid)
             w_list = _collect_venue_warnings(raw_sc, vh)
+            if vid in evidence_warnings:
+                dashboard_warnings.append({
+                    "venue_id": vid, "display_name": bundle.exchange_card["display_name"],
+                    "display_name_zh": bundle.exchange_card["display_name_zh"],
+                    "summary": "Some rebate receipts could not be verified.",
+                    "summary_zh": "部分返佣流水缺少可核对的信息。", "warnings": ["rebate_receipts"],
+                })
 
             ex_card = dict(bundle.exchange_card)
             ex_card["connected"] = is_conf and (not is_err)
@@ -778,10 +819,20 @@ class LedgerService:
             spot_holdings.extend(bundle.spot_holdings)
             spot_wallet_balances.extend(bundle.spot_wallet_balances or bundle.spot_holdings)
 
+            if vf_norm in ("all", vid) and sf_norm in ("ALL", ""):
+                for receipt in bundle.fee_context.get("unassigned_rebate_receipts", []):
+                    timestamp = receipt["time_ms"]
+                    if _trade_matches_range(timestamp, fmt_bj(timestamp / 1000, "%Y-%m-%d"), rk_norm, now_s):
+                        row = dict(receipt)
+                        _set_receipt_account_label(row, recipient_labels)
+                        unassigned_rebate_receipts.append(row)
+
             # Trades & range filtering
             v_range_trades: list[dict[str, Any]] = []
             v_range_sym_trades: list[dict[str, Any]] = []
             for tr in bundle.trades:
+                for origin in tr.get("rebate_attributions", []):
+                    _set_receipt_account_label(origin, recipient_labels)
                 all_trades_unfiltered.append(tr)
                 if vf_norm in ("all", vid):
                     venue_scoped_all_time_trades.append(tr)
@@ -1287,6 +1338,7 @@ class LedgerService:
             "calendar_days": calendar_days,
             "symbol_attribution": symbol_attribution,
             "fee_matrix": fee_matrix,
+            "unassigned_rebate_receipts": sorted(unassigned_rebate_receipts, key=lambda r: r["time_ms"], reverse=True),
             "goal": goal_info,
             "ai_review": ai_out,
             "extensions": {

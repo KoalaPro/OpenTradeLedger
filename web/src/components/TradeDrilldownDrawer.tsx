@@ -13,6 +13,7 @@ import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
 import { isScaleOutTrade, PartialSettlement, PositionTimeline } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
+import { TradeRebateDetails } from './TradeRebateDetails'
 
 interface TradeDrilldownDrawerProps {
   venueId: string
@@ -76,7 +77,7 @@ function CompactLegRow({
           </div>
         </div>
         <div>
-          <div className="text-[var(--fg-3)]">{t('leg_rebate_disc')}</div>
+          <div className="text-[var(--fg-3)]">{t(leg.rebate_status === 'PENDING' ? 'rebate_estimated' : 'leg_rebate_disc')}</div>
           <div className={`font-semibold sensitive ${!feeUnknown && leg.rebate_usd > 0 ? 'txt-pos' : 'text-[var(--fg-3)]'}`}>
             {feeUnknown
               ? '—'
@@ -322,7 +323,7 @@ export function TradeDrilldownDrawer({
               <div className="text-right">
                 <div className="text-[var(--fg-3)]">{t('wf_total_rebate')}</div>
                 <div className="text-[14px] font-semibold mt-0.5 sensitive txt-pos">
-                  {feesKnown ? `+${cur.money(totalReb)}` : t('lifecycle_unknown')}
+                  {feesKnown ? formatExecutionFee(cur, totalReb, 2) : t('lifecycle_unknown')}
                 </div>
               </div>
             </div>
@@ -420,6 +421,7 @@ export function TradeDrilldownDrawer({
                         leg={tr.exit_leg}
                       />
                       {isScaleOutTrade(tr) && <PositionTimeline trade={tr} />}
+                      <TradeRebateDetails trade={tr} />
                       <div className="pt-2.5 border-t border-[var(--border)] space-y-1 text-[12px] tabular-nums">
                         <div className="flex justify-between">
                           <span className="text-[var(--fg-2)]">{t('wf_gross_pnl')}</span>

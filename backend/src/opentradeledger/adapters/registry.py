@@ -64,6 +64,8 @@ from opentradeledger.adapters.gate.accounting import (
     extract_gate_spot_prices,
 )
 from opentradeledger.adapters.gate.client import GateReadOnlyClient
+from opentradeledger.adapters.binance.family_rebates import prepare_binance_family_rebate_context
+from opentradeledger.adapters.gate.family_rebates import prepare_gate_family_rebate_context
 from opentradeledger.adapters.gate.subaccounts import is_gate_subaccount_only_error, synced_gate_role
 from opentradeledger.adapters.gate.sync import sync_gate_venue
 from opentradeledger.adapters.htx.accounting import (
@@ -115,6 +117,7 @@ if TYPE_CHECKING:
 
 
 class BinanceAdapter(BaseExchangeAdapter):
+    prepare_family_rebate_context = staticmethod(prepare_binance_family_rebate_context)
     family_client_type = BinanceReadOnlyClient
     fetch_family = staticmethod(fetch_binance_family)
     meta = AdapterMeta(
@@ -330,6 +333,7 @@ class BybitAdapter(BaseExchangeAdapter):
 
 
 class GateAdapter(BaseExchangeAdapter):
+    prepare_family_rebate_context = staticmethod(prepare_gate_family_rebate_context)
     sync_warning_labels = {
         "copy_trading_probe": ("Gate copy-trading positions could not be read.", "Gate 跟单持仓明细未读取"),
         "wallet_total": (

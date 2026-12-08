@@ -122,6 +122,16 @@ export interface PositionEvent {
   order_id: string
 }
 
+export interface RebateAttribution {
+  recipient_account_id?: string
+  recipient_label?: string
+  recipient_label_en?: string
+  source_basis: 'matched' | 'receipt' | 'unknown'
+  valuation?: 'usd_equivalent'
+  amount: string
+  currency: string
+}
+
 export interface ClosedTrade {
   trade_id: string
   venue_id: string
@@ -153,6 +163,8 @@ export interface ClosedTrade {
   net_pnl_usd: number
   effective_relief_pct: number
   rebate_status: 'SETTLED' | 'PENDING' | 'NONE'
+  rebate_attributions?: RebateAttribution[]
+  pending_rebate_usd?: number
   entry_leg: TradeLegFee
   exit_leg: TradeLegFee
   exit_batches?: TradeExitBatch[]
@@ -323,6 +335,7 @@ export interface DashboardData {
   spot_holdings?: SpotHolding[]
   spot_wallet_balances?: SpotWalletBalance[]
   trades: ClosedTrade[]
+  unassigned_rebate_receipts?: Array<RebateAttribution & { time_ms: number }>
   reconciliation: {
     net_principal_usd: number
     total_equity_usd: number

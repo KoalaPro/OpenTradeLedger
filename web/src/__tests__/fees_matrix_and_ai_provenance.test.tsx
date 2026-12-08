@@ -148,6 +148,20 @@ function makeDashboard(overrides?: Partial<DashboardData>): DashboardData {
 }
 
 describe('v1.3.6 Follow-up 4 Audit Fixes', () => {
+  it('shows credited wallet receipts even when no trade can be identified, with original asset precision', () => {
+    const dash = makeDashboard({ unassigned_rebate_receipts: [{ source_basis: 'unknown',
+      recipient_account_id: 'gate-child', recipient_label: '策略子账户', time_ms: Date.UTC(2026, 11, 7, 16),
+      amount: '0.0000000000015', currency: 'BTC' }] })
+    render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="JPY" fx={DEFAULT_FX}>
+      <FeesAiPage data={dash} generating={false} onGenerate={vi.fn()} />
+    </CurrencyProvider></I18nProvider>)
+    fireEvent.click(screen.getByText('来源交易未确认的返佣流水'))
+    const table = screen.getByRole('table', { name: '来源交易未确认的返佣流水' })
+    expect(table.textContent).toContain('2026-12-08 00:00:00')
+    expect(table.textContent).toContain('UTC+8')
+    expect(screen.getByText('策略子账户').closest('.sensitive')).toBeTruthy()
+    expect(screen.getByText('0.0000000000015 BTC').closest('.sensitive')).toBeTruthy()
+  })
   it('renders unknown per-leg bps cleanly on FeesAiPage instead of 0.00 / 0.00, and hides 0.0% win rate on 0 trades', () => {
     const dash = makeDashboard()
     render(

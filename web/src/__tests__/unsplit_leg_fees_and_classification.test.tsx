@@ -469,6 +469,52 @@ describe('Position lifecycle detail', () => {
   const page = (rows: ClosedTrade[]) => <TradesPage data={makeBaseDashboard(rows)} venueFilter="ALL"
     symbolFilter="ALL" onVenueChange={() => {}} onSymbolChange={() => {}} onSaveJournal={async () => {}} />
 
+  it('shows the actual receiving account and native amount separately from the inferred source trade', () => {
+    const rows: ClosedTrade[] = [{ ...trade, total_rebate_usd: 0.0000193, rebate_status: 'SETTLED',
+      rebate_attributions: [{ source_basis: 'matched', recipient_account_id: 'okx', recipient_label: '主账户',
+        amount: '0.0000193000000000001', currency: 'USDC' }] }]
+    render(<CurrencyProvider currency="CNY" fx={DEFAULT_FX}>{page(rows)}</CurrencyProvider>)
+    const evidence = within(screen.getByRole('region', { name: '返佣收款明细' }))
+    expect(evidence.getByText('主账户').closest('.sensitive')).toBeTruthy()
+    expect(evidence.getByText('0.0000193000000000001 USDC').closest('.sensitive')).toBeTruthy()
+    expect(evidence.getByText(/时间和金额唯一匹配.*未提供订单号/)).toBeTruthy()
+  })
+
+  it('keeps an estimated or unverified trade rebate distinct from a confirmed credit', () => {
+    const unknown: ClosedTrade = { ...trade, total_rebate_usd: 0.19, rebate_status: 'SETTLED',
+      rebate_attributions: [{ source_basis: 'unknown', amount: '0.19', currency: 'USDT' }] }
+    const { rerender } = render(page([unknown]))
+    const section = () => screen.getByRole('region', { name: '返佣收款明细' })
+    expect(section().textContent).toContain('收款账户未确认')
+    expect(section().textContent).not.toContain('已到账')
+    expect(screen.getByTestId('trade-settlement').textContent).not.toContain('最终实收')
+    rerender(page([{ ...unknown, rebate_status: 'PENDING', rebate_attributions: undefined }]))
+    expect(section().textContent).toContain('预估返佣尚无到账凭证')
+    expect(section().textContent).toContain('收款账户未确认')
+    expect(screen.getByTestId('trade-settlement').textContent).toContain('含预估返佣的净盈亏')
+    rerender(page([trade]))
+    expect(screen.queryByRole('region', { name: '返佣收款明细' })).toBeNull()
+    expect(screen.getByText('尚无可核对的返佣记录。')).toBeTruthy()
+  })
+
+  it('shows direct exchange evidence in the expanded symbol drawer', async () => {
+    const row: ClosedTrade = { ...trade, total_rebate_usd: 0.2, rebate_status: 'SETTLED',
+      rebate_attributions: [{ source_basis: 'receipt', recipient_account_id: 'gate-alt', recipient_label: 'Gate 子账户',
+        recipient_label_en: 'Gate Sub', amount: '0.2', currency: 'USD', valuation: 'usd_equivalent' }] }
+    const request = vi.spyOn(api, 'getDashboard').mockResolvedValue(makeBaseDashboard([row]))
+    try {
+      render(<I18nProvider locale="en"><TradeDrilldownDrawer open venueId="okx" symbol="ETH_USDT"
+        rangeKey="all" onClose={() => {}} onOpenInTrades={() => {}} /></I18nProvider>)
+      const section = within(await screen.findByRole('region', { name: 'Rebate receipt details' }))
+      expect(section.getByText('Gate Sub')).toBeTruthy()
+      expect(section.getByText('0.2 USD')).toBeTruthy()
+      expect(section.getByText('Credit (USD equivalent)')).toBeTruthy()
+      expect(section.getByText(/exchange record identifies this trade/i)).toBeTruthy()
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('keeps normal single-close trades clean without timeline clutter while showing entry/exit mode and rebate % directly', () => {
     const singleClosed: ClosedTrade = {
       ...trade,
