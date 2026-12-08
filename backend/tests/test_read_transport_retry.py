@@ -132,3 +132,38 @@ async def test_gate_stock_page_transport_and_rate_limit_share_one_budget(exchang
     finally:
         await client.aclose()
     assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("time_status", [200, 503])
+async def test_signed_queries_share_clock_probe_and_refresh_after_expiry(monkeypatch, time_status):
+    from types import SimpleNamespace
+    from opentradeledger.adapters.binance import client as binance
+
+    now = 100.0
+    monkeypatch.setattr(binance, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    release_probe = asyncio.Event()
+    probes = []
+    timestamps = []
+
+    async def respond(request):
+        if request.url.path == "/api/v3/time":
+            probes.append(now)
+            await release_probe.wait()
+            return httpx.Response(time_status, json={"serverTime": int(now * 1000) + 750})
+        timestamps.append(int(request.url.params["timestamp"]))
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = BinanceReadOnlyClient(BinanceCredentials("key", "secret"), client=http)
+        tasks = [asyncio.create_task(client.raw_get("/papi/v1/account")) for _ in range(4)]
+        asyncio.get_running_loop().call_soon(release_probe.set)
+        await asyncio.gather(*tasks)
+        await client.raw_get("/papi/v1/account")
+        assert probes == [100.0]
+        assert timestamps == [100750 if time_status == 200 else 100000] * 5
+        now += 60 if time_status == 200 else 5
+        time_status = 200
+        await client.raw_get("/papi/v1/account")
+        assert probes == [100.0, now]
+        assert timestamps[-1] == int(now * 1000) + 750

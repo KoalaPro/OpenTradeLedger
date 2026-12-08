@@ -232,7 +232,8 @@ class BinanceReadOnlyClient:
         self.recv_window_ms = int(recv_window_ms)
         self._custom_clock_ms = clock_ms
         self._time_offset_ms: int = 0
-        self._last_time_sync_mono: float = 0.0
+        self._next_time_sync = 0.0
+        self._time_sync_lock = asyncio.Lock()
         self._pagination_warnings: list[str] = []
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
@@ -258,15 +259,18 @@ class BinanceReadOnlyClient:
     async def _ensure_time_sync(self) -> None:
         if self._custom_clock_ms is not None:
             return
-        if (time.monotonic() - self._last_time_sync_mono) < 60.0:
-            return
-        try:
-            payload = await self._request("GET", "/api/v3/time", signed=False)
-            if isinstance(payload, dict) and payload.get("serverTime") is not None:
-                self._time_offset_ms = int(payload["serverTime"]) - int(time.time() * 1000)
-                self._last_time_sync_mono = time.monotonic()
-        except Exception as exc:
-            logger.debug("Binance server time sync skipped: %s", exc)
+        async with self._time_sync_lock:
+            if time.monotonic() < self._next_time_sync:
+                return
+            refresh_after = 5.0
+            try:
+                payload = await self._request("GET", "/api/v3/time", signed=False)
+                if isinstance(payload, dict) and payload.get("serverTime") is not None:
+                    self._time_offset_ms = int(payload["serverTime"]) - int(time.time() * 1000)
+                    refresh_after = 60.0
+            except Exception as exc:
+                logger.debug("Binance server time sync skipped: %s", exc)
+            self._next_time_sync = time.monotonic() + refresh_after
 
     async def _request(
         self,
