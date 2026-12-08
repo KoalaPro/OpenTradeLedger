@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import logging
 import time
+from functools import partial
 from typing import Any, Callable, Optional, Sequence
 from urllib.parse import urlencode
 
@@ -14,6 +15,7 @@ import httpx
 
 from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
 from opentradeledger.adapters.compat_creds import GateManualCredentials
+from opentradeledger.adapters.read_transport import READ_RETRY_DELAYS, TRANSIENT_READ_ERRORS, retry_read_get
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.adapters.gate.stock_markets import MARKETS, deal_key, deal_metadata, order_id
 from opentradeledger.core.venue_primitives import dec
@@ -143,7 +145,7 @@ class GateReadOnlyClient:
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=credentials.base_url,
-            timeout=httpx.Timeout(timeout_sec, connect=6.0),
+            timeout=httpx.Timeout(timeout_sec, connect=10.0),
         )
 
     async def aclose(self) -> None:
@@ -162,6 +164,11 @@ class GateReadOnlyClient:
             raise ReadOnlyGuardError(
                 f"GateReadOnlyClient strictly forbids non-GET method {method!r} on {subpath!r}"
             )
+        return await retry_read_get(partial(self._get_once, subpath, query_params, signed=signed))
+
+    async def _get_once(
+        self, subpath: str, query_params: Sequence[tuple[str, Optional[str | int]]], *, signed: bool,
+    ) -> Any:
         api_path = f"/api/v4{subpath}"
         filtered: list[tuple[str, str]] = [
             (k, str(v)) for k, v in query_params if v is not None and str(v) != ""
@@ -434,21 +441,26 @@ class GateReadOnlyClient:
 
     async def _stock_position_page(self, market):
         path = "/stock/positions"
-        for attempt in range(3):
+        # Throttling and transport failures share the same per-page attempt budget.
+        for attempt in range(len(READ_RETRY_DELAYS) + 1):
             delay = self._last_stock_page_request.get(path, 0.0) + 0.35 - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
             self._last_stock_page_request[path] = time.monotonic()
             try:
-                response = await self.raw_get(path, [("exchange", market.lower())])
+                response = await self._get_once(path, [("exchange", market.lower())], signed=True)
                 if isinstance(response, dict) and response.get("label"):
                     raise GateApiHttpError(200, path, response)
                 return response
             except GateApiHttpError as exc:
                 label = exc.detail.get("label") if isinstance(exc.detail, dict) else ""
-                if (exc.status_code != 429 and label != "TOO_MANY_REQUESTS") or attempt == 2:
+                if (exc.status_code != 429 and label != "TOO_MANY_REQUESTS") or attempt == len(READ_RETRY_DELAYS):
                     raise
                 await asyncio.sleep(2 ** attempt)
+            except TRANSIENT_READ_ERRORS:
+                if attempt == len(READ_RETRY_DELAYS):
+                    raise
+                await asyncio.sleep(READ_RETRY_DELAYS[attempt])
 
     async def _stock_positions_by_market(self, failed_fields, warnings):
         positions = {}

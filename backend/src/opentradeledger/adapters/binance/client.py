@@ -10,7 +10,6 @@ from functools import partial
 
 from datetime import datetime, timezone
 import asyncio
-import hashlib
 import hmac
 import logging
 import re
@@ -37,6 +36,7 @@ from opentradeledger.adapters.balance_validation import has_amount, wallet_rows
 from opentradeledger.adapters.spot_trade_activity import discovery_batch
 from opentradeledger.adapters.stock_listings import VENUE_STOCK_LISTINGS
 from opentradeledger.adapters.compat_creds import BinanceCredentials
+from opentradeledger.adapters.read_transport import TRANSIENT_READ_ERRORS, retry_read_get
 from opentradeledger.adapters.stock_channels import _KNOWN_CRYPTO_EXCLUSIONS, classify_spot_stock_token
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
@@ -236,7 +236,7 @@ class BinanceReadOnlyClient:
         self._pagination_warnings: list[str] = []
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_sec, connect=5.0),
+            timeout=httpx.Timeout(timeout_sec, connect=10.0),
         )
 
     async def aclose(self) -> None:
@@ -294,51 +294,35 @@ class BinanceReadOnlyClient:
         ]
         headers: dict[str, str] = {"Accept": "application/json"}
         if signed:
-            filtered.append(("timestamp", str(self._now_ms())))
-            filtered.append(("recvWindow", str(self.recv_window_ms)))
-            qs = urlencode(filtered)
-            sig = hmac.new(
-                self.credentials.api_secret.encode("utf-8"),
-                qs.encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
-            final_qs = f"{qs}&signature={sig}"
             headers["X-MBX-APIKEY"] = self.credentials.api_key
-        else:
-            final_qs = urlencode(filtered)
-            if clean_path in {"/sapi/v1/equity/market/tokenized-assets", HK + "/market/tokenized-assets",
-                              HK + "/market/quote", HK + "/fx/rate"}:
-                headers["X-MBX-APIKEY"] = self.credentials.api_key
+        elif clean_path in {"/sapi/v1/equity/market/tokenized-assets", HK + "/market/tokenized-assets",
+                            HK + "/market/quote", HK + "/fx/rate"}:
+            headers["X-MBX-APIKEY"] = self.credentials.api_key
 
-        rel_url = f"{clean_path}?{final_qs}" if final_qs else clean_path
         primary_base = self._base_for_path(clean_path)
-
-        bases_to_try: list[str] = [primary_base]
-        if (
+        spot_fallback = (
             self._owns_client
             and primary_base == "https://api.binance.com"
             and not clean_path.startswith(("/papi/", "/fapi/"))
-        ):
-            bases_to_try.extend(b for b in _SPOT_FALLBACK_BASES if b != primary_base)
+        )
 
-        last_exc: Optional[Exception] = None
-        resp: Optional[httpx.Response] = None
-        for b_url in bases_to_try:
-            full_url = f"{b_url}{rel_url}"
-            try:
-                resp = await self._client.request("GET", full_url, headers=headers)
-                break
-            except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError) as exc:
-                last_exc = exc
-                continue
+        bases = iter(_SPOT_FALLBACK_BASES if spot_fallback else ())
 
-        if resp is None:
-            err_msg = (
-                f"{type(last_exc).__name__}: {last_exc}".rstrip(": ")
-                if last_exc is not None
-                else "ConnectTimeout"
-            )
-            raise BinanceApiError(0, clean_path, err_msg)
+        async def send() -> httpx.Response:
+            base = next(bases, primary_base)
+            if signed:
+                qs = urlencode([*filtered, ("timestamp", self._now_ms()), ("recvWindow", self.recv_window_ms)])
+                signature = hmac.digest(self.credentials.api_secret.encode(), qs.encode(), "sha256").hex()
+                qs = f"{qs}&signature={signature}"
+            else:
+                qs = urlencode(filtered)
+            url = f"{base}{clean_path}"
+            return await self._client.request("GET", f"{url}?{qs}" if qs else url, headers=headers)
+
+        try:
+            resp = await retry_read_get(send)
+        except TRANSIENT_READ_ERRORS as exc:
+            raise BinanceApiError(0, clean_path, f"{type(exc).__name__}: {exc}".rstrip(": ")) from exc
 
         is_json = "json" in resp.headers.get("content-type", "").lower()
         payload: Any

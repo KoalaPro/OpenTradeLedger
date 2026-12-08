@@ -1,8 +1,4 @@
-"""Per-exchange live connectivity health tracking and bilingual API error diagnostics.
-
-Ensures OpenTradeLedger NEVER displays a misleading 'Connected' badge when an exchange's
-latest API test or background sync failed, and surfaces clear, actionable reasons.
-"""
+"""Per-account connection health, latest attempt evidence and bilingual exchange diagnostics."""
 
 from __future__ import annotations
 
@@ -20,6 +16,8 @@ from opentradeledger.core.account_partition import AccountIdentityError, parse_a
 from opentradeledger.core.store import LedgerStore
 
 VENUE_HEALTH_META_KEY = "venue_health"
+TRANSIENT_FAILURE_THRESHOLD = 3
+_TRANSIENT_DIAGNOSTICS = {"NETWORK_UNREACHABLE", "RATE_LIMITED", "UPSTREAM_5XX"}
 
 _SENSITIVE_TOKEN_RE = re.compile(r"([A-Za-z0-9_\-]{28,})")
 _TRANSIENT_CODE_RE = re.compile(r"(?:^|[^0-9])(-1003|50011|50004|50001|10006|10016|429000)(?:$|[^0-9])")
@@ -99,7 +97,13 @@ def is_transient_upstream_error(exc: BaseException) -> bool:
 
 
 def _sanitize_raw_error(raw: Any, max_len: int = 280) -> str:
+    if isinstance(raw, httpx.HTTPStatusError):
+        # httpx includes the signed request URL in its exception message.
+        status = raw.response.status_code
+        return f"HTTP {status} {httpx.codes.get_reason_phrase(status)}"
     txt = str(raw or "").strip()
+    txt = re.sub(r"""https?://[^\s'"<>]+""", "[URL]", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"""(/[\w./%~-]+)\?[^\s'"<>]+""", r"\1", txt)
     if isinstance(raw, BaseException):
         cls_name = type(raw).__name__
         if not txt:
@@ -135,7 +139,14 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
     if isinstance(raw_err, (EasiCoinIdentityError, AccountIdentityError)):
         return {"code": raw_err.code, "reason": raw_err.reason, "reason_zh": raw_err.reason_zh, "raw": ""}
     raw_clean = _sanitize_raw_error(raw_err)
+    status = getattr(raw_err, "status_code", None)
+    code = str(getattr(raw_err, "code", "") or getattr(raw_err, "ret_code", "") or "")
+    if not code:
+        match = _TRANSIENT_CODE_RE.search(raw_clean)
+        code = match.group(1) if match else ""
     low = raw_clean.lower()
+    if isinstance(status, int):
+        low = f"http {status} {low}"
 
     # 1. Passphrase issues (OKX / Bitget)
     if any(
@@ -237,7 +248,9 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
         }
 
     # 6. Rate limiting
-    if any(k in low for k in ("http 429", "429 too many", "-1003", "50011", "rate limit", "too frequent")):
+    if code in {"-1003", "50011", "10006", "429000"} or any(
+        k in low for k in ("http 429", "429 too many", "-1003", "50011", "rate limit", "too frequent", "too many requests")
+    ):
         return {
             "code": "RATE_LIMITED",
             "reason": "Exchange API rate limit reached (HTTP 429). Wait before retrying.",
@@ -245,8 +258,28 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
             "raw": raw_clean,
         }
 
-    # 7. Regional / WAF block (403 / 451 / CloudFront / Cloudflare)
-    if any(k in low for k in ("http 403", "http 451", "cloudfront", "cloudflare", "forbidden", "restricted location")):
+    # Upstream HTTP errors and documented exchange busy/maintenance codes.
+    upstream_unavailable = re.search(r"\bhttp 5\d{2}\b", low) or code in {"50001", "50004", "10016"} or any(
+        k in low
+        for k in (
+            "http 500",
+            "http 502",
+            "http 503",
+            "http 504",
+            "(500)",
+            "(502)",
+            "(503)",
+            "(504)",
+            "bad gateway",
+            "service unavailable",
+            "gateway timeout",
+            "internal server error",
+        )
+    )
+
+    if any(k in low for k in ("http 403", "http 451", "forbidden", "restricted location")) or (
+        not upstream_unavailable and any(k in low for k in ("cloudfront", "cloudflare"))
+    ):
         return {
             "code": "REGIONAL_OR_WAF_BLOCK",
             "reason": "Request blocked by exchange WAF or regional restriction (HTTP 403/451) — check proxy region or API permissions.",
@@ -254,8 +287,28 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
             "raw": raw_clean,
         }
 
-    # 8. Network / DNS / Proxy / Timeout
-    if any(
+    # Missing permission
+    if any(k in low for k in ("permission", "unauthorized", "no authority", "forbidden")):
+        return {
+            "code": "PERMISSION_DENIED",
+            "reason": "API key lacks required Read-Only account/futures query permission on this exchange.",
+            "reason_zh": "该 API Key 缺少账户或合约只读查询权限，请在交易所后台勾选只读读取权限。",
+            "raw": raw_clean,
+        }
+
+    if upstream_unavailable:
+        return {
+            "code": "UPSTREAM_5XX",
+            "reason": f"{venue_id.upper()} upstream server is temporarily unavailable (HTTP 5xx). Please retry shortly.",
+            "reason_zh": f"{venue_id.upper()} 交易所服务暂时不可用（HTTP 5xx），请稍后重试。",
+            "raw": raw_clean,
+        }
+
+    # Network / DNS / proxy / timeout
+    if isinstance(raw_err, (
+        httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ProxyError,
+        ConnectionError, TimeoutError,
+    )) or any(
         k in low
         for k in (
             "timeout",
@@ -279,40 +332,6 @@ def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
             "code": "NETWORK_UNREACHABLE",
             "reason": f"Cannot reach {venue_id.upper()} API (network/proxy timeout) — check internet access or HTTPS_PROXY.",
             "reason_zh": f"无法连接 {venue_id.upper()} 接口（网络或代理超时），请检查本机/NAS 网络连通性或 HTTPS_PROXY 配置。",
-            "raw": raw_clean,
-        }
-
-    # 9. Missing permission
-    if any(k in low for k in ("permission", "unauthorized", "no authority", "forbidden")):
-        return {
-            "code": "PERMISSION_DENIED",
-            "reason": "API key lacks required Read-Only account/futures query permission on this exchange.",
-            "reason_zh": "该 API Key 缺少账户或合约只读查询权限，请在交易所后台勾选只读读取权限。",
-            "raw": raw_clean,
-        }
-
-    # 10. Transient upstream 5xx server busy / maintenance
-    if any(
-        k in low
-        for k in (
-            "http 500",
-            "http 502",
-            "http 503",
-            "http 504",
-            "(500)",
-            "(502)",
-            "(503)",
-            "(504)",
-            "bad gateway",
-            "service unavailable",
-            "gateway timeout",
-            "internal server error",
-        )
-    ):
-        return {
-            "code": "UPSTREAM_5XX",
-            "reason": f"{venue_id.upper()} upstream server is temporarily unavailable (HTTP 5xx). Please retry shortly.",
-            "reason_zh": f"{venue_id.upper()} 交易所服务暂时不可用（HTTP 5xx），请稍后重试。",
             "raw": raw_clean,
         }
 
@@ -380,6 +399,7 @@ class VenueHealthTracker:
             "status": "connected",
             "last_attempt_ms": now_ms,
             "last_ok_ms": now_ms,
+            "last_attempt_error_code": "",
             "consecutive_failures": 0,
             "error_code": "",
             "error_reason": "",
@@ -392,26 +412,57 @@ class VenueHealthTracker:
         return entry
 
     def record_error(self, venue_id: str, raw_err: Any) -> dict[str, Any]:
+        """A direct connection test or identity conflict takes effect immediately."""
+        diag = humanize_exchange_error(venue_id, raw_err)
+        entry, _ = self._record_failure(venue_id, diag)
+        return entry
+
+    def record_sync_error(
+        self, venue_id: str, raw_err: Exception, *, poll_state: dict[str, Any], forced: bool,
+    ) -> tuple[dict[str, str], bool]:
+        """Return the actual attempt diagnosis and whether this run reached the Bark threshold."""
+        diag = humanize_exchange_error(venue_id, raw_err)
+        _, alert = self._record_failure(venue_id, diag, poll_state=poll_state, forced=forced)
+        return diag, alert
+
+    def _record_failure(
+        self, venue_id: str, diag: dict[str, str], *, poll_state: dict[str, Any] | None = None, forced: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
         vid = venue_id.strip().lower()
-        diag = humanize_exchange_error(vid, raw_err)
         all_h = self.get_all()
         prev = all_h.get(vid) if isinstance(all_h.get(vid), dict) else {}
-        prev_fails = int(prev.get("consecutive_failures") or 0) if prev.get("status") == "error" else 0
-        now_ms = int(time.time() * 1000)
+        if not prev and poll_state:
+            # Older databases may have only the schedule's last successful sync.
+            prev = self.resolve_state(vid, configured=True, poll_state=poll_state)
+        from_sync = poll_state is not None
+        previous_count = int(prev.get("consecutive_failures") or 0)
+        failures = previous_count + int(from_sync)
+        threshold = TRANSIENT_FAILURE_THRESHOLD if diag["code"] in _TRANSIENT_DIAGNOSTICS else 1
+        keep_verified_health = (
+            from_sync and not forced and failures < threshold
+            and prev.get("status") == "connected" and bool(prev.get("last_ok_ms"))
+        )
+        # Recover the previous Bark threshold for outages which started on an older release.
+        previous_threshold = TRANSIENT_FAILURE_THRESHOLD if prev.get("error_code") in _TRANSIENT_DIAGNOSTICS else 1
+        alerted = prev.get("sync_alert_raised", prev.get("status") == "error" and previous_count >= previous_threshold)
+        notify = from_sync and not alerted and failures >= threshold
         entry = {
-            "status": "error",
-            "last_attempt_ms": now_ms,
+            **prev,
+            "last_attempt_ms": int(time.time() * 1000),
             "last_ok_ms": int(prev.get("last_ok_ms") or 0),
-            "consecutive_failures": prev_fails + 1,
-            "error_code": diag["code"],
-            "error_reason": diag["reason"],
-            "error_reason_zh": diag["reason_zh"],
-            "raw_error": diag["raw"],
+            "last_attempt_error_code": diag["code"],
+            "consecutive_failures": failures,
+            "sync_alert_raised": bool(alerted or notify),
             "warnings": list(prev.get("warnings") or []),
         }
+        if not keep_verified_health:
+            entry.update(
+                status="error", error_code=diag["code"], error_reason=diag["reason"],
+                error_reason_zh=diag["reason_zh"], raw_error=diag["raw"],
+            )
         all_h[vid] = entry
         self._save_all(all_h)
-        return entry
+        return entry, notify
 
     def remove(self, venue_id: str) -> None:
         vid = venue_id.strip().lower()

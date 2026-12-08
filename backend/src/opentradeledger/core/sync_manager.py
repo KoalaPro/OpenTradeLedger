@@ -481,7 +481,6 @@ class SyncManager:
 
                     prev_entry = schedule.get(acct_id) if isinstance(schedule.get(acct_id), dict) else {}
                     sched_fp_before = tuple(int(x) for x in (prev_entry.get("fingerprint") or []))
-                    prev_health = (self.health_tracker.get_all().get(acct_id) or {}).get("status")
                     scoped_store = self.store.for_account(acct_id, adapter_id)
                     close_alerts.prepare(adapter, scoped_store, now_s)
                     client: Any = None
@@ -496,30 +495,6 @@ class SyncManager:
                         )
                         if outcome.mode == "custom_noop":
                             await adapter.test_connection(cred)
-                        eff_fp_before = outcome.fp_before if outcome.fp_before else (sched_fp_before or outcome.fp_after)
-                        sched = update_venue_schedule(
-                            schedule,
-                            acct_id,
-                            now_s=now_s,
-                            equity_usd=outcome.equity_usd,
-                            has_open_activity=outcome.has_open_activity,
-                            fp_before=eff_fp_before,
-                            fp_after=outcome.fp_after,
-                            base_interval_sec=base_iv,
-                        )
-                        res_row: dict[str, Any] = {
-                            "ok": True,
-                            "mode": outcome.mode,
-                            "equity_usd": round(outcome.equity_usd, 2),
-                            "poll_mode": sched["mode"],
-                            "interval_sec": sched["interval_sec"],
-                            "stage": sched["stage"],
-                        }
-                        if outcome.warnings:
-                            res_row["warnings"] = list(outcome.warnings)
-                        results[acct_id] = res_row
-                        self.health_tracker.record_success(acct_id, warnings=outcome.warnings)
-                        any_synced = True
                         raw_scope = self.store.venue_scope(acct_id)
                         kv_uid = str(
                             raw_scope.get_kv("account_uid")
@@ -614,24 +589,47 @@ class SyncManager:
                             )
                         acct_title = cred.label or acct_id.upper()
                         close_alerts.observe(adapter, scoped_store, now_s, acct_title, outcome.equity_usd)
+                        eff_fp_before = outcome.fp_before if outcome.fp_before else (sched_fp_before or outcome.fp_after)
+                        sched = update_venue_schedule(
+                            schedule,
+                            acct_id,
+                            now_s=now_s,
+                            equity_usd=outcome.equity_usd,
+                            has_open_activity=outcome.has_open_activity,
+                            fp_before=eff_fp_before,
+                            fp_after=outcome.fp_after,
+                            base_interval_sec=base_iv,
+                        )
+                        res_row: dict[str, Any] = {
+                            "ok": True,
+                            "mode": outcome.mode,
+                            "equity_usd": round(outcome.equity_usd, 2),
+                            "poll_mode": sched["mode"],
+                            "interval_sec": sched["interval_sec"],
+                            "stage": sched["stage"],
+                        }
+                        if outcome.warnings:
+                            res_row["warnings"] = list(outcome.warnings)
+                        results[acct_id] = res_row
+                        self.health_tracker.record_success(acct_id, warnings=outcome.warnings)
+                        any_synced = True
                     except Exception as exc:
-                        err_state = self.health_tracker.record_error(acct_id, exc)
-                        logger.warning("Sync failed for %s: %s", acct_id, err_state["raw_error"])
+                        diag, should_alert = self.health_tracker.record_sync_error(
+                            acct_id, exc, poll_state=prev_entry, forced=force_this,
+                        )
+                        logger.warning("Sync failed for %s: %s", acct_id, diag["raw"])
                         results[acct_id] = {
                             "ok": False,
-                            "error": err_state["error_reason"],
-                            "error_zh": err_state["error_reason_zh"],
-                            "error_code": err_state["error_code"],
-                            "raw_error": err_state["raw_error"],
+                            "error": diag["reason"],
+                            "error_zh": diag["reason_zh"],
+                            "error_code": diag["code"],
+                            "raw_error": diag["raw"],
                         }
-                        is_transient = err_state["error_code"] in {"NETWORK_UNREACHABLE", "RATE_LIMITED", "UPSTREAM_5XX"}
-                        consec = int(err_state.get("consecutive_failures") or 1)
-                        should_alert = (consec == 3) if is_transient else (prev_health != "error")
                         if should_alert and bark_destination(self.store.get_preferences().notifications) == close_alerts.destination:
                             acct_title = cred.label or acct_id.upper()
                             await self._maybe_notify(
                                 title=f"OpenTradeLedger · {acct_title} 同步异常",
-                                body=err_state["error_reason_zh"] or err_state["error_reason"],
+                                body=diag["reason_zh"] or diag["reason"],
                             )
                     finally:
                         if client is not None and hasattr(client, "aclose"):
