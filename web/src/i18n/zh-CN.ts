@@ -159,6 +159,7 @@ export const zhCN = {
   fee_offset: '手续费抵扣',
   fee_offset_hint: '此金额已直接抵扣本单手续费。',
   rebate_allocation: '分摊返佣',
+  rebate_owner_confirmed_hint: " 的返佣由你确认已收，这笔交易按手续费比例分摊。",
   rebate_allocation_hint: ' 已收到返佣，按手续费比例分摊至本单。',
   rebate_total: '计入本单的返佣',
   rebate_includes_estimate: '返佣（含预估）',

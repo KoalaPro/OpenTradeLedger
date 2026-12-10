@@ -102,9 +102,9 @@ export function TradeRebateDetails({ trade }: { trade: ClosedTrade }) {
       <h3 className="m-0 font-semibold text-[var(--fg-2)]">{t(title)}</h3>
       {basis === 'fee_offset' && <p className="m-0 text-[var(--fg-2)]">{t('fee_offset_hint')}</p>}
       {(basis === 'account_allocation' || (allocated ?? 0) > 0) && <p className="m-0 text-[var(--fg-2)]">
-        <strong className="sensitive">{account}</strong>{t('rebate_allocation_hint')}
+        <strong className="sensitive">{account}</strong>{t(basis === 'account_allocation' && trade.venue_id.split('__')[0] === 'easicoin' ? 'rebate_owner_confirmed_hint' : 'rebate_allocation_hint')}
         {allocated != null && allocated > 0 && (
-          <span className="ml-1 sensitive tabular-nums">{formatExecutionFee(cur, allocated)}</span>
+          <span className="ml-1 sensitive tabular-nums">{formatExecutionFee(cur, allocated, 4, true)}</span>
         )}
       </p>}
       {records.length ? (
@@ -121,7 +121,7 @@ export function TradeRebateDetails({ trade }: { trade: ClosedTrade }) {
         <p className="m-0 text-[var(--fg-2)]">
           {t('rebate_estimate_hint')}
           {(trade.pending_rebate_usd ?? 0) > 0 && (
-            <span className="ml-1 sensitive tabular-nums">{formatExecutionFee(cur, trade.pending_rebate_usd!)}</span>
+            <span className="ml-1 sensitive tabular-nums">{formatExecutionFee(cur, trade.pending_rebate_usd!, 4, true)}</span>
           )}
         </p>
       )}
@@ -137,7 +137,7 @@ export function SettlementRebateRows({ trade, decimals }: { trade: ClosedTrade; 
   return <>
     {settled != null && settled > 0 && <div className="flex justify-between gap-2">
       <span className="text-[var(--fg-2)]">{t(rebateAmountLabel(trade.rebate_basis, false, true))}</span>
-      <span className="txt-pos sensitive">{formatExecutionFee(cur, settled, decimals)}</span>
+      <span className="txt-pos sensitive">{formatExecutionFee(cur, settled, decimals, trade.rebate_basis === 'account_allocation')}</span>
     </div>}
     {hasPendingRebate(trade) && <div className="flex justify-between gap-2">
       <span className="text-[var(--fg-2)]">{t('detail_net_pending')}</span>

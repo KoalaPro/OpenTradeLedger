@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from opentradeledger import __app_name__, __app_name_zh__, __version__
+from opentradeledger.adapters.easicoin.rebates import rebate_transfers
 from opentradeledger.adapters.registry import AdapterRegistry, build_default_registry
 from opentradeledger.api.http_helpers import (
     OutboundProxyError,
@@ -400,6 +401,23 @@ def create_app(
             venue_id=req_venue,
         )
         return JSONResponse(content=res)
+
+    @app.put("/api/v1/easicoin/{account_id}/rebate-transfers/{key}")
+    async def set_rebate_confirmation(account_id: str, key: str, confirmed: bool) -> dict[str, bool]:
+        if ledger_service.is_demo_active():
+            raise HTTPException(409, "Exit demo mode to confirm a real transfer.")
+        if account_id not in store.list_partition_account_ids("easicoin"):
+            raise HTTPException(404, "EasiCoin account not found.")
+        scope = store.venue_scope(account_id)
+        options = rebate_transfers(scope, scope.load_records("transfers"))
+        if not any(row["key"] == key for row in options):
+            raise HTTPException(409, "The original transfer has changed. Refresh this page.")
+        with scope.edit_kv_dict("confirmed_rebate_transfers") as confirmations:
+            if confirmed:
+                confirmations[key] = True
+            else:
+                confirmations.pop(key, None)
+        return {"confirmed": confirmed}
 
     @app.put("/api/v1/journal/{trade_id}")
     async def save_journal(trade_id: str, body: JournalUpdateRequest) -> dict[str, Any]:

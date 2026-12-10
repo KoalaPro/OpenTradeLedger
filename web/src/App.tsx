@@ -957,6 +957,7 @@ export default function App() {
                         settings={settings}
                         generating={generatingAi}
                         onGenerate={handleGenerateAi}
+                        onRefresh={loadDashboardOnly}
                         showRebateReceipts={hash === '#/fees/receipts'}
                         onGoConfigureAi={() => navigateTo('settings')}
                       />

@@ -180,12 +180,12 @@ function ExecutionTerms({ event, source, trade }: { event: PositionEvent; source
         {rebate == null && (en ? 'Rebate unknown · ' : '返佣未知 · ')}
         {rebate != null && rebate > 0 && <>
           <span className="txt-pos">
-            {t(rebateAmountLabel(trade.rebate_basis, pending))}{' '}{formatExecutionFee(cur, rebate)}
+            {t(rebateAmountLabel(trade.rebate_basis, pending))}{' '}{formatExecutionFee(cur, rebate, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}
             {gross != null && gross > 0 ? ` (${(rebate / gross * 100).toFixed(0)}%)` : ''}
           </span>
           {' · '}
         </>}
-        {en ? 'Net ' : '净 '}{net == null ? t('lifecycle_unknown') : formatExecutionFee(cur, -net)}
+        {en ? 'Net ' : '净 '}{net == null ? t('lifecycle_unknown') : formatExecutionFee(cur, -net, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}
       </span>}
     </div>
   )
@@ -244,11 +244,11 @@ function BatchOnlyTimelineStrip({
               {!enUnknown && en.rebate_usd > 0 && (
                 <Metric
                   label={t(rebateAmountLabel(trade.rebate_basis, en.rebate_status === 'PENDING'))}
-                  value={`${formatExecutionFee(cur, en.rebate_usd)}${en.gross_fee_usd > 0 ? ` (${en.rebate_pct.toFixed(0)}%)` : ''}`}
+                  value={`${formatExecutionFee(cur, en.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${en.gross_fee_usd > 0 ? ` (${en.rebate_pct.toFixed(0)}%)` : ''}`}
                   tone="txt-pos"
                 />
               )}
-              <Metric label={t('leg_entry_net')} value={enUnknown ? '—' : formatExecutionFee(cur, -en.net_fee_usd)} />
+              <Metric label={t('leg_entry_net')} value={enUnknown ? '—' : formatExecutionFee(cur, -en.net_fee_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')} />
             </dl>
           </div>
         </li>
@@ -288,11 +288,11 @@ function BatchOnlyTimelineStrip({
                   {!bUnknown && b.rebate_usd > 0 && (
                     <Metric
                       label={t(rebateAmountLabel(trade.rebate_basis, b.rebate_status === 'PENDING'))}
-                      value={`${formatExecutionFee(cur, b.rebate_usd)}${b.gross_fee_usd > 0 ? ` (${rebPct.toFixed(0)}%)` : ''}`}
+                      value={`${formatExecutionFee(cur, b.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${b.gross_fee_usd > 0 ? ` (${rebPct.toFixed(0)}%)` : ''}`}
                       tone="txt-pos"
                     />
                   )}
-                  <Metric label={t('leg_exit_net')} value={bUnknown ? '—' : formatExecutionFee(cur, -b.net_fee_usd)} />
+                  <Metric label={t('leg_exit_net')} value={bUnknown ? '—' : formatExecutionFee(cur, -b.net_fee_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')} />
                 </dl>
                 <dl className="otl-position-realized">
                   <Metric

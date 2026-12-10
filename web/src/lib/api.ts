@@ -102,6 +102,9 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  confirmRebateTransfer(accountId: string, key: string, confirmed: boolean) {
+    return req(`/api/v1/easicoin/${encodeURIComponent(accountId)}/rebate-transfers/${encodeURIComponent(key)}?confirmed=${confirmed}`, { method: 'PUT' })
+  },
   authStatus(signal?: AbortSignal): Promise<AuthStatusPayload> {
     return req('/api/v1/auth/status', { signal })
   },

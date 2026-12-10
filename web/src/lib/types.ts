@@ -168,6 +168,7 @@ export interface ClosedTrade {
   net_pnl_usd: number
   effective_relief_pct: number
   rebate_status: 'SETTLED' | 'PENDING' | 'NONE'
+  funding_by_day?: Record<string, number>
   rebate_basis?: 'fee_offset' | 'account_allocation' | 'estimate'
   settled_rebate_usd?: number
   account_allocated_rebate_usd?: number
@@ -240,6 +241,7 @@ export interface OpenPosition {
 }
 
 export interface VenueFeeRow {
+  rebate_transfers?: { key: string; time_ms: number; amount: string; confirmed: boolean }[]
   pending_rebate_usd?: number
   total_fee_known?: boolean
   venue_id: string

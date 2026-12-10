@@ -96,7 +96,7 @@ function LegFeeCard({
           <div>
             <span className="text-[var(--fg-3)]">{t(rebateAmountLabel(rebateBasis, leg.rebate_status === 'PENDING'))}</span>
             <span className="sensitive txt-pos">
-              {formatExecutionFee(cur, leg.rebate_usd, feeDecimals)}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
+              {formatExecutionFee(cur, leg.rebate_usd, feeDecimals, rebateBasis === 'estimate' || rebateBasis === 'account_allocation')}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
             </span>
           </div>
         )}
@@ -113,7 +113,7 @@ function LegFeeCard({
         <div className="font-semibold pt-1">
           <span className="text-[var(--fg-2)]">{leg.rebate_usd > 0 && (leg.rebate_status === 'PENDING' || rebateBasis === 'estimate') && (locale === 'en' ? 'Est. ' : '预计')}{netLabel}</span>
           <span className={`sensitive ${feeUnknown ? 'text-[var(--fg-3)]' : ''}`}>
-            {feeUnknown ? '—' : formatExecutionFee(cur, -leg.net_fee_usd, feeDecimals)}
+            {feeUnknown ? '—' : formatExecutionFee(cur, -leg.net_fee_usd, feeDecimals, rebateBasis === 'estimate' || rebateBasis === 'account_allocation')}
           </span>
         </div>
       </div>
@@ -850,7 +850,7 @@ export function TradesPage({
                     <span className="text-[var(--fg-2)]">{t('wf_funding')}</span>
                     <span className="sensitive">
                       {selected.funding_pnl_known === false ? t('lifecycle_unknown') : Math.abs(selected.funding_pnl_usd) > 0.0001
-                        ? cur.signedMoney(selected.funding_pnl_usd, selectedHasBatches ? 4 : 2)
+                        ? selected.funding_by_day && Object.keys(selected.funding_by_day).length ? formatExecutionFee(cur, selected.funding_pnl_usd, 2) : cur.signedMoney(selected.funding_pnl_usd, selectedHasBatches ? 4 : 2)
                         : cur.money(0)}
                     </span>
                   </div>

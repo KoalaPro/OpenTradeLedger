@@ -7,8 +7,9 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.cycle_evidence import event_fill, project_live_reduction, usd_fee
+from opentradeledger.adapters.easicoin.rebates import allocate_confirmed, rebate_transfers
 from opentradeledger.core.open_reductions import open_reduction_key
-from opentradeledger.core.position_lifecycle import build_position_events, trade_daily_amounts
+from opentradeledger.core.position_lifecycle import build_position_events, dated_cash, trade_daily_amounts
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -418,6 +419,8 @@ def _build_easicoin_closed_records(
                 "contract": contract,
                 "side": pos_side.upper(),
                 "is_partial_close": False,
+                "_funding_link": pz_id,
+                "_statement_has_funding": c_row.get("funding_fee") not in (None, ""),
                 "_cycle": cycle,
                 "_close_order_id": oid,
                 "_group_anchor": cycle["anchor"] if cycle else pz_id or unlinked_anchor,
@@ -608,6 +611,8 @@ def _build_easicoin_closed_records(
         consolidated.append(
             {
                 **last_rec,
+                "_funding_link": last_rec["_funding_link"] if len({r["_funding_link"] for r in grp}) == 1 else "",
+                "_statement_has_funding": any(r["_statement_has_funding"] for r in grp),
                 "record_key": primary_rk,
                 "is_partial_close": True,
                 "qty_base": f2(tot_q, 6),
@@ -642,6 +647,43 @@ def _build_easicoin_closed_records(
                 "note": str(j_merged.get("note") or ""),
             }
         )
+    # Funding is a separate signed execution (positive fee = cash paid). Only name
+    # it when both the position link and its independently reported settlement agree.
+    funding_windows = defaultdict(list)
+    for record in consolidated:
+        link = record.pop("_funding_link", "")
+        has_statement = record.pop("_statement_has_funding", False)
+        if link:
+            funding_windows[(record["contract"], record["side"], link)].append((record, has_statement))
+    matched = defaultdict(list)
+    seen_funding = set()
+    for row in fills:
+        if row.get("exec_type") != "Funding":
+            continue
+        ref = row.get("exec_id")
+        if not ref or ref in seen_funding:
+            continue
+        seen_funding.add(ref)
+        side = {"Buy": "LONG", "Sell": "SHORT"}.get(row.get("side"))
+        stamp = norm_ms(row.get("exec_time"))
+        key = (normalize_contract_symbol(row.get("symbol") or ""), side, row.get("pz_link_id"))
+        candidates = [(r, covered) for r, covered in funding_windows.get(key, ())
+                      if r["open_time_ms"] < stamp <= r["close_time_ms"]]
+        if len(candidates) != 1 or candidates[0][1]:
+            continue
+        fee = usd_fee(row.get("exec_fee"), row.get("fee_currency") or row.get("exec_fee_currency") or "USDT")
+        if fee is not None:
+            matched[candidates[0][0]["record_key"]].append((stamp, -dec(fee)))
+    for record in consolidated:
+        payments = matched.get(record["record_key"])
+        if payments:
+            total = sum(amount for _, amount in payments)
+            residual = dec(record["settlement_adjustment_usd"]) - total
+            if abs(residual) <= Decimal("0.00000001"):
+                record["funding_pnl_usd"] = float(total)
+                record["funding_by_day"] = dated_cash(payments)
+                record["settlement_adjustment_usd"] = float(residual)
+
     for pos in positions:
         symbol = str(pos.get("symbol") or "").upper()
         position_idx = str(pos.get("position_idx") or "")
@@ -681,6 +723,7 @@ def _reconcile_easicoin_rebates_and_principal(
     ec_futures_equity_usd: Decimal,
     ec_unrealized_usd: Decimal,
     now_f: float,
+    confirmed_transfers: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[Decimal, Decimal, str]:
     leg_fee_events: list[tuple[float, Decimal]] = []
     total_ec_fees = Decimal("0")
@@ -795,6 +838,7 @@ def _reconcile_easicoin_rebates_and_principal(
         ec_live_rebate_rate = Decimal("0")
 
     has_rebate_channel = ec_live_rebate_rate > 0
+    confirmed_legs = allocate_confirmed(ec_closed_records, confirmed_transfers)
     remaining_pool = estimated_rebate_pool
 
     for rec in ec_closed_records:
@@ -807,11 +851,13 @@ def _reconcile_easicoin_rebates_and_principal(
         t_close = float(rec["close_time_sec"])
         is_fresh = has_rebate_channel and ((now_f - t_close) <= EC_PENDING_REBATE_WINDOW_SEC)
 
-        rec_pending = Decimal("0")
-        for leg_obj, leg_fee, leg_mf in (
-            (rec["entry_leg"], raw_entry_fee, raw_entry_mf),
-            (rec["exit_leg"], raw_exit_fee, raw_exit_mf),
+        rec_pending = rec_settled = Decimal("0")
+        dates = []
+        for leg_name, leg_fee, leg_mf in (
+            ("entry_leg", raw_entry_fee, raw_entry_mf),
+            ("exit_leg", raw_exit_fee, raw_exit_mf),
         ):
+            leg_obj = rec[leg_name]
             if leg_fee <= 0:
                 leg_obj["rebate_status"] = "NONE"
                 continue
@@ -821,41 +867,54 @@ def _reconcile_easicoin_rebates_and_principal(
             remaining_pool -= pool_share
             gap = target_reb - pool_share
             eff_leg_reb = pool_share + (gap if is_fresh and gap > Decimal("0.0005") else Decimal("0"))
+            shares = confirmed_legs.get((rec["record_key"], leg_name), ())
+            settled = sum((v for _, v in shares), Decimal(0))
+            pending = Decimal(0) if shares else eff_leg_reb
+            dates.extend(shares)
+            eff_leg_reb = settled + pending
             mf_share = (leg_mf / leg_fee) if leg_fee > 0 else Decimal("0")
             l_m_reb = eff_leg_reb * mf_share
             l_t_reb = eff_leg_reb - l_m_reb
-            leg_obj["settled_rebate_usd"] = 0.0
-            leg_obj["pending_rebate_usd"] = float(eff_leg_reb)
+            leg_obj["settled_rebate_usd"] = float(settled)
+            leg_obj["pending_rebate_usd"] = float(pending)
             leg_obj["maker_rebate_usd"] = float(l_m_reb)
             leg_obj["taker_rebate_usd"] = float(l_t_reb)
             leg_obj["net_fee_usd"] = float(leg_fee - eff_leg_reb)
             leg_obj["rebate_pct"] = f2((eff_leg_reb / leg_fee * Decimal("100")), 2) if leg_fee > 0 else 0.0
-            leg_obj["rebate_status"] = "PENDING" if eff_leg_reb > 0 else "NONE"
+            leg_obj["rebate_status"] = "SETTLED" if settled else "PENDING" if pending else "NONE"
             leg_obj["rebate_settled_bj"] = ""
 
-            rec_pending += eff_leg_reb
+            rec_pending += pending
+            rec_settled += settled
 
         ex_leg_obj = rec["exit_leg"]
         ex_g_dec = dec(ex_leg_obj.get("gross_fee_usd"))
         ex_p_dec = dec(ex_leg_obj.get("pending_rebate_usd"))
         if ex_g_dec > 0 and rec.get("exit_batches"):
+            s_ratio_ec = dec(ex_leg_obj["settled_rebate_usd"]) / ex_g_dec
+            s_remaining = dec(ex_leg_obj["settled_rebate_usd"])
             p_ratio_ec = ex_p_dec / ex_g_dec
             for b_obj in rec["exit_batches"]:
                 bf_dec = dec(b_obj.get("gross_fee_usd"))
                 bp_dec = bf_dec * p_ratio_ec
-                b_obj["settled_rebate_usd"] = 0.0
+                bs_dec = s_remaining if b_obj is rec["exit_batches"][-1] else min(s_remaining, bf_dec * s_ratio_ec)
+                s_remaining -= bs_dec
+                b_obj["settled_rebate_usd"] = float(bs_dec)
                 b_obj["pending_rebate_usd"] = float(bp_dec)
-                b_obj["net_fee_usd"] = float(bf_dec - bp_dec)
+                b_obj["net_fee_usd"] = float(bf_dec - bp_dec - bs_dec)
 
-        if rec_pending > 0:
+        if rec_settled:
+            rec["rebate_basis"] = "account_allocation"
+            rec["rebates_by_day"] = dated_cash(dates)
+        elif rec_pending:
             rec["rebate_basis"] = "estimate"
-        rec["settled_rebate_usd"] = 0.0
+        rec["settled_rebate_usd"] = float(rec_settled)
         rec["pending_rebate_usd"] = float(rec_pending)
-        rec["net_fee_usd"] = float(raw_total_fee - rec_pending)
-        rec["effective_rebate_pct"] = f2((rec_pending / raw_total_fee * Decimal("100")), 2) if raw_total_fee > 0 else 0.0
-        rec["rebate_state"] = "PENDING" if rec_pending > 0 else "NONE"
-        rec["realized_net_pnl_usd"] = f2(raw_closed_pnl, 4)
-        rec["expected_net_pnl_usd"] = f2(raw_closed_pnl + rec_pending, 4)
+        rec["net_fee_usd"] = float(raw_total_fee - rec_pending - rec_settled)
+        rec["effective_rebate_pct"] = f2(((rec_pending + rec_settled) / raw_total_fee * Decimal("100")), 2) if raw_total_fee > 0 else 0.0
+        rec["rebate_state"] = "PENDING" if rec_pending else "SETTLED" if rec_settled else "NONE"
+        rec["realized_net_pnl_usd"] = float(raw_closed_pnl + rec_settled)
+        rec["expected_net_pnl_usd"] = float(raw_closed_pnl + rec_settled + rec_pending)
 
     return ec_principal_usd, ec_live_rebate_rate, principal_basis
 
@@ -1022,6 +1081,7 @@ def build_easicoin_venue_ledger(
 
     # Pending, failed, and unverified legacy rows remain archived for later reconciliation.
     transfers = [tr for tr in transfers if _transfer_completed(tr)]
+    transfer_options = rebate_transfers(scope, transfers)
     ec_principal_usd, ec_live_rebate_rate, principal_basis = _reconcile_easicoin_rebates_and_principal(
         ec_closed_records=ec_closed_records,
         easicoin_transfers=transfers,
@@ -1030,6 +1090,7 @@ def build_easicoin_venue_ledger(
         ec_futures_equity_usd=ec_futures_equity_usd,
         ec_unrealized_usd=ec_unrealized_usd,
         now_f=now_s,
+        confirmed_transfers=transfer_options,
     )
 
     public_trades = [
@@ -1042,6 +1103,12 @@ def build_easicoin_venue_ledger(
         )
         for r in ec_closed_records
     ]
+
+    for trade, record in zip(public_trades, ec_closed_records, strict=True):
+        if record.get("rebate_basis") == "account_allocation":
+            trade["account_allocated_rebate_usd"] = record["settled_rebate_usd"]
+        if record.get("funding_by_day"):
+            trade["funding_pnl_usd"] = record["funding_pnl_usd"]
 
     # Open positions
     ec_sl_protected: set[str] = set()
@@ -1158,6 +1225,7 @@ def build_easicoin_venue_ledger(
 
     # Conservation Law
     ec_book_sum_usd = sum((dec(r["gate_book_pnl_usd"]) for r in ec_closed_records), Decimal("0"))
+    confirmed_total = sum((dec(r["settled_rebate_usd"]) for r in ec_closed_records), Decimal("0"))
     ec_closed_sum_usd = sum((dec(r["realized_net_pnl_usd"]) for r in ec_closed_records), Decimal("0"))
     ec_futures_net_usd = ec_closed_sum_usd + ec_unrealized_usd
 
@@ -1179,8 +1247,8 @@ def build_easicoin_venue_ledger(
             "key": "easicoin_futures",
             "title_zh": "易币 (EasiCoin) 合约实收净盈亏",
             "label_zh": "易币 (EasiCoin) 合约实收净盈亏",
-            "detail": f"{len(ec_closed_records)} closed trades {ec_book_sum_usd:+.2f} U, open positions {ec_unrealized_usd:+.2f} U",
-            "detail_zh": f"易币 {len(ec_closed_records)} 笔平仓结算 {ec_book_sum_usd:+.2f} U，持仓浮盈 {ec_unrealized_usd:+.2f} U",
+            "detail": f"{len(ec_closed_records)} closed trades {ec_book_sum_usd:+.2f} U, confirmed rebates {confirmed_total:+.2f} U, open positions {ec_unrealized_usd:+.2f} U",
+            "detail_zh": f"易币 {len(ec_closed_records)} 笔平仓结算 {ec_book_sum_usd:+.2f} U，已确认返佣 {confirmed_total:+.2f} U，持仓浮盈 {ec_unrealized_usd:+.2f} U",
             "amount_usd": f2(ec_futures_net_usd, 2),
         }
     ]
@@ -1300,7 +1368,11 @@ def build_easicoin_venue_ledger(
             cash_ledger=_stock_cash_rows(ec_sb, meta, ec_uid),
             perpetuals=stock_perps,
         ),
-        fee_context={"live_rebate_rate": ec_live_rebate_rate},
+        fee_context={"live_rebate_rate": ec_live_rebate_rate, "rebate_transfers": [
+            row for row in transfer_options if row["confirmed"] or dec(row["amount"]) <= sum(
+                dec(r["total_fee_usd"]) for r in ec_closed_records if 0 < r["close_time_ms"] <= row["time_ms"]
+            )
+        ]},
     )
 
 
@@ -1345,6 +1417,7 @@ def build_easicoin_fee_matrix_row(
         "display_name_zh": ex["display_name_zh"],
         "color_token": ex["color_token"],
         "trade_count": len(range_trades),
+        "rebate_transfers": bundle.fee_context.get("rebate_transfers", []),
         "maker_gross_bps": f2(ec_m_gross_bps, 2),
         "maker_net_bps": f2(ec_m_net_bps, 2),
         "taker_gross_bps": f2(ec_t_gross_bps, 2),

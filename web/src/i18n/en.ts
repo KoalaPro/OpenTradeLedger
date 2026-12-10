@@ -161,6 +161,7 @@ export const en: Record<MessageKey, string> = {
   fee_offset: 'Fee offset',
   fee_offset_hint: 'This amount directly reduced the fees charged on this trade.',
   rebate_allocation: 'Allocated rebate',
+  rebate_owner_confirmed_hint: "'s rebate was confirmed by you and allocated to this trade in proportion to its fees.",
   rebate_allocation_hint: ' received account-level rebates. This trade receives a share based on its fees.',
   rebate_total: 'Rebate applied to this trade',
   rebate_includes_estimate: 'Rebate (incl. estimate)',
