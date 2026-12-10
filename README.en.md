@@ -6,6 +6,8 @@
 
 **A self-hosted, read-only trading ledger for reconciling trades, fees, funding payments, and P&L across crypto exchanges.**
 
+**Exchange API access is read-only.** When you create an API key, enable only read permissions. Credentials added in Settings are encrypted and stored only on the computer or NAS running your ledger. During sync, the ledger sends the API key, signature, and other required authentication fields to the corresponding exchange to read balances, trades, and account history.
+
 [![CI](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/ci.yml/badge.svg)](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/ci.yml)
 [![Docker GHCR](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/KoalaPro/OpenTradeLedger/pkgs/container/opentradeledger)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

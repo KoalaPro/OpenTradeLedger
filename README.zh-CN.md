@@ -6,6 +6,8 @@
 
 **部署在电脑或 NAS 上的多交易所只读账本，逐笔核对成交、手续费、资金费和实际盈亏。**
 
+**交易所 API 只用于读取账户数据。** 在交易所创建 API Key 时，只需开启读取权限。通过设置页添加的凭证仅加密保存在运行账本的电脑或 NAS 上。同步时，账本向对应交易所发送 API Key、签名等鉴权信息，查询余额、成交和资金流水。
+
 [![CI](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/ci.yml/badge.svg)](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/ci.yml)
 [![Docker GHCR](https://github.com/KoalaPro/OpenTradeLedger/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/KoalaPro/OpenTradeLedger/pkgs/container/opentradeledger)
 [![License: MIT](https://img.shields.io/badge/开源协议-MIT-blue.svg)](LICENSE)
