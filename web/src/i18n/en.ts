@@ -241,7 +241,7 @@ export const en: Record<MessageKey, string> = {
   cp_no_transfers: 'No copy trading cash activity recorded.',
   cp_no_rebates: 'No rebates have been verified as coming from copy trading.',
   cp_platforms: 'Venues',
-  cp_rebate_stream: 'Copy Rebate Stream',
+  cp_rebate_stream: 'Rebates attributed to copy trading',
   th_time: 'Time',
   th_direction: 'Direction',
   th_amount: 'Amount (USDT)',

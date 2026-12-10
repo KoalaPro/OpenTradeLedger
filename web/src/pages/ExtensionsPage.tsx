@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { StockActivityChange, StockActivityTime } from '../components/StockActivity'
 import { InstrumentMark } from '../components/InstrumentMark'
+import { CopyAccountRecords } from '../components/CopyAccountRecords'
 import { KpiCard } from '../components/KpiCard'
 import { PublicCopyWatcherPanel } from '../components/PublicCopyWatcherPanel'
 import { UnderlineTabs } from '../components/UnderlineTabs'
@@ -186,6 +187,7 @@ export function ExtensionsPage({
                     <tr>
                       <th>{t('th_venue')}</th>
                       <th className="text-right">{t('cp_invested')}</th>
+                      <th className="text-right">{t('cp_active_eq')}</th>
                       <th className="text-right">{t('cp_rebates')}</th>
                       <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
                     </tr>
@@ -197,11 +199,12 @@ export function ExtensionsPage({
                           <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
                         </td>
                         <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
+                        <td className="text-right whitespace-nowrap sensitive">{p.equity_usd == null ? '—' : cur.money(p.equity_usd)}</td>
                         <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
                           {p.rebate_usd == null ? t('cp_unverified') : `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
                         </td>
                         <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
-                          {p[pnlField] == null ? t('cp_flows_only') : cur.signedMoney(p[pnlField])}
+                          {p[pnlField] != null ? cur.signedMoney(p[pnlField]) : p.status === 'WALLET_ONLY' ? '—' : t('cp_flows_only')}
                         </td>
                       </tr>
                     ))}
@@ -210,6 +213,10 @@ export function ExtensionsPage({
               </div>
             </div>
           </section>
+
+          {cp.platforms.map(p => p.account_activity && (p.account_activity.funding.length > 0 || p.account_activity.receipts.length > 0) && (
+            <CopyAccountRecords key={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} activity={p.account_activity} />
+          ))}
 
           <section data-testid="copy-rebates-fullwidth" className="py-6 space-y-3">
             <h2 className="t-h2 px-5 pb-2 border-b border-[var(--border)]">{t('cp_rebate_stream')}</h2>

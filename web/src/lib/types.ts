@@ -294,6 +294,22 @@ export type SpotWalletBalance = Omit<SpotHolding, 'price_usd' | 'market_value_us
   market_value_usd: number | null
 }
 
+export interface CopyCashRecord {
+  time_ms: number
+  source_type: string
+  source_id: string
+  amount: string
+  currency: string
+  symbol?: string
+  trade_id?: string
+}
+
+export interface CopyAccountActivity {
+  funding: CopyCashRecord[]
+  receipts: CopyCashRecord[]
+  receipt_totals: Record<string, string>
+}
+
 export interface DashboardData {
   demo_mode: boolean
   explicit_demo_mode?: boolean
@@ -481,6 +497,7 @@ export interface DashboardData {
         venue_name_zh?: string
         color_token: string
         status: string
+        account_activity?: CopyAccountActivity
         invested_usd: number | null
         equity_usd: number | null
         book_pnl_usd?: number | null

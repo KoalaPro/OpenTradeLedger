@@ -19,6 +19,8 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.binance.client import binance_stock_catalog
+from opentradeledger.adapters.binance.copy_activity import copy_account_activity
+from opentradeledger.core.position_batch_pnl import reported_amount
 from opentradeledger.adapters.binance.family_rebates import cash_key, distinct_rebate_income
 from opentradeledger.adapters.binance.equity_receipts import personal_equity_rows, stock_convert_rows
 from opentradeledger.adapters.binance.hk_stocks import hk_cash_activity, hk_holdings
@@ -789,7 +791,10 @@ def _build_binance_closed_records(
             continue
         if not income_row.get("_linked_elsewhere"):
             unassigned.append({"recipient_account_id": account_id, "source_basis": "unknown", "currency": asset_r,
-                               "amount": str(income_row["income"]), "time_ms": norm_ms(income_row["time"])})
+                               "amount": str(income_row["income"]), "time_ms": norm_ms(income_row["time"]),
+                               "symbol": sym_r, "source_type": "COMMISSION_REBATE",
+                               "source_id": str(income_row.get("tranId") or ""),
+                               "trade_id": str(income_row.get("_original_trade_id") or income_row.get("tradeId") or "")})
         unmatched_reb_usd += r_usd
         total_bnb_rebate_qty += r_bnb
         if sym_r:
@@ -916,9 +921,12 @@ def _build_binance_copy_trading(
         (w for w in bn_wallet_rows if str(w.get("walletName") or "").strip().lower() == "copy trading"),
         None,
     )
-    copy_wallet_active = bool(copy_w and (copy_w.get("activate") or dec(copy_w.get("balance")) > 0))
-    live_copy_equity = dec(copy_w.get("balance")) if copy_w else Decimal("0")
-    if not copy_wallet_active and live_copy_equity <= 0:
+    balance = reported_amount(copy_w.get("balance")) if copy_w else None
+    live_copy_equity = balance if balance is not None else Decimal("0")
+    activated = bool(copy_w and str(copy_w.get("activate")).lower() in {"true", "1"})
+    empty_res["wallet_enabled"] = activated or live_copy_equity > 0
+    empty_res["reported_equity_usd"] = float(balance) if balance is not None else None
+    if not empty_res["wallet_enabled"]:
         return empty_res
 
     sf_events: list[tuple[float, str, Decimal, str]] = []
@@ -1207,7 +1215,7 @@ def build_binance_venue_ledger(
     linked = family.get("linked_elsewhere", set())
     if suppressed:
         binance_income = [
-            {**row, "tradeId": "", "_linked_elsewhere": cash_key(row) in linked}
+            {**row, "_original_trade_id": row.get("tradeId"), "tradeId": "", "_linked_elsewhere": cash_key(row) in linked}
             if row.get("incomeType") == "COMMISSION_REBATE" and cash_key(row) in suppressed else row for row in binance_income
         ]
     position_inputs = dict(
@@ -1512,15 +1520,16 @@ def build_binance_venue_ledger(
             "venue_name": meta.display_name,
             "venue_name_zh": meta.display_name_zh,
             "color_token": meta.color_token,
-            "status": bn_copy["status"],
-            "invested_usd": bn_copy["total_invested_usd"],
-            "equity_usd": bn_copy["current_equity_usd"],
-            "book_pnl_usd": bn_copy["book_pnl_usd"],
+            "status": bn_copy["status"] if has_bn_copy else "WALLET_ONLY",
+            "invested_usd": bn_copy["total_invested_usd"] if has_bn_copy and bn_copy["total_invested_usd"] > 0 else None,
+            "equity_usd": bn_copy["reported_equity_usd"],
+            "book_pnl_usd": bn_copy["book_pnl_usd"] if has_bn_copy and bn_copy["total_invested_usd"] > 0 else None,
+            "account_activity": copy_account_activity(binance_cashflows, binance_income, bn_meta["unassigned_rebate_receipts"]),
             "rebate_usd": bn_copy["rebate_total_usd"] if bn_copy["rebates"] else None,
             "combined_pnl_usd": bn_copy["combined_pnl_usd"] if bn_copy["rebates"] else None,
             "rebate_count": bn_copy["rebate_count"],
         }
-        if has_bn_copy
+        if bn_copy["wallet_enabled"]
         else None
     )
 
@@ -1564,7 +1573,7 @@ def build_binance_venue_ledger(
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(
-            has_copy_trading=has_bn_copy,
+            has_copy_trading=bn_copy_platform is not None,
             invested_usd=bn_copy["total_invested_usd"] if has_bn_copy else 0.0,
             active_equity_usd=bn_copy["current_equity_usd"] if has_bn_copy else 0.0,
             book_pnl_usd=bn_copy["book_pnl_usd"] if has_bn_copy else 0.0,

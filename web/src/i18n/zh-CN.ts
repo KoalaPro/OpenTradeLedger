@@ -239,7 +239,7 @@ export const zhCN = {
   cp_no_transfers: '尚无跟单资金流水。',
   cp_no_rebates: '目前没有能核实来自跟单的返佣。',
   cp_platforms: '各平台跟单状态',
-  cp_rebate_stream: '跟单返佣流水',
+  cp_rebate_stream: '已确认归属的跟单返佣流水',
   th_time: '时间',
   th_direction: '方向',
   th_amount: '金额 (USDT)',

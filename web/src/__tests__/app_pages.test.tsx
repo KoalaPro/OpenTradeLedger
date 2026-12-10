@@ -221,6 +221,28 @@ afterEach(() => {
 })
 
 describe('copy account coverage', () => {
+  it('opens every original Binance cash/rebate record and preserves long IDs and native precision', () => {
+    const base = { venue_id: 'binance', venue_name: 'Binance', venue_name_zh: '币安', color_token: 'binance',
+      status: 'WALLET_ONLY', invested_usd: null, equity_usd: 0, book_pnl_usd: null, combined_pnl_usd: null,
+      rebate_usd: null, rebate_count: 0 }
+    const funding = [{ source_type: 'C2C_BUY', source_id: '12345678901234567890', time_ms: 1760000000000,
+      amount: '12.00000000', currency: 'USDT' }]
+    const receipts = Array.from({ length: 23 }, (_, i) => ({ source_type: 'COMMISSION_REBATE',
+      source_id: String(2000 + i), trade_id: '90071992547409937', symbol: 'BTCUSDT', time_ms: 1760000000000-i,
+      amount: '0.00000001', currency: 'BTC' }))
+    const copy = { ...mockDashboard.extensions.copy_trading, platforms: [{ ...base,
+      account_activity: { funding, receipts, receipt_totals: { BTC: '0.00000023' } } }] }
+    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: copy } }
+    render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
+    expect(screen.getByText('12345678901234567890').closest('.sensitive')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /返佣到账.*23/ }))
+    expect(screen.getByText(/0.00000023 BTC/)).toBeTruthy()
+    expect(screen.getAllByText('90071992547409937').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(screen.getByText('2022')).toBeTruthy()
+    expect(screen.getAllByText('+0.00000001 BTC').length).toBeGreaterThan(0)
+  })
+
   it('shows independently known amounts as headlines and preserves unknown rebates and original cash', () => {
     const known = { venue_id: 'gate', venue_name: 'Gate', color_token: 'gate', status: 'SETTLED',
       invested_usd: 120, equity_usd: 0, book_pnl_usd: -16, combined_pnl_usd: null, rebate_usd: null, rebate_count: 0 }
