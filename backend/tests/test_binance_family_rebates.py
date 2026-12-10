@@ -1,7 +1,9 @@
 from decimal import Decimal
 
 from opentradeledger.adapters.registry import build_default_registry
+from opentradeledger.core.ledger_service import LedgerService
 from opentradeledger.core.store import LedgerStore
+from opentradeledger.security.vault import CredentialVault
 
 WHEN = 1760000000000
 
@@ -42,6 +44,7 @@ def test_exact_family_fill_reports_actual_payee_and_unlinked_cash_is_not_copy(tm
     assert trade["rebate_attributions"] == [
         {"recipient_account_id": "binance", "source_basis": "receipt", "amount": "0.0420123", "currency": "USDT"}]
     assert trader.exchange_card["net_pnl_usd"] == -.24
+    assert [r["rebate_usd"] for r in payer.copy_statement.rebates] == [0.50]
     assert payer.copy_trading.rebates == []
     assert [r["source_id"] for r in payer.copy_trading.platform["account_activity"]["receipts"]] == ["52"]
     receipt, = payer.fee_context["unassigned_rebate_receipts"]
@@ -56,6 +59,7 @@ def test_exact_family_fill_reports_actual_payee_and_unlinked_cash_is_not_copy(tm
     parent.upsert_records("fills", rows, key_fn=lambda r: str(r["id"]), ts_fn=lambda r: r["time"])
     payer, trader = build()
     assert all(t["settled_rebate_usd"] == 0 for bundle in [payer, trader] for t in bundle.trades)
+    assert payer.copy_statement.rebates == []
     assert len(payer.fee_context["unassigned_rebate_receipts"]) == 2
     assert {r["source_id"]: r["trade_id"] for r in payer.copy_trading.platform["account_activity"]["receipts"]} == {"51": "11", "52": ""}
 
@@ -100,3 +104,43 @@ def test_zero_copy_wallet_keeps_cash_and_unlinked_receipts_without_booking_them(
     assert not other.copy_trading.has_copy_trading
     assert other.daily_components == bundle.daily_components
     assert other.trades == bundle.trades and other.reconcile_streams == bundle.reconcile_streams
+
+
+def test_family_commission_cannot_create_or_extend_a_settled_copy_period(tmp_path):
+    store = LedgerStore(tmp_path)
+    service = LedgerService(store, CredentialVault(tmp_path), build_default_registry())
+    payer = store.venue_scope("binance")
+    child = store.venue_scope("binance__child")
+    payer.set_kv("account_uid", "100")
+    child.set_kv("account_uid", "200")
+    payer.set_kv("binance_subaccounts", {"discovery_status": "current", "accounts": [{"uid": "200"}]})
+    payer.set_kv("live_bundle", {"wallet_balances": [{"walletName": "Copy Trading", "activate": True, "balance": "0"}]})
+    child.set_kv("live_bundle", {"uid": "200"})
+    child.upsert_records("fills", [
+        dict(symbol="ETHUSDT", id=i, orderId=i, side=side, qty="1", price="100", time=WHEN+i*1000,
+             commission="0.12", commissionAsset="USDT", realizedPnl="0")
+        for i, side in [(11, "BUY"), (12, "SELL")]
+    ], key_fn=lambda r: str(r["id"]), ts_fn=lambda r: r["time"])
+    family_credit = dict(incomeType="COMMISSION_REBATE", tranId=71, tradeId="11", symbol="ETHUSDT",
+                         asset="USDT", income="0.04", time=WHEN+600000)
+    redemption = dict(incomeType="TRANSFER", tranId=72, asset="USDT", income="60", time=WHEN+300000)
+    payer.upsert_records("income", [family_credit, redemption], key_fn=lambda r: str(r["tranId"]), ts_fn=lambda r: r["time"])
+    payer.upsert_records("cashflows", [
+        dict(cf_type="C2C_BUY", cf_key="fund", asset="USDT", amount="100", time_ms=WHEN),
+    ], key_fn=lambda r: r["cf_key"], ts_fn=lambda r: r["time_ms"])
+
+    dashboard = service.get_dashboard(force_demo=False)
+    assert dashboard["extensions"]["copy_trading"]["platforms"] == []
+    trade, = dashboard["trades"]
+    assert trade["venue_id"] == "binance__child" and trade["settled_rebate_usd"] == 0.04
+    assert trade["rebate_attributions"][0]["recipient_account_id"] == "binance"
+
+    # The actual copy credit precedes redemption. A later family commission must not move that boundary.
+    credit = {**family_credit, "tradeId": "91", "tranId": 73, "time": WHEN+60000, "income": "0.20"}
+    payer.upsert_records("income", [credit], key_fn=lambda r: "current-key", ts_fn=lambda r: r["time"])
+    payer.upsert_records("income", [{**credit, "income": "0.2000"}], key_fn=lambda r: "legacy-key", ts_fn=lambda r: r["time"])
+    cp = service.get_dashboard(force_demo=False)["extensions"]["copy_trading"]
+    assert [r["amount_usd"] for r in cp["transfers"]] == [60, 100]
+    assert [r["rebate_usd"] for r in cp["rebates"]] == [0.20]
+    assert cp["total_invested_usd"] == 100 and cp["book_pnl_usd"] == -40
+    assert cp["combined_pnl_usd"] == -39.80

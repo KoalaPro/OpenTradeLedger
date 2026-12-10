@@ -1052,10 +1052,13 @@ def _build_copy_statement(
                 )
     sf_events.sort(key=lambda x: x[0])
 
-    # Match the account's own futures fills before family-level rebate assignments.
     rebates_by_trade = defaultdict(Decimal)
     receipts = []
     for row in binance_income:
+        # Family matching preserves the signed trade ID here when another wallet has a matching execution.
+        # Such a receipt cannot establish a copy period or contribute to copy PnL.
+        if row.get("_original_trade_id"):
+            continue
         amount = dec(row.get("income"))
         if str(row.get("incomeType") or "").upper() != "COMMISSION_REBATE" or amount <= 0:
             continue
@@ -1424,8 +1427,7 @@ def build_binance_venue_ledger(
 ) -> VenueLedgerBundle | None:
     scope = store.venue_scope("binance")
     bn_lb = scope.get_kv("live_bundle", None)
-    local_income = scope.load_records("income", desc=False)
-    binance_income = list(distinct_rebate_income(local_income))
+    binance_income = list(distinct_rebate_income(scope.load_records("income", desc=False)))
     binance_fills = scope.load_records("fills", desc=False)
     binance_orders = scope.load_records("orders", desc=True)
     binance_cashflows = scope.load_records("cashflows", desc=False)
@@ -1806,7 +1808,7 @@ def build_binance_venue_ledger(
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_statement=_build_copy_statement(
-            bn_wallet_rows=bn_wallet_rows, binance_cashflows=binance_cashflows, binance_income=local_income,
+            bn_wallet_rows=bn_wallet_rows, binance_cashflows=binance_cashflows, binance_income=binance_income,
             binance_fills=binance_fills, px_by_day=bn_meta["px_by_day"], dated_bnb=bn_meta["dated_bnb"],
             bn_spot_usdt_usd=bn_spot_usdt_usd, meta=meta,
         ),
