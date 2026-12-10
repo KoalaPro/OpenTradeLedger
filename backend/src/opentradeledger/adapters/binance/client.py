@@ -52,7 +52,7 @@ C2C_UNSETTLED_STATUSES = {
     "PENDING", "TRADING", "BUYER_PAYED", "DISTRIBUTING",
     "IN_APPEAL", "CANCELLED", "CANCELLED_BY_SYSTEM",
 }
-SAPI_150D_WINDOW_MS = 150 * 86400 * 1000
+TRANSFER_HISTORY_MS = 180 * 86400 * 1000
 _MISSING = object()
 
 
@@ -1370,9 +1370,66 @@ class BinanceReadOnlyClient:
                 break
         return records
 
+    async def _pay_history(self, start: int, end: int, warnings: list[str]) -> list[dict[str, Any]]:
+        records: dict[str, dict[str, Any]] = {}
+        windows = [(low, min(low + CAPITAL_WINDOW_MS, end))
+                   for low in range(start, end + 1, CAPITAL_WINDOW_MS + 1)]
+        while windows:
+            low, high = windows.pop()
+            page = await self._safe_get("/sapi/v1/pay/transactions", [
+                ("startTime", low), ("endTime", high), ("limit", 100),
+            ], default=None)
+            rows = page.get("data") if isinstance(page, dict) else None
+            if not isinstance(rows, list):
+                warnings.append("binance_pay: payment history unavailable")
+                break
+            if any(not isinstance(row, dict) or not (row.get("transactionId") or row.get("orderId"))
+                   or not low <= int(row.get("transactionTime") or 0) <= high for row in rows):
+                warnings.append("binance_pay: invalid receipt or date outside the requested range")
+                break
+            for row in rows:
+                ident = row.get("transactionId") or row.get("orderId")
+                records[str(ident)] = row
+            if len(rows) >= 100:
+                if low == high:
+                    warnings.append("binance_pay: one millisecond reached the payment history limit")
+                    continue
+                middle = (low + high) // 2
+                windows.extend([(low, middle), (middle + 1, high)])
+        return list(records.values())
+
+    async def _internal_transfer_window(
+        self, direction: str, low: int, high: int, warnings: list[str],
+    ) -> list[dict[str, Any]]:
+        records: dict[str, dict[str, Any]] = {}
+        page_number = 1
+        while True:
+            page = await self._safe_get("/sapi/v1/asset/transfer", [
+                ("type", direction), ("startTime", low), ("endTime", high),
+                ("current", page_number), ("size", 100),
+            ], default=None)
+            rows = page.get("rows") if isinstance(page, dict) else None
+            if isinstance(page, dict) and page.get("total") in (0, "0") and rows is None:
+                break
+            if not isinstance(rows, list):
+                warnings.append(f"binance_transfer: {direction} history unavailable")
+                break
+            previous = len(records)
+            for row in rows:
+                if isinstance(row, dict) and row.get("tranId"):
+                    records[str(row["tranId"])] = row
+            total = int(page.get("total") or 0)
+            if (total and len(records) >= total) or (not total and len(rows) < 100):
+                break
+            if len(records) == previous:
+                warnings.append(f"binance_transfer: {direction} pagination did not advance")
+                break
+            page_number += 1
+        return list(records.values())
+
     async def fetch_cashflows(
         self, *, since_sec: int, do_full: bool = False, include_c2c: bool = True,
-        capital_warnings: list[str] | None = None,
+        capital_warnings: list[str] | None = None, wallet_warnings: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch external deposits, withdrawals, C2C trades, Pay crypto-boxes, and BNB converts."""
         now_ms = self._now_ms()
@@ -1468,8 +1525,9 @@ class BinanceReadOnlyClient:
                 await asyncio.sleep(0.04)
 
         # 3. Binance Pay (Crypto Box red packets / internal transfers)
-        pay_res = await self._safe_get("/sapi/v1/pay/transactions", [("limit", 100)], default={})
-        for p in (pay_res.get("data") if isinstance(pay_res, dict) else None) or []:
+        if wallet_warnings is None:
+            wallet_warnings = []
+        for p in await self._pay_history(start_ms, now_ms, wallet_warnings):
             pt = int(p.get("transactionTime") or 0)
             if pt >= start_ms:
                 tid = str(p.get("transactionId") or p.get("orderId") or pt)
@@ -1494,15 +1552,11 @@ class BinanceReadOnlyClient:
             "FUNDING_UMFUTURE",
             "UMFUTURE_FUNDING",
         ):
-            t0 = start_ms
+            t0 = max(start_ms, now_ms - TRANSFER_HISTORY_MS + 1000)
             while t0 < now_ms:
-                t1 = min(now_ms, t0 + SAPI_150D_WINDOW_MS)
-                tr_res = await self._safe_get(
-                    "/sapi/v1/asset/transfer",
-                    [("type", tr_dir), ("startTime", t0), ("endTime", t1), ("size", 100)],
-                    default={},
-                )
-                for tr in (tr_res.get("rows") if isinstance(tr_res, dict) else None) or []:
+                t1 = min(now_ms, t0 + SAPI_30D_WINDOW_MS)
+                warnings_before = len(wallet_warnings)
+                for tr in await self._internal_transfer_window(tr_dir, t0, t1, wallet_warnings):
                     if str(tr.get("status") or "").upper() in ("CONFIRMED", "SUCCESS", ""):
                         ts_tr = int(tr.get("timestamp") or 0)
                         tid_tr = str(tr.get("tranId") or ts_tr)
@@ -1520,7 +1574,7 @@ class BinanceReadOnlyClient:
                             }
                         )
                 t0 = t1 + 1
-                if not do_full:
+                if not do_full or len(wallet_warnings) > warnings_before:
                     break
                 if self._owns_client and t0 < now_ms:
                     await asyncio.sleep(0.03)

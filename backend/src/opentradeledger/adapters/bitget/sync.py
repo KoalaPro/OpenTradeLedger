@@ -52,10 +52,14 @@ async def sync_bitget_venue(
     coverage = scope.get_kv("transfer_history_v1", {})
     previous = coverage.get("last_success_sec") if coverage.get("account_mode") == bg_mode else None
     transfer_since = min(since_sec, int(previous) - 60) if previous else now_s - FULL_BACKFILL_LOOKBACK_SEC
+    financial_backfill = do_full or (
+        bg_mode == "UTA" and not scope.get_kv("financial_history_v2")
+        and now_s - int(scope.get_kv("financial_history_attempt_sec") or 0) >= 86400
+    )
     bills = await client.fetch_financial_bills(
-        since_sec=since_sec,
+        since_sec=now_s - FULL_BACKFILL_LOOKBACK_SEC if financial_backfill else since_sec,
         account_mode=bg_mode,
-        include_tax_ledger=do_full, transfer_since_sec=transfer_since, warnings_out=transfer_warnings,
+        include_tax_ledger=financial_backfill, transfer_since_sec=transfer_since, warnings_out=transfer_warnings,
     )
 
     scope.upsert_records(
@@ -112,6 +116,9 @@ async def sync_bitget_venue(
         "account_mode": bg_mode, "last_success_sec": previous if transfer_warnings else now_s,
         "complete": not transfer_warnings,
     })
+    if financial_backfill:
+        scope.set_kv("financial_history_attempt_sec", now_s)
+        scope.set_kv("financial_history_v2", not transfer_warnings)
     scope.set_kv("backfill_completed", True)
 
     eq_val = float(bitget_classic_equity(live) if bg_mode == "CLASSIC" else bitget_uta_equity(live.get("uta_assets")))

@@ -488,6 +488,15 @@ class BitgetAdapter(BaseExchangeAdapter):
             except Exception as info_exc:
                 if is_transient_upstream_error(info_exc):
                     raise IdentityProbeTransientError(str(info_exc)) from info_exc
+            if mode == "UTA" and not out.get("remote_uid"):
+                settings = await client.get("/api/v3/account/settings")
+                if isinstance(settings, dict):
+                    uid = _clean_uid_candidate(settings.get("uid") or settings.get("userId"))
+                    if uid.isdecimal() and int(uid) > 0:
+                        out["remote_uid"] = uid
+                        if "parentId" in settings:
+                            parent = _clean_uid_candidate(settings["parentId"])
+                            out["account_role"] = "subaccount" if parent and parent != uid else "master"
             return out
         finally:
             if hasattr(client, "aclose"):
@@ -536,10 +545,13 @@ class MexcAdapter(BaseExchangeAdapter):
             account = await client.spot_request("GET", "/api/v3/account", signed=True)
             balances = account.get("balances") if isinstance(account, dict) else []
             out: dict[str, Any] = {"ok": True, "venue_id": self.meta.venue_id, "read_only": True, "balances": len(balances or [])}
-            if isinstance(account, dict):
-                uid = _clean_uid_candidate(account.get("uid"))
-                if uid:
-                    out["remote_uid"] = uid
+            uid = _clean_uid_candidate(account.get("uid")) if isinstance(account, dict) else ""
+            if not uid:
+                identity = await client.spot_request("GET", "/api/v3/uid", signed=True)
+                if isinstance(identity, dict):
+                    uid = _clean_uid_candidate(identity.get("uid") or identity.get("UID"))
+            if uid.isdecimal() and int(uid) > 0:
+                out["remote_uid"] = uid
             return out
         finally:
             if hasattr(client, "aclose"):

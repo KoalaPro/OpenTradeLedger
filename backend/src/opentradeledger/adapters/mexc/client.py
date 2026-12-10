@@ -109,6 +109,7 @@ _ALLOWED_SPOT_GET_PATHS: frozenset[str] = frozenset(
         "/api/v3/ticker/price",
         "/api/v3/klines",
         "/api/v3/account",
+        "/api/v3/uid",
         "/api/v3/myTrades",
         "/api/v3/mxDeduct/enable",
         "/api/v3/rebate/referCode",

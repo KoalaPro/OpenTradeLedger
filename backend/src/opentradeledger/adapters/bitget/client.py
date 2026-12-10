@@ -862,70 +862,87 @@ class BitgetReadOnlyClient:
             )
         return []
 
-    async def _fetch_uta_tax_windows(
-        self,
-        *,
-        start_ms: int,
-        end_ms: int,
-        max_empty_windows: int = 5,
+    async def _fetch_uta_financial_history(
+        self, path: str, extra: list[tuple[str, Any]], start: int, end: int, warnings: list[str],
     ) -> list[dict[str, Any]]:
-        """Fetch Bitget UTA `/api/v3/tax/records?bizType=USDT-FUTURES` in 7-day reverse windows (1 req/s rate limit)."""
-        dedup: dict[str, dict[str, Any]] = {}
-        w_end = int(end_ms)
-        floor_ms = max(0, int(start_ms))
-        empty_streak = 0
+        records = []
+        width = BG_WINDOW_MS
+        while end >= start:
+            low = max(start, end - width)
+            base = [*extra, ("startTime", low), ("endTime", end), ("limit", 100)]
+            cursor = ""
+            seen = set()
+            try:
+                while True:
+                    data = await self.get(path, [*base, ("cursor", cursor)] if cursor else base)
+                    if isinstance(data, dict) and "list" in data and data["list"] is None and not data.get("cursor"):
+                        break
+                    page = data.get("list") if isinstance(data, dict) else data
+                    if not isinstance(page, list):
+                        warnings.append(f"{path}: missing financial record list")
+                        return records
+                    records.extend(row for row in page if isinstance(row, dict))
+                    if not page or not isinstance(data, dict) or not data.get("cursor"):
+                        break
+                    cursor = str(data["cursor"])
+                    if cursor in seen:
+                        warnings.append(f"{path}: financial history cursor repeated")
+                        return records
+                    seen.add(cursor)
+            except BitgetApiError as exc:
+                message = str(exc.detail).lower()
+                cutoff = exc.code == "25200" or (exc.code == "00001" and "90" in message)
+                if not cursor and cutoff:
+                    # A rejected first timestamp can hide valid records later in the same window.
+                    if end - low < 1000:
+                        break
+                    width = (end - low) // 2
+                    continue
+                if _is_fatal_bitget_error(exc):
+                    raise
+                warnings.append(f"{path}: Bitget {exc.code}")
+                return records
+            end = low - 1
+        return records
 
-        while w_end > floor_ms:
-            w_start = max(floor_ms, w_end - BG_TAX_WINDOW_MS)
-            page_end = w_end
-            cursor: Optional[str] = None
-            win_count = 0
-            for _ in range(15):
+    async def _fetch_uta_tax_windows(
+        self, *, start_ms: int, end_ms: int, warnings: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read each seven-day tax window, paging by ID even for trades in the same millisecond."""
+        dedup: dict[str, dict[str, Any]] = {}
+        end = end_ms
+        while end >= start_ms:
+            start = max(start_ms, end - BG_TAX_WINDOW_MS)
+            # Very short requests return 48001. Overlap a previously covered
+            # hour at the oldest boundary and keep only the requested records.
+            query_end = min(end_ms, max(end, start + 3_600_000))
+            query_start = max(0, min(start, query_end - 3_600_000))
+            cursor = ""
+            seen = set()
+            while True:
                 if self._owns_client:
                     await asyncio.sleep(1.02)
-                params: list[tuple[str, Any]] = [
-                    ("bizType", "USDT-FUTURES"),
-                    ("startTime", w_start),
-                    ("endTime", page_end),
-                    ("limit", 100),
-                ]
+                params = [("bizType", "USDT-FUTURES"), ("startTime", query_start), ("endTime", query_end), ("limit", 500)]
                 if cursor:
                     params.append(("cursor", cursor))
-                res = await self._safe_get("/api/v3/tax/records", params, default=None)
-                if res is None:
+                data = await self._safe_get("/api/v3/tax/records", params, default=None)
+                rows = data.get("list", data.get("recordList")) if isinstance(data, dict) else data
+                if not isinstance(rows, list) or any(not isinstance(r, dict) or not r.get("id") for r in rows):
+                    if warnings is not None:
+                        warnings.append("bitget_tax: tax history unavailable or missing receipt ID")
+                    return list(dedup.values())
+                for row in rows:
+                    if start <= int(row.get("ts") or 0) <= end:
+                        dedup[str(row["id"])] = {**row, "_source": "v3_uta_tax"}
+                if len(rows) < 500:
                     break
-                rows = (
-                    res
-                    if isinstance(res, list)
-                    else ((res.get("list") or res.get("recordList") or []) if isinstance(res, dict) else [])
-                )
-                if not rows:
-                    break
-                for r in rows:
-                    if isinstance(r, dict):
-                        rid = str(r.get("id") or f"{r.get('ts')}_{r.get('type')}_{r.get('amount')}")
-                        dedup[rid] = {**dict(r), "_source": "v3_uta_tax"}
-                        win_count += 1
-                if len(rows) < 100:
-                    break
-                if isinstance(res, dict) and res.get("cursor"):
-                    cursor = str(res["cursor"])
-                    continue
-                min_ts = min(int(r.get("ts") or page_end) for r in rows if isinstance(r, dict))
-                if w_start < min_ts < page_end:
-                    page_end = min_ts - 1
-                    cursor = None
-                    continue
-                break
-
-            if win_count == 0:
-                empty_streak += 1
-                if empty_streak >= max_empty_windows:
-                    break
-            else:
-                empty_streak = 0
-            w_end = w_start - 1
-
+                cursor = str((data.get("cursor") if isinstance(data, dict) else "") or rows[-1]["id"])
+                if cursor in seen:
+                    if warnings is not None:
+                        warnings.append("bitget_tax: tax history cursor repeated")
+                    return list(dedup.values())
+                seen.add(cursor)
+            end = start - 1
         return list(dedup.values())
 
     async def _fetch_transfer_bills(
@@ -993,9 +1010,7 @@ class BitgetReadOnlyClient:
                        ("/api/v2/spot/account/bills", "v2_spot_bill"),)
         for path, source in sources:
             await self._fetch_transfer_bills(path, source, transfer_start, now_ms, out, transfer_warnings)
-        if warnings_out is not None:
-            warnings_out.extend(transfer_warnings)
-        elif transfer_warnings:
+        if warnings_out is None and transfer_warnings:
             logger.warning("%s", "; ".join(transfer_warnings))
 
         if account_mode == "UTA":
@@ -1019,30 +1034,28 @@ class BitgetReadOnlyClient:
             # 2. Fetch UTA futures tax ledger (full history on backfill, or latest 7d window for live Strategy/Copy runs)
             if include_tax_ledger:
                 uta_tax_rows = await self._fetch_uta_tax_windows(
-                    start_ms=max(t_cur, now_ms - 364 * 86400 * 1000),
-                    end_ms=now_ms,
-                    max_empty_windows=5,
+                    start_ms=max(t_cur, now_ms - 365 * 86400 * 1000),
+                    end_ms=now_ms, warnings=transfer_warnings,
                 )
             else:
                 uta_tax_rows = await self._fetch_uta_tax_windows(
                     start_ms=max(t_cur, now_ms - BG_TAX_WINDOW_MS),
-                    end_ms=now_ms,
-                    max_empty_windows=1,
+                    end_ms=now_ms, warnings=transfer_warnings,
                 )
             out.extend(uta_tax_rows)
 
-            # Supplement recent funding and tax records during a full backfill.
+            if include_tax_ledger:
+                for path, source, extra in (
+                    ("/api/v3/account/financial-records", "v3_uta_fin", [("category", "USDT-FUTURES")]),
+                    ("/api/v3/account/funding-financial-records", "v3_funding_fin", []),
+                ):
+                    history = await self._fetch_uta_financial_history(path, extra, t_cur, now_ms, transfer_warnings)
+                    out.extend({**row, "_source": source} for row in history)
+
+            # The spot tax archive has its own lookback.
             c_start = t_cur
             while include_tax_ledger and c_start < now_ms:
                 c_end = min(now_ms, c_start + BG_WINDOW_MS)
-                ff_win = await self._paginate_uta_cursor(
-                    "/api/v3/account/funding-financial-records",
-                    [("startTime", c_start), ("endTime", c_end), ("limit", 100)],
-                    max_pages=5,
-                )
-                for r in ff_win:
-                    out.append({**r, "_source": "v3_funding_fin"})
-
                 tax_res = await self._safe_get(
                     "/api/v2/tax/spot-record",
                     [("startTime", c_start), ("endTime", c_end), ("limit", 500)],
@@ -1059,8 +1072,12 @@ class BitgetReadOnlyClient:
                 await asyncio.sleep(0.28)
 
                 c_start = c_end + 1
+            if warnings_out is not None:
+                warnings_out.extend(transfer_warnings)
             return out
 
+        if warnings_out is not None:
+            warnings_out.extend(transfer_warnings)
         # Classic v2 mode
         c_start = t_cur
         while c_start < now_ms:

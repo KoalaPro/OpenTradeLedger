@@ -31,6 +31,10 @@ class Exchange:
         self.requests = []
 
     def respond(self, request):
+        if request.url.path == "/sapi/v1/pay/transactions":
+            return httpx.Response(200, json={"code": "000000", "data": []})
+        if request.url.path == "/sapi/v1/asset/transfer":
+            return httpx.Response(200, json={"total": 0, "rows": []})
         if request.url.path != PATH:
             return httpx.Response(200, json=[])
         params = request.url.params

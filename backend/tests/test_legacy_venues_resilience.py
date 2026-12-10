@@ -956,6 +956,10 @@ async def test_okx_bybit_binance_mexc_bitget_malformed_http200_preserve_120u_and
 
     def bn_handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
+        if p == "/sapi/v1/pay/transactions":
+            return httpx.Response(200, json={"code": "000000", "data": []})
+        if p == "/sapi/v1/asset/transfer":
+            return httpx.Response(200, json={"total": 0, "rows": []})
         if p == "/api/v3/account":
             return httpx.Response(200, json=bn_state["spot"])
         if p == "/sapi/v1/asset/wallet/balance":
@@ -1279,6 +1283,10 @@ async def test_binance_incremental_same_millisecond_1002_trades_and_502_orders_z
     def handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
         q = dict(req.url.params)
+        if p == "/sapi/v1/pay/transactions":
+            return httpx.Response(200, json={"code": "000000", "data": []})
+        if p == "/sapi/v1/asset/transfer":
+            return httpx.Response(200, json={"total": 0, "rows": []})
         if p == "/api/v3/account":
             return httpx.Response(200, json={"uid": 77, "balances": []})
         if p == "/sapi/v1/asset/wallet/balance":

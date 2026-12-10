@@ -20,6 +20,10 @@ async def test_capital_permission_gap_persists_and_ordinary_sync_recovers(tmp_pa
     blocked = True
 
     def reply(req):
+        if req.url.path == "/sapi/v1/pay/transactions":
+            return httpx.Response(200, json={"code": "000000", "data": []})
+        if req.url.path == "/sapi/v1/asset/transfer":
+            return httpx.Response(200, json={"total": 0, "rows": []})
         if req.url.path == path:
             if blocked:
                 return httpx.Response(403, json={"code": -2015, "msg": "permission denied"})

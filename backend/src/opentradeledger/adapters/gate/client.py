@@ -580,13 +580,15 @@ class GateReadOnlyClient:
         *,
         since_sec: int,
         extra_params: Sequence[tuple[str, str | int]] = (),
-        max_empty_windows: int = 3,
+        max_empty_windows: int | None = 3,
+        warnings: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         empty_streak = 0
         for w_from, w_to in self._iter_windows(since_sec):
             offset = 0
             window_count = 0
+            seen_ids: set[str] = set()
             while True:
                 params: list[tuple[str, Optional[str | int]]] = [
                     *extra_params,
@@ -595,9 +597,21 @@ class GateReadOnlyClient:
                     ("limit", 100),
                     ("offset", offset),
                 ]
-                rows = await self._safe_get(subpath, params, default=[])
-                if not isinstance(rows, list) or not rows:
+                rows = await self._safe_get(subpath, params, default=None, warnings=warnings)
+                if not isinstance(rows, list):
+                    if warnings is not None:
+                        if not warnings:
+                            warnings.append(f"{subpath}: missing order history list")
+                        return results
                     break
+                if not rows:
+                    break
+                if warnings is not None:
+                    ids = {str(r.get("id") or "") for r in rows if isinstance(r, dict)}
+                    if "" in ids or not ids - seen_ids:
+                        warnings.append(f"{subpath}: missing order ID or repeated page")
+                        return results
+                    seen_ids.update(ids)
                 results.extend(rows)
                 window_count += len(rows)
                 if len(rows) < 100:
@@ -605,7 +619,7 @@ class GateReadOnlyClient:
                 offset += 100
             if window_count == 0:
                 empty_streak += 1
-                if empty_streak >= max_empty_windows:
+                if max_empty_windows is not None and empty_streak >= max_empty_windows:
                     break
             else:
                 empty_streak = 0
@@ -659,15 +673,20 @@ class GateReadOnlyClient:
         return sorted(dedup.values(), key=lambda x: float(x.get("create_time") or 0), reverse=True)
 
     async def fetch_futures_finished_orders(self, *, since_sec: int) -> list[dict[str, Any]]:
+        self.finished_order_warnings: list[str] = []
+        since_sec = max(since_sec, int(self._clock_sec()) - 180 * 86400 + 60)
         rows = await self._paginate_futures_window_list(
-            "/futures/usdt/orders",
-            since_sec=since_sec,
-            extra_params=[("status", "finished")],
+            "/futures/usdt/orders_timerange", since_sec=since_sec,
+            max_empty_windows=None, warnings=self.finished_order_warnings,
         )
+        if self.finished_order_warnings:
+            recent = await self._safe_get("/futures/usdt/orders", [("status", "finished"), ("limit", 100)], default=[])
+            if isinstance(recent, list):
+                rows.extend(recent)
         dedup: dict[str, dict[str, Any]] = {}
         for r in rows:
             oid = str(r.get("id") or "").strip()
-            if oid:
+            if oid and r.get("status") == "finished":
                 dedup[oid] = r
         return sorted(dedup.values(), key=lambda x: float(x.get("create_time") or 0), reverse=True)
 

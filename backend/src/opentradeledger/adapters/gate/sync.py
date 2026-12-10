@@ -63,7 +63,13 @@ async def sync_gate_venue(
 
     closes = await client.fetch_futures_closes(since_sec=since_sec)
     trades = await client.fetch_futures_trades(since_sec=since_sec)
-    orders = await client.fetch_futures_finished_orders(since_sec=since_sec)
+    order_backfill = do_full or (
+        not scope.get_kv("order_timerange_backfilled")
+        and now_s - int(scope.get_kv("order_history_attempt_sec") or 0) >= 86400
+    )
+    orders = await client.fetch_futures_finished_orders(
+        since_sec=now_s - FULL_BACKFILL_LOOKBACK_SEC if order_backfill else since_sec,
+    )
     rebates = _dedup_partner_rebates(await client.fetch_partner_rebates(since_sec=since_sec))
     full_spot_book = do_full or not scope.get_kv("spot_window_backfill_v3", False)
     last_spot_sync = int(scope.get_kv("spot_book_synced_sec", 0) or 0)
@@ -165,6 +171,7 @@ async def sync_gate_venue(
     warnings.extend(stock_order_warnings)
     warnings.extend(stock_tx_warnings)
     warnings.extend(await archive_stock_history(scope, client, live_bundle, prev_live or {}, now_s, do_full))
+    warnings.extend(getattr(client, "finished_order_warnings", []))
     if spot_book_warnings:
         warnings.extend(spot_book_warnings)
     if warnings:
@@ -190,6 +197,9 @@ async def sync_gate_venue(
                 live_bundle[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live_bundle)
     scope.set_kv("backfill_completed", True)
+    if order_backfill:
+        scope.set_kv("order_history_attempt_sec", now_s)
+        scope.set_kv("order_timerange_backfilled", not getattr(client, "finished_order_warnings", []))
     if not spot_book_warnings:
         scope.set_kv("spot_book_synced_sec", now_s)
     scope.set_kv("spot_window_backfill_v3", not spot_book_warnings)
