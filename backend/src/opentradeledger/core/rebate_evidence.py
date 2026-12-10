@@ -194,6 +194,8 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
         else:
             entry = _wire(bill.amount, bill.currency, "unknown", owner)
             entry["time_ms"] = bill.time_ms
+            if venue_id == "bitget":
+                entry.update(source_id=bill.receipt_id, source_type="rebate_rewards")
             bundle.fee_context.setdefault("unassigned_rebate_receipts", []).append(entry)
 
     for i, trade in enumerate(bundle.trades):

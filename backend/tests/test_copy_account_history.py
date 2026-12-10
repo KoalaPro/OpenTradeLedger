@@ -41,5 +41,31 @@ def test_gate_fully_redeemed_history_remains_visible(tmp_path):
     cp_summary = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
     assert cp_summary["platforms"][0]["rebate_usd"] is None
     assert cp_summary["rebate_total_usd"] is None
+    assert {(r["source_id"], r["source_type"], r["native_amount"]) for r in cp_summary["transfers"]} == {
+        ("fct_out", "fct_out", "-100"), ("fct_in", "fct_in", "105")}
+    assert all(r["time_ms"] > 0 for r in cp_summary["transfers"])
     assert cp_summary["book_pnl_usd"] == 5
     assert cp_summary["combined_pnl_usd"] is None
+
+
+def test_cash_receipts_stay_with_each_copy_account_and_out_of_copy_profit(tmp_path):
+    store = LedgerStore(tmp_path)
+    gate = store.venue_scope("gate")
+    when = 1760000000000
+    gate.set_kv("live_bundle", {"wallet_total": {"details": {"quant": {"amount": "0"}}}})
+    gate.upsert_records("spot_account_book", [
+        dict(id="g1", type="fct_out", currency="USDT", change="-10", time=when),
+        dict(id="g2", type="pu_rebate", currency="USDT", change="0.00000051", time=when+100),
+    ], key_fn=lambda r: r["id"], ts_fn=lambda r: r["time"])
+    bitget = store.venue_scope("bitget")
+    bitget.upsert_records("bills", [
+        dict(id="b1", groupType="trace", type="", coin="USDT", amount="-5", ts=when, _source="v3_funding_fin"),
+        dict(id="b2", groupType="rewards", type="rebate_rewards", coin="BTC", amount="0.00000007",
+             ts=when+100, _source="v3_funding_fin"),
+    ], key_fn=lambda r: r["id"], ts_fn=lambda r: r["ts"])
+    cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
+    by_venue = {p["venue_id"]: p["account_activity"] for p in cp["platforms"]}
+    assert {v: a["receipt_totals"] for v, a in by_venue.items()} == {
+        "gate": {"USDT": "0.00000051"}, "bitget": {"BTC": "0.00000007"}}
+    assert {v: [r["source_id"] for r in a["receipts"]] for v, a in by_venue.items()} == {"gate": ["g2"], "bitget": ["b2"]}
+    assert cp["rebates"] == [] and cp["rebate_total_usd"] is None

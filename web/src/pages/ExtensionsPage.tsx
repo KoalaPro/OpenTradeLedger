@@ -135,118 +135,39 @@ export function ExtensionsPage({
               sub={<span data-testid="copy-book-pnl-sub" className="sensitive">
                 {equity.coverage || (cp.book_pnl_usd != null ? cur.signedMoney(cp.book_pnl_usd) : equity.value == null && t('cp_flows_only'))}
               </span>} />
-            <KpiCard label={t('cp_rebates')} value={rebate.value == null ? t('cp_unverified') : cur.signedMoney(rebate.value)}
-              valueClass={pnlTone(rebate.value ?? 0)} sub={rebate.coverage} />
+            <KpiCard label={t('cp_rebates')} value={rebate.value == null ? '—' : cur.signedMoney(rebate.value)}
+              valueClass={pnlTone(rebate.value ?? 0)} sub={rebate.coverage || (rebate.value == null && t('cp_rebate_unverified'))} />
             <KpiCard label={t(showBookPnl ? 'cp_book_pnl' : 'cp_combined')}
               value={pnl.value == null ? '—' : cur.signedMoney(pnl.value)} valueClass={pnlTone(pnl.value ?? 0)}
-              sub={pnl.coverage || (pnl.value == null ? t('cp_flows_only') : showBookPnl
-                ? t('cp_rebate_unverified') : cp.combined_roi_pct != null && fmtSignedPct(cp.combined_roi_pct))} />
+              sub={pnl.coverage || (pnl.value == null ? t('cp_flows_only') : !showBookPnl && cp.combined_roi_pct != null && fmtSignedPct(cp.combined_roi_pct))} />
           </section>
 
-          <section className="grid grid-cols-1 lg:grid-cols-2 border-b border-[var(--border)]">
-            <div className="py-6 lg:pr-6 lg:border-r border-[var(--border)] space-y-3">
-              <h2 className="t-h2 px-5">{t('cp_transfers')}</h2>
-              <div className="overflow-x-auto">
-                <table className="otl-table">
-                  <thead>
-                    <tr>
-                      <th>{t('th_venue')}</th>
-                      <th>{t('th_time')}</th>
-                      <th>{t('th_direction')}</th>
-                      <th className="text-right">
-                        {locale === 'en' ? 'Amount' : '金额'}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {!cp.transfers.length && <tr><td colSpan={4}>{t('cp_no_transfers')}</td></tr>}
-                    {cp.transfers.map((tr, i) => (
-                      <tr key={i}>
-                        <td>
-                          <VenueBadge venueId={tr.venue_id} name={vName(tr.venue_name, tr.venue_name_zh)} />
-                        </td>
-                        <td className="whitespace-nowrap text-[var(--fg-2)]">{tr.time_str}</td>
-                        <td>{locale === 'en' ? tr.direction : tr.direction_zh || tr.direction}</td>
-                        <td className="text-right font-semibold whitespace-nowrap sensitive">
-                          {tr.native_amount != null
-                            ? `${tr.native_amount.startsWith('-') ? '' : '+'}${tr.native_amount} ${tr.currency}`
-                            : tr.amount_usd == null ? '—' : cur.money(tr.amount_usd)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="py-6 lg:pl-6 border-t lg:border-t-0 border-[var(--border)] space-y-3">
-              <h2 className="t-h2 px-5">{t('cp_platforms')}</h2>
-              <div className="overflow-x-auto">
-                <table className="otl-table">
-                  <thead>
-                    <tr>
-                      <th>{t('th_venue')}</th>
-                      <th className="text-right">{t('cp_invested')}</th>
-                      <th className="text-right">{t('cp_active_eq')}</th>
-                      <th className="text-right">{t('cp_rebates')}</th>
-                      <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cp.platforms.map(p => (
-                      <tr key={p.venue_id}>
-                        <td className="whitespace-nowrap">
-                          <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
-                        </td>
-                        <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
-                        <td className="text-right whitespace-nowrap sensitive">{p.equity_usd == null ? '—' : cur.money(p.equity_usd)}</td>
-                        <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
-                          {p.rebate_usd == null ? t('cp_unverified') : `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
-                        </td>
-                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
-                          {p[pnlField] != null ? cur.signedMoney(p[pnlField]) : p.status === 'WALLET_ONLY' ? '—' : t('cp_flows_only')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-
-          {cp.platforms.map(p => p.account_activity && (p.account_activity.funding.length > 0 || p.account_activity.receipts.length > 0) && (
-            <CopyAccountRecords key={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} activity={p.account_activity} />
-          ))}
-
-          <section data-testid="copy-rebates-fullwidth" className="py-6 space-y-3">
-            <h2 className="t-h2 px-5 pb-2 border-b border-[var(--border)]">{t('cp_rebate_stream')}</h2>
+          <section className="py-5 border-b border-[var(--border)] space-y-3">
+            <h2 className="t-h2 px-5">{t('cp_platforms')}</h2>
             <div className="overflow-x-auto">
               <table className="otl-table">
                 <thead>
                   <tr>
                     <th>{t('th_venue')}</th>
-                    <th>{t('th_time')}</th>
-                    <th>{t('th_dest')}</th>
-                    <th className="text-right">{t('th_est_fee')}</th>
-                    <th className="text-right">{t('th_real_rebate')}</th>
+                    <th className="text-right">{t('cp_invested')}</th>
+                    <th className="text-right">{t('cp_active_eq')}</th>
+                    <th className="text-right">{t('cp_rebates')}</th>
+                    <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {!cp.rebates.length && <tr><td colSpan={5}>{t('cp_no_rebates')}</td></tr>}
-                  {cp.rebates.map((rb, i) => (
-                    <tr key={i}>
-                      <td>
-                        <VenueBadge venueId={rb.venue_id} name={vName(rb.venue_name, rb.venue_name_zh)} />
+                  {cp.platforms.map(p => (
+                    <tr key={p.venue_id}>
+                      <td className="whitespace-nowrap">
+                        <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
                       </td>
-                      <td className="whitespace-nowrap text-[var(--fg-2)]">{rb.time_str}</td>
-                      <td className="text-[var(--fg-2)]">
-                        {locale === 'en' ? rb.destination : rb.destination_zh || rb.destination}
+                      <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
+                      <td className="text-right whitespace-nowrap sensitive">{p.equity_usd == null ? '—' : cur.money(p.equity_usd)}</td>
+                      <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
+                        {p.rebate_usd == null ? '—' : `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
                       </td>
-                      <td className="text-right whitespace-nowrap text-[var(--fg-3)] sensitive">
-                        ~{cur.money(rb.est_gross_fee_usd, 3)}
-                      </td>
-                      <td className="text-right font-semibold whitespace-nowrap txt-pos sensitive">
-                        +{cur.money(rb.rebate_usd, 4)}
+                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
+                        {p[pnlField] != null ? cur.signedMoney(p[pnlField]) : p.status === 'WALLET_ONLY' ? '—' : t('cp_flows_only')}
                       </td>
                     </tr>
                   ))}
@@ -254,6 +175,7 @@ export function ExtensionsPage({
               </table>
             </div>
           </section>
+          <CopyAccountRecords copy={cp} />
         </div>
       )}
 

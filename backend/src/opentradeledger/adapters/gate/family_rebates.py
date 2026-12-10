@@ -33,6 +33,7 @@ class Credit:
     currency: str
     receipt_time: int
     receipt_uid: str
+    source_id: str
 
 
 def account_uids(scope) -> set[str]:
@@ -90,7 +91,7 @@ def _wallet_credits(recipient, scope):
         futures = currency == "USDT" and str(rec.get("source") or "").upper() == "FUTURES"
         credits.append(Credit(recipient, idx, norm_ms(row["time"]), dec(row["change"]), currency,
                               norm_ms(rec.get("commission_time")) if futures else 0,
-                              _uid(rec.get("user_id")) if futures else ""))
+                              _uid(rec.get("user_id")) if futures else "", str(row.get("id") or "")))
     return credits
 
 
@@ -342,5 +343,6 @@ def prepare_gate_family_rebate_context(store, account_ids):
                     role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched", "time_ms": c.time},
                 )
             elif c not in grouped:
-                ctx["unassigned_rebate_receipts"].append({**receipt, "time_ms": c.time, "source_basis": "unknown"})
+                ctx["unassigned_rebate_receipts"].append({**receipt, "time_ms": c.time, "source_basis": "unknown",
+                                                          "source_type": "pu_rebate", "source_id": c.source_id})
     return contexts

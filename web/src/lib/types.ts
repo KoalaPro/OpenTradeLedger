@@ -296,8 +296,8 @@ export type SpotWalletBalance = Omit<SpotHolding, 'price_usd' | 'market_value_us
 
 export interface CopyCashRecord {
   time_ms: number
-  source_type: string
-  source_id: string
+  source_type?: string
+  source_id?: string
   amount: string
   currency: string
   symbol?: string
@@ -509,6 +509,9 @@ export interface DashboardData {
         venue_id: string
         venue_name: string
         venue_name_zh?: string
+        time_ms?: number
+        source_id?: string
+        source_type?: string
         time_str: string
         native_amount?: string
         currency?: string
@@ -520,6 +523,9 @@ export interface DashboardData {
         venue_id: string
         venue_name: string
         venue_name_zh?: string
+        time_ms?: number
+        source_id?: string
+        source_type?: string
         time_str: string
         destination: string
         destination_zh?: string

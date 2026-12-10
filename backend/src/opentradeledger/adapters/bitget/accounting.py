@@ -1008,6 +1008,8 @@ def _copy_funding_activity(bills, meta, prices) -> VenueCopyBundle:
             "direction_zh": "跟单 · 资金账户收入" if amount > 0 else "跟单 · 资金账户支出",
             "amount_usd": float(value) if value is not None else None,
             "native_amount": format(amount.normalize(), "f"), "currency": coin,
+            "source_type": str(row.get("type") or row["groupType"]), "source_id": str(record_id or ""),
+            "time_ms": norm_ms(row.get("ts") or row.get("cTime")),
         })
     if not transfers:
         return VenueCopyBundle()

@@ -1207,6 +1207,9 @@ def build_gate_venue_ledger(
                     "direction": dir_en,
                     "direction_zh": dir_zh,
                     "amount_usd": f2(abs(chg), 2),
+                    "native_amount": format(chg, "f"), "currency": "USDT",
+                    "source_id": str(sb_row.get("id") or ""), "source_type": tp,
+                    "time_ms": norm_ms(sb_row.get("time")),
                 }
             )
     copy_transfers.sort(key=lambda x: x["time_sec"], reverse=True)
@@ -1386,7 +1389,8 @@ def build_gate_venue_ledger(
     unassigned_receipts = list(rebate_context.get("unassigned_rebate_receipts", []))
     for group in order_groups:
         if group not in booked_groups:
-            unassigned_receipts.extend(group_receipt(c, "unknown") for c in group.credits)
+            unassigned_receipts.extend({**group_receipt(c, "unknown"), "source_type": "pu_rebate",
+                                        "source_id": c.source_id} for c in group.credits)
     if rebate_context:
         gate_manual_settled_reb_usd = sum((r["amount"] for r in wallet_receipts if r["own_fill"]), Decimal(0))
     else:

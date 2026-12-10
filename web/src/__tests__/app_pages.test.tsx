@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import App from '../App'
 import { ExtensionsPage } from '../pages/ExtensionsPage'
 import { api } from '../lib/api'
@@ -232,10 +232,22 @@ describe('copy account coverage', () => {
       amount: '0.00000001', currency: 'BTC' }))
     const copy = { ...mockDashboard.extensions.copy_trading, platforms: [{ ...base,
       account_activity: { funding, receipts, receipt_totals: { BTC: '0.00000023' } } }] }
-    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: copy } }
+    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: { ...copy,
+      transfers: ['Gate', 'Bitget'].map(name => ({ venue_id: name.toLowerCase(), venue_name: name, time_str: '2026-01-01 01:00',
+        direction: 'Wallet credit', direction_zh: '资金到账', native_amount: '1.234', currency: 'USDT', amount_usd: 1.234 })),
+    } } }
     render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
+    const table = screen.getByRole('table', { name: '逐笔明细' })
+    expect(within(table).getByText('Gate')).toBeTruthy()
+    expect(within(table).getByText('Bitget')).toBeTruthy()
+    expect(within(table).getByText('币安')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: /币安.*逐笔明细/ })).toBeNull()
     expect(screen.getByText('12345678901234567890').closest('.sensitive')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /返佣到账.*23/ }))
+    fireEvent.click(screen.getByRole('button', { name: /返佣到账.*24/ }))
+    expect(within(table).getByText('OKX')).toBeTruthy()
+    expect(within(table).getByText('Main')).toBeTruthy()
+    fireEvent.change(screen.getByRole('combobox', { name: '平台' }), { target: { value: 'binance' } })
+    expect(screen.getByRole('button', { name: /返佣到账.*23/ })).toBeTruthy()
     expect(screen.getByText(/0.00000023 BTC/)).toBeTruthy()
     expect(screen.getAllByText('90071992547409937').length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('button', { name: '下一页' }))
@@ -255,12 +267,12 @@ describe('copy account coverage', () => {
     const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: copy } }
     const { container, rerender } = render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
     const cardValues = () => Array.from(container.querySelectorAll('.t-kpi'), node => node.textContent)
-    expect(cardValues()).toEqual(['120.00 U', '0.00 U', '待核实', '-16.00 U'])
+    expect(cardValues()).toEqual(['120.00 U', '0.00 U', '—', '-16.00 U'])
     expect(container.textContent).toContain('1/2')
     expect(container.textContent).toContain('-1.23456789 USDT')
     const onlyFlows = { ...data, extensions: { ...data.extensions, copy_trading: { ...copy, platforms: [partial] } } }
     rerender(<ExtensionsPage data={onlyFlows} enableWatcher={false} enableCopy enableStocks={false} />)
-    expect(cardValues()).toEqual(['—', '—', '待核实', '—'])
+    expect(cardValues()).toEqual(['—', '—', '—', '—'])
   })
 })
 
@@ -397,7 +409,7 @@ describe('OpenTradeLedger Full 6-Page Integration', () => {
     fireEvent.click(screen.getByTestId('nav-extensions'))
     await waitFor(() => expect(screen.getByTestId('public-watcher-view')).toBeTruthy())
     fireEvent.click(screen.getByTestId('ext-tab-copy'))
-    await waitFor(() => expect(screen.getByTestId('copy-rebates-fullwidth')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('table', { name: '逐笔明细' })).toBeTruthy())
     expect(screen.queryByRole('link', { name: /查看成本与复盘中的返佣/ })).toBeNull()
     fireEvent.click(screen.getByTestId('ext-tab-stock'))
     await waitFor(() => expect(screen.getByTestId('stock-module-view')).toBeTruthy())

@@ -112,7 +112,8 @@ def test_private_cash_is_visible_without_assigning_it_to_a_trade(venue, stream, 
     assert trade["rebate_attributions"] == [{"source_basis": "unknown", "amount": "0.25", "currency": "USD"}]
     assert bundle.fee_context["unassigned_rebate_receipts"] == [
         {"recipient_account_id": venue + "__child", "recipient_label": "Child", "source_basis": "unknown",
-         "time_ms": 1732280000000, "amount": "0.25", "currency": "USDT"}]
+         "time_ms": 1732280000000, "amount": "0.25", "currency": "USDT",
+         **({"source_id": valid["id"], "source_type": "rebate_rewards"} if venue == "bitget" else {})}]
 
 
 def test_hyperliquid_negative_fee_from_account_fills_verified_without_a_cash_rebate_bill(tmp_path):

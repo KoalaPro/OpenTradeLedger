@@ -32,7 +32,7 @@ from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
-from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, realized_trade_net, settled_trade_rebate
+from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, norm_ms, realized_trade_net, settled_trade_rebate
 from opentradeledger.security.vault import CredentialVault
 
 logger = logging.getLogger("opentradeledger.ledger")
@@ -870,7 +870,17 @@ class LedgerService:
                 total_copy_reb += dec(ct.rebate_usd)
                 total_copy_comb += dec(ct.combined_pnl_usd)
                 if ct.platform is not None:
-                    copy_platforms.append(ct.platform)
+                    platform = dict(ct.platform)
+                    receipts = bundle.fee_context.get("unassigned_rebate_receipts", [])
+                    if "account_activity" not in platform and receipts:
+                        totals = defaultdict(Decimal)
+                        for receipt in receipts:
+                            totals[receipt["currency"]] += dec(receipt["amount"])
+                        platform["account_activity"] = {
+                            "funding": [], "receipts": receipts,
+                            "receipt_totals": {coin: format(total, "f") for coin, total in totals.items()},
+                        }
+                    copy_platforms.append(platform)
                 copy_transfers.extend(ct.transfers)
                 copy_rebates.extend(ct.rebates)
 
@@ -1360,11 +1370,13 @@ class LedgerService:
                     "combined_roi_pct": merged_copy_roi if copy_principal_known and copy_pnl_known else None,
                     "platforms": copy_platforms,
                     "transfers": [
-                        {k: v for k, v in tr.items() if k != "time_sec"}
+                        {**{k: v for k, v in tr.items() if k != "time_sec"},
+                         "time_ms": tr.get("time_ms") or norm_ms(tr.get("time_sec"))}
                         for tr in copy_transfers
                     ],
                     "rebates": [
-                        {k: v for k, v in rb.items() if k != "time_sec"}
+                        {**{k: v for k, v in rb.items() if k != "time_sec"},
+                         "time_ms": rb.get("time_ms") or norm_ms(rb.get("time_sec"))}
                         for rb in copy_rebates
                     ],
                 },
