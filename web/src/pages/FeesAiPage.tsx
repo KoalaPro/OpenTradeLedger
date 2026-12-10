@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ChevronDown, Settings, ShieldCheck } from 'lucide-react'
 import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { FloatingModal } from '../components/FloatingModal'
@@ -53,13 +53,18 @@ export function FeesAiPage({
   generating,
   onGenerate,
   onGoConfigureAi,
+  showRebateReceipts = false,
 }: {
   data: DashboardData
   settings?: UserSettings
   generating: boolean
   onGenerate: (mode?: 'auto' | 'ai' | 'local_rules') => Promise<void>
   onGoConfigureAi?: () => void
+  showRebateReceipts?: boolean
 }) {
+  const receiptSectionRef = useCallback((node: HTMLDetailsElement | null) => {
+    if (node && showRebateReceipts) node.scrollIntoView?.({ block: 'start' })
+  }, [showRebateReceipts])
   const { locale, t } = useI18n()
   const isZh = locale !== 'en'
   const cur = useCurrency()
@@ -225,11 +230,12 @@ export function FeesAiPage({
         </div>
       </section>
 
-      {!!data.unassigned_rebate_receipts?.length && (
-        <details className="otl-chapter px-5">
+      {(showRebateReceipts || !!data.unassigned_rebate_receipts?.length) && (
+        <details className="otl-chapter px-5" open={showRebateReceipts || undefined}
+          ref={receiptSectionRef}>
           <summary className="cursor-pointer text-[14px] font-semibold">
             <span>{t('rebate_unassigned')}</span>
-            <span className="ml-2 text-[var(--fg-3)]">({data.unassigned_rebate_receipts.length})</span>
+            <span className="ml-2 text-[var(--fg-3)]">({data.unassigned_rebate_receipts?.length ?? 0})</span>
           </summary>
           <p className="my-2 text-[12px] text-[var(--fg-2)]">{t('rebate_unassigned_hint')}</p>
           <div className="overflow-auto max-h-80">
@@ -242,7 +248,7 @@ export function FeesAiPage({
                 </tr>
               </thead>
               <tbody>
-                {data.unassigned_rebate_receipts.map((row, i) => (
+                {(data.unassigned_rebate_receipts ?? []).map((row, i) => (
                   <tr key={i}>
                     <td>
                       <span aria-hidden="true" className="sm:hidden">{t('rebate_credit_time')} (UTC+8)</span>

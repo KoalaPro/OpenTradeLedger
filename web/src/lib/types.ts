@@ -458,22 +458,22 @@ export interface DashboardData {
   extensions: {
     copy_trading: {
       enabled: boolean
-      total_invested_usd: number
-      active_equity_usd: number
-      book_pnl_usd: number
+      total_invested_usd: number | null
+      active_equity_usd: number | null
+      book_pnl_usd: number | null
       rebate_total_usd: number
-      combined_pnl_usd: number
-      combined_roi_pct: number
+      combined_pnl_usd: number | null
+      combined_roi_pct: number | null
       platforms: Array<{
         venue_id: string
         venue_name: string
         venue_name_zh?: string
         color_token: string
         status: string
-        invested_usd: number
-        equity_usd: number
+        invested_usd: number | null
+        equity_usd: number | null
         rebate_usd: number
-        combined_pnl_usd: number
+        combined_pnl_usd: number | null
         rebate_count: number
       }>
       transfers: Array<{
@@ -481,9 +481,11 @@ export interface DashboardData {
         venue_name: string
         venue_name_zh?: string
         time_str: string
+        native_amount?: string
+        currency?: string
         direction: string
         direction_zh: string
-        amount_usd: number
+        amount_usd: number | null
       }>
       rebates: Array<{
         venue_id: string

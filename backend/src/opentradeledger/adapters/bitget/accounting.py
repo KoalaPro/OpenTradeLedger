@@ -464,53 +464,6 @@ def _build_bitget_closed_records(
             }
         )
 
-    # Detect Strategy Bot (`strategy`) & Copy (`trace`) sessions from `v3_funding_fin`
-    ff_seen: set[str] = set()
-    ff_sorted: list[Mapping[str, Any]] = []
-    for bl in sorted(
-        (b for b in bitget_bills if str(b.get("_source") or "") == "v3_funding_fin"),
-        key=lambda x: norm_ms(x.get("ts") or x.get("cTime")),
-    ):
-        fid = str(bl.get("id") or bl.get("recordId") or "").strip()
-        if fid and fid in ff_seen:
-            continue
-        if fid:
-            ff_seen.add(fid)
-        ff_sorted.append(bl)
-
-    bg_sessions: list[dict[str, Any]] = []
-    active_sess: dict[str, Any] | None = None
-    for f_row in ff_sorted:
-        f_ts = norm_ms(f_row.get("ts") or f_row.get("cTime"))
-        f_grp = str(f_row.get("groupType") or "").strip().lower()
-        f_tp = str(f_row.get("type") or "").strip().lower()
-        f_amt = dec(f_row.get("amount"))
-        if f_grp in ("strategy", "trace") and f_amt < 0:
-            if active_sess is None:
-                active_sess = {
-                    "kind": f_grp,
-                    "start_ms": f_ts,
-                    "end_ms": f_ts,
-                    "invested": abs(f_amt),
-                    "returned": Decimal("0"),
-                    "closed": False,
-                    "in_events": [(f_ts, f_grp, abs(f_amt), str(f_row.get("id") or ""))],
-                }
-            else:
-                active_sess["invested"] += abs(f_amt)
-                active_sess["end_ms"] = f_ts
-                active_sess["in_events"].append((f_ts, f_grp, abs(f_amt), str(f_row.get("id") or "")))
-        elif active_sess is not None and f_tp == "transfer_in" and f_amt > Decimal("5"):
-            active_sess["end_ms"] = f_ts
-            active_sess["returned"] = f_amt
-            active_sess["closed"] = True
-            active_sess["out_event"] = (f_ts, active_sess["kind"], f_amt, str(f_row.get("id") or ""))
-            bg_sessions.append(active_sess)
-            active_sess = None
-    if active_sess is not None:
-        active_sess["end_ms"] = norm_ms(now_f)
-        bg_sessions.append(active_sess)
-
     drafts.sort(key=lambda d: (d["t_close_ms"], d["t_open_ms"], d["record_key"]))
 
     leg_slots: list[dict[str, Any]] = []
@@ -818,7 +771,6 @@ def _build_bitget_closed_records(
         "has_ext_flow": has_ext_flow,
         "ext_net_principal_usd": net_principal,
         "unpriced_assets": sorted(unpriced_assets),
-        "copy_sessions": bg_sessions,
     }
     return records, bg_meta
 
@@ -1022,6 +974,42 @@ def _build_bitget_stock_section(
     )
 
 
+def _copy_funding_activity(bills, meta, prices) -> VenueCopyBundle:
+    # The funding record identifies the product. A generic transfer, including an
+    # equal amount on the next day, does not establish redemption or settlement.
+    transfers = []
+    seen = set()
+    for row in bills:
+        if row.get("_source") != "v3_funding_fin" or str(row.get("groupType")).lower() != "trace":
+            continue
+        amount = reported_amount(row.get("amount"))
+        coin = str(row.get("coin") or "").strip().upper()
+        ts = norm_sec(row.get("ts") or row.get("cTime"))
+        if amount is None or not amount or not coin or ts <= 0:
+            continue
+        record_id = row.get("id") or row.get("recordId")
+        if record_id and record_id in seen:
+            continue
+        seen.add(record_id)
+        value = transfer_usd(coin, abs(amount), ts, prices)
+        transfers.append({
+            "venue_id": "bitget", "venue_name": meta.display_name, "venue_name_zh": meta.display_name_zh,
+            "time_sec": ts, "time_str": fmt_bj(ts, "%Y-%m-%d %H:%M:%S"),
+            "direction": "Funding wallet credit" if amount > 0 else "Funding wallet debit",
+            "direction_zh": "跟单 · 资金账户收入" if amount > 0 else "跟单 · 资金账户支出",
+            "amount_usd": float(value) if value is not None else None,
+            "native_amount": format(amount.normalize(), "f"), "currency": coin,
+        })
+    if not transfers:
+        return VenueCopyBundle()
+    return VenueCopyBundle(has_copy_trading=True, transfers=transfers, platform={
+        "venue_id": "bitget", "venue_name": meta.display_name, "venue_name_zh": meta.display_name_zh,
+        "color_token": meta.color_token, "status": "FLOWS_ONLY", "invested_usd": None,
+        "equity_usd": None, "book_pnl_usd": None, "combined_pnl_usd": None,
+        "rebate_usd": 0.0, "rebate_count": 0,
+    })
+
+
 def build_bitget_venue_ledger(
     store: "LedgerStore",
     meta: AdapterMeta,
@@ -1047,7 +1035,7 @@ def build_bitget_venue_ledger(
     bg_spot_tickers = bg_lb.get("spot_tickers") or {}
     bg_fee_rates = scope.get_kv("fee_rates", {})
 
-    bg_all_records, bg_meta = _build_bitget_closed_records(
+    bg_closed_records, bg_meta = _build_bitget_closed_records(
         bitget_positions_history=pos_hist,
         open_positions=bg_lb.get("futures_positions") or (),
         bitget_fills=fills,
@@ -1060,8 +1048,7 @@ def build_bitget_venue_ledger(
         journals=journals,
         now_f=now_s,
     )
-    bg_sess_records = [r for r in bg_all_records if str(r.get("record_key") or "").startswith("bg_sess_")]
-    bg_closed_records = [r for r in bg_all_records if not str(r.get("record_key") or "").startswith("bg_sess_")]
+    copy_activity = _copy_funding_activity(bills, meta, scope.get_kv(PRICE_KEY, {}))
 
     stock_bundle, bg_spot_stk_val, bg_iso_stk_eq, bg_stock_net_usd = _build_bitget_stock_section(bg_lb, meta)
     stock_bundle.cash_ledger.extend(native_cash_rows(meta, [
@@ -1136,11 +1123,11 @@ def build_bitget_venue_ledger(
 
     bg_non_usdt_tokens_usd = max(Decimal("0"), bg_non_usdt_tokens_usd - bg_spot_stk_val)
     bg_total_equity_usd = bg_uta_equity_usd + bg_funding_usd + bg_iso_stk_eq
-    has_bitget = bool(bg_uid or bg_total_equity_usd > 0 or bg_all_records or bills or stock_bundle.cash_ledger)
+    has_bitget = bool(bg_uid or bg_total_equity_usd > 0 or bg_closed_records or bills or stock_bundle.cash_ledger)
     if not has_bitget:
         return None
 
-    bg_book_raw_sum = sum((dec(r.get("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_all_records), Decimal("0"))
+    bg_book_raw_sum = sum((dec(r.get("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_closed_records), Decimal("0"))
     family = scope.get_kv("bitget_subaccounts", {}) or {}
     family_evidence = bool(family.get("accounts") or scope.get_kv("account_role") == "subaccount"
                            or scope.count_records("bitget_subaccount_transfers"))
@@ -1156,18 +1143,13 @@ def build_bitget_venue_ledger(
     bg_raw_closed_sum = sum((dec(r.pop("_raw_realized_net", r["realized_net_pnl_usd"])) for r in bg_closed_records), Decimal("0"))
     bg_book_sum_usd = sum((dec(r.pop("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_closed_records), Decimal("0"))
     bg_manual_reb_usd = sum((dec(r.pop("_raw_settled_rebate", r["settled_rebate_usd"])) for r in bg_closed_records), Decimal("0"))
-    bg_copy_net_usd = sum((dec(r.pop("_raw_realized_net", r["realized_net_pnl_usd"])) for r in bg_sess_records), Decimal("0"))
-    bg_copy_book_usd = sum((dec(r.pop("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_sess_records), Decimal("0"))
-    bg_copy_reb_usd = sum((dec(r.pop("_raw_settled_rebate", r["settled_rebate_usd"])) for r in bg_sess_records), Decimal("0"))
-
-    has_bg_copy = bool((bg_meta.get("copy_sessions") or []) or bg_sess_records)
     bg_futures_net_usd = bg_raw_closed_sum + bg_unrealized_usd
     reconcile_to_equity = bg_meta["has_ext_flow"] or (estimate_principal and (bg_total_equity_usd > 0 or bg_principal_usd != 0))
     if reconcile_to_equity:
         bg_net_pnl_usd = bg_total_equity_usd - bg_principal_usd
-        bg_raw_adj_usd = bg_net_pnl_usd - (bg_futures_net_usd + bg_copy_net_usd + bg_stock_net_usd + bg_non_usdt_tokens_usd)
+        bg_raw_adj_usd = bg_net_pnl_usd - (bg_futures_net_usd + bg_stock_net_usd + bg_non_usdt_tokens_usd)
     else:
-        bg_net_pnl_usd = bg_futures_net_usd + bg_copy_net_usd + bg_stock_net_usd + bg_meta["unmatched_rebate_usd"]
+        bg_net_pnl_usd = bg_futures_net_usd + bg_stock_net_usd + bg_meta["unmatched_rebate_usd"]
         bg_raw_adj_usd = bg_meta["unmatched_rebate_usd"]
 
     public_trades = [
@@ -1232,22 +1214,12 @@ def build_bitget_venue_ledger(
     reconcile_streams: list[dict[str, Any]] = [
         {
             "key": "bitget_futures",
-            "title_zh": "Bitget 手操合约实收净盈亏" if has_bg_copy else "Bitget 统一账户合约实收净盈亏",
-            "label_zh": "Bitget 手操合约实收净盈亏" if has_bg_copy else "Bitget 统一账户合约实收净盈亏",
+            "title_zh": "Bitget 统一账户合约实收净盈亏",
+            "label_zh": "Bitget 统一账户合约实收净盈亏",
             "detail_zh": f"Bitget {len(bg_closed_records)} 笔平仓账面 {(bg_book_sum_usd + bg_unrealized_usd):+.2f} U + 手操实时返佣 +{bg_manual_reb_usd:.2f} U",
             "amount_usd": f2(bg_futures_net_usd, 2),
         }
     ]
-    if has_bg_copy:
-        reconcile_streams.append(
-            {
-                "key": "bitget_copy_trading",
-                "title_zh": "Bitget 历史跟单与策略综合净赚（已结清）",
-                "label_zh": "Bitget 历史跟单与策略综合净赚（已结清）",
-                "detail_zh": f"{len(bg_meta.get('copy_sessions') or [])} 轮划转（池账面 {bg_copy_book_usd:+.2f} U + T+1 返佣 +{bg_copy_reb_usd:.2f} U）",
-                "amount_usd": f2(bg_copy_net_usd, 2),
-            }
-        )
     if abs(bg_stock_net_usd) >= Decimal("0.01"):
         reconcile_streams.append(
             {
@@ -1278,18 +1250,13 @@ def build_bitget_venue_ledger(
     )
 
     today_bj_str = fmt_bj(now_s, "%Y-%m-%d")
-    bg_first_day = min((r["close_date_bj"] for r in bg_all_records if r.get("close_date_bj")), default=today_bj_str)
+    bg_first_day = min((r["close_date_bj"] for r in bg_closed_records if r.get("close_date_bj")), default=today_bj_str)
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)
     daily_comp: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     for bg_r in bg_closed_records:
         for day, amount in trade_daily_amounts(bg_r, dec(bg_r["realized_net_pnl_usd"])).items():
             daily_pnl[day] += amount
             daily_comp[day]["bitget_futures"] += amount
-    for bg_sr in bg_sess_records:
-        d_bs = bg_sr["close_date_bj"]
-        v_bs = dec(bg_sr["realized_net_pnl_usd"])
-        daily_pnl[d_bs] += v_bs
-        daily_comp[d_bs]["bitget_copy_trading"] += v_bs
     if bg_unrealized_usd != 0:
         daily_pnl[today_bj_str] += bg_unrealized_usd
         daily_comp[today_bj_str]["bitget_futures"] += bg_unrealized_usd
@@ -1308,27 +1275,6 @@ def build_bitget_venue_ledger(
         color_token=meta.color_token,
         spot_prices=px_float_map,
         excluded_symbols={h["symbol"] for h in stock_bundle.holdings},
-    )
-
-    bg_sessions = bg_meta.get("copy_sessions") or []
-    bg_inv_sum = sum((dec(s.get("invested")) for s in bg_sessions), Decimal("0"))
-    bg_act_prin = sum((dec(s.get("invested")) for s in bg_sessions if not bool(s.get("closed"))), Decimal("0"))
-    bg_copy_platform = (
-        {
-            "venue_id": "bitget",
-            "venue_name": meta.display_name,
-            "venue_name_zh": meta.display_name_zh,
-            "color_token": meta.color_token,
-            "status": "ACTIVE" if bg_act_prin > Decimal("0.01") else "SETTLED",
-            "invested_usd": f2(bg_inv_sum, 2),
-            "equity_usd": f2(bg_act_prin if bg_act_prin > Decimal("0.01") else Decimal("0"), 2),
-            "book_pnl_usd": f2(bg_copy_book_usd, 2),
-            "rebate_usd": f2(bg_copy_reb_usd, 2),
-            "combined_pnl_usd": f2(bg_copy_net_usd, 2),
-            "rebate_count": len(bg_sess_records),
-        }
-        if has_bg_copy
-        else None
     )
 
     if isinstance(uta_assets, Mapping) and uta_assets:
@@ -1369,15 +1315,7 @@ def build_bitget_venue_ledger(
         reconcile_streams=reconcile_streams,
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
-        copy_trading=VenueCopyBundle(
-            has_copy_trading=has_bg_copy,
-            invested_usd=f2(bg_inv_sum, 2) if has_bg_copy else 0.0,
-            active_equity_usd=f2(bg_act_prin if bg_act_prin > Decimal("0.01") else Decimal("0"), 2) if has_bg_copy else 0.0,
-            book_pnl_usd=f2(bg_copy_book_usd, 2) if has_bg_copy else 0.0,
-            rebate_usd=f2(bg_copy_reb_usd, 2) if has_bg_copy else 0.0,
-            combined_pnl_usd=f2(bg_copy_net_usd, 2) if has_bg_copy else 0.0,
-            platform=bg_copy_platform,
-        ),
+        copy_trading=copy_activity,
         stocks=stock_bundle,
         fee_context={"live_rebate_rate": bg_meta["live_rebate_rate"]},
     )

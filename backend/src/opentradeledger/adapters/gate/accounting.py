@@ -1044,7 +1044,8 @@ def build_gate_venue_ledger(
                 bal_sum += q_dec
         unified_equity_usd = bal_sum
     gate_futures_available_usd = dec(fa.get("available"))
-    quant_equity_usd = dec((wt_details.get("quant") or {}).get("amount"))
+    reported_quant_equity = reported_amount((wt_details.get("quant") or {}).get("amount"))
+    quant_equity_usd = reported_quant_equity or Decimal("0")
     stock_equity_usd = dec(
         stk_assets.get("equity")
         or stk_assets.get("total_equity")
@@ -1132,6 +1133,8 @@ def build_gate_venue_ledger(
         "fct_fee_refund": ("Profit Share Refund", "带单分润退回"),
     }
     copy_transfers: list[dict[str, Any]] = []
+    copy_deposit_days: set[str] = set()
+    gross_copy_principal = Decimal("0")
     net_copy_principal = Decimal("0")
     for sb_row in spot_account_book:
         tp = str(sb_row.get("type") or "")
@@ -1142,6 +1145,9 @@ def build_gate_venue_ledger(
             ts_s = norm_sec(sb_row.get("time"))
             if tp in ("fct_out", "fct_in", "fct_refund"):
                 net_copy_principal += -chg
+            if tp == "fct_out" and chg < 0:
+                gross_copy_principal -= chg
+                copy_deposit_days.add(fmt_bj(ts_s, "%Y-%m-%d"))
             dir_en, dir_zh = copy_labels[tp]
             copy_transfers.append(
                 {
@@ -1159,20 +1165,22 @@ def build_gate_venue_ledger(
 
     # Copy-pool transfers establish principal. Neither these nor a generic
     # FUTURES partner commission identify a copy-trading execution.
-    copy_book_pnl = (quant_equity_usd - net_copy_principal) if net_copy_principal > 0 else Decimal("0")
-    has_gate_copy = bool(net_copy_principal > 0 or quant_equity_usd > 0)
+    copy_book_pnl = (quant_equity_usd - net_copy_principal) if gross_copy_principal > 0 else Decimal("0")
+    has_gate_copy = bool(copy_transfers or quant_equity_usd > 0)
+    has_copy_valuation = gross_copy_principal > 0 and reported_quant_equity is not None
     gate_copy_platform = (
         {
             "venue_id": "gate",
             "venue_name": meta.display_name,
             "venue_name_zh": meta.display_name_zh,
             "color_token": meta.color_token,
-            "status": "ACTIVE" if quant_equity_usd > Decimal("0.01") else "SETTLED",
-            "invested_usd": f2(net_copy_principal, 2),
-            "equity_usd": f2(quant_equity_usd, 2),
-            "book_pnl_usd": f2(copy_book_pnl, 2),
+            "status": ("FLOWS_ONLY" if reported_quant_equity is None else
+                       "ACTIVE" if quant_equity_usd > Decimal("0.01") else "SETTLED"),
+            "invested_usd": f2(gross_copy_principal, 2) if gross_copy_principal > 0 else None,
+            "equity_usd": f2(quant_equity_usd, 2) if reported_quant_equity is not None else None,
+            "book_pnl_usd": f2(copy_book_pnl, 2) if has_copy_valuation else None,
             "rebate_usd": 0.0,
-            "combined_pnl_usd": f2(copy_book_pnl, 2),
+            "combined_pnl_usd": f2(copy_book_pnl, 2) if has_copy_valuation else None,
             "rebate_count": 0,
         }
         if has_gate_copy
@@ -1604,7 +1612,7 @@ def build_gate_venue_ledger(
             "manual_futures": sum(
                 (daily_comp_realized[d_k]["manual_futures"] for d_k in daily_comp_realized if d_k <= anchor_day), Decimal("0")
             ),
-            "copy_trading": (a_snap["quant"] - copy_prin_anchor) if copy_prin_anchor > 0 else Decimal("0"),
+            "copy_trading": (a_snap["quant"] - copy_prin_anchor) if any(day <= anchor_day for day in copy_deposit_days) else Decimal("0"),
             "gate_rebate_receipts": sum(
                 daily_comp_realized[day]["gate_rebate_receipts"] for day in daily_comp_realized if day <= anchor_day
             ),
@@ -1762,7 +1770,7 @@ def build_gate_venue_ledger(
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(
             has_copy_trading=has_gate_copy,
-            invested_usd=f2(net_copy_principal, 2) if has_gate_copy else 0.0,
+            invested_usd=f2(gross_copy_principal, 2) if has_gate_copy else 0.0,
             active_equity_usd=f2(quant_equity_usd, 2) if has_gate_copy else 0.0,
             book_pnl_usd=f2(copy_book_pnl, 2) if has_gate_copy else 0.0,
             rebate_usd=0.0,

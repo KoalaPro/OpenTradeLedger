@@ -19,6 +19,7 @@ export function ExtensionsPage({
   requestedTab,
   onTabChange,
   onGoSettings,
+  onGoRebateReceipts,
 }: {
   data: DashboardData
   enableWatcher?: boolean
@@ -28,6 +29,7 @@ export function ExtensionsPage({
   onTabChange?: (tab: ExtensionSubTab) => void
   onInspectSymbol?: (venueId: string, symbol: string, venueName?: string) => void
   onGoSettings?: () => void
+  onGoRebateReceipts?: () => void
 }) {
   const { locale, t } = useI18n()
   const cur = useCurrency()
@@ -67,6 +69,12 @@ export function ExtensionsPage({
   }
 
   const cp = data.extensions.copy_trading
+  function knownCopySubtotal(field: 'invested_usd' | 'equity_usd' | 'combined_pnl_usd') {
+    const known = cp.platforms.flatMap(p => p[field] == null ? [] : [p[field]])
+    if (!known.length) return t('cp_flows_only')
+    const subtotal = known.reduce((sum, amount) => sum + amount, 0)
+    return <span className="sensitive">{t('cp_known_subtotal')} {cur.money(subtotal)}</span>
+  }
   const st = data.extensions.stocks
   const activeFeeRates = st.venue_fee_rates
     .filter(vr => st.holdings.some(h => feeRateApplies(vr, h)))
@@ -113,13 +121,14 @@ export function ExtensionsPage({
       {activeTab === 'copy' && enableCopy && (
         <div key="copy" data-testid="copy-module-view" className="otl-panel-swap">
           <section className="otl-ledger-strip otl-kpi-grid">
-            <KpiCard label={t('cp_invested')} value={cur.money(cp.total_invested_usd)} />
+            <KpiCard label={t('cp_invested')} value={cp.total_invested_usd == null ? t('cp_incomplete') : cur.money(cp.total_invested_usd)}
+              sub={cp.total_invested_usd == null ? knownCopySubtotal('invested_usd') : undefined} />
             <KpiCard
               label={t('cp_active_eq')}
-              value={cur.money(cp.active_equity_usd)}
+              value={cp.active_equity_usd == null ? t('cp_incomplete') : cur.money(cp.active_equity_usd)}
               sub={
-                <span data-testid="copy-book-pnl-sub" className={`sensitive ${pnlTone(cp.book_pnl_usd)}`}>
-                  {cur.signedMoney(cp.book_pnl_usd)}
+                <span data-testid="copy-book-pnl-sub" className={`sensitive ${pnlTone(cp.book_pnl_usd ?? 0)}`}>
+                  {cp.active_equity_usd == null ? knownCopySubtotal('equity_usd') : cp.book_pnl_usd == null ? '—' : cur.signedMoney(cp.book_pnl_usd)}
                 </span>
               }
             />
@@ -130,9 +139,9 @@ export function ExtensionsPage({
             />
             <KpiCard
               label={t('cp_combined')}
-              value={cur.signedMoney(cp.combined_pnl_usd)}
-              valueClass={pnlTone(cp.combined_pnl_usd)}
-              sub={fmtSignedPct(cp.combined_roi_pct)}
+              value={cp.combined_pnl_usd == null ? t('cp_incomplete') : cur.signedMoney(cp.combined_pnl_usd)}
+              valueClass={cp.combined_pnl_usd == null ? '' : pnlTone(cp.combined_pnl_usd)}
+              sub={cp.combined_roi_pct == null ? knownCopySubtotal('combined_pnl_usd') : fmtSignedPct(cp.combined_roi_pct)}
             />
           </section>
 
@@ -147,11 +156,12 @@ export function ExtensionsPage({
                       <th>{t('th_time')}</th>
                       <th>{t('th_direction')}</th>
                       <th className="text-right">
-                        {locale === 'en' ? `Amount (${cur.code})` : `金额 (${cur.code})`}
+                        {locale === 'en' ? 'Amount' : '金额'}
                       </th>
                     </tr>
                   </thead>
                   <tbody>
+                    {!cp.transfers.length && <tr><td colSpan={4}>{t('cp_no_transfers')}</td></tr>}
                     {cp.transfers.map((tr, i) => (
                       <tr key={i}>
                         <td>
@@ -160,7 +170,9 @@ export function ExtensionsPage({
                         <td className="whitespace-nowrap text-[var(--fg-2)]">{tr.time_str}</td>
                         <td>{locale === 'en' ? tr.direction : tr.direction_zh || tr.direction}</td>
                         <td className="text-right font-semibold whitespace-nowrap sensitive">
-                          {cur.plainMoney(tr.amount_usd)}
+                          {tr.native_amount != null
+                            ? `${tr.native_amount.startsWith('-') ? '' : '+'}${tr.native_amount} ${tr.currency}`
+                            : tr.amount_usd == null ? '—' : cur.money(tr.amount_usd)}
                         </td>
                       </tr>
                     ))}
@@ -187,12 +199,12 @@ export function ExtensionsPage({
                         <td className="whitespace-nowrap">
                           <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
                         </td>
-                        <td className="text-right whitespace-nowrap sensitive">{cur.money(p.invested_usd)}</td>
+                        <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
                         <td className="text-right whitespace-nowrap txt-pos sensitive">
                           +{cur.money(p.rebate_usd)} ({p.rebate_count})
                         </td>
-                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p.combined_pnl_usd)}`}>
-                          {cur.signedMoney(p.combined_pnl_usd)}
+                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${p.combined_pnl_usd == null ? '' : pnlTone(p.combined_pnl_usd)}`}>
+                          {p.combined_pnl_usd == null ? t('cp_flows_only') : cur.signedMoney(p.combined_pnl_usd)}
                         </td>
                       </tr>
                     ))}
@@ -216,6 +228,7 @@ export function ExtensionsPage({
                   </tr>
                 </thead>
                 <tbody>
+                  {!cp.rebates.length && <tr><td colSpan={5}>{t('cp_no_rebates')}</td></tr>}
                   {cp.rebates.map((rb, i) => (
                     <tr key={i}>
                       <td>
@@ -236,6 +249,11 @@ export function ExtensionsPage({
                 </tbody>
               </table>
             </div>
+            {onGoRebateReceipts && (
+              <a href="#/fees/receipts" className="mx-5 text-sm text-[var(--accent)]" onClick={onGoRebateReceipts}>
+                {t('cp_see_receipts')}
+              </a>
+            )}
           </section>
         </div>
       )}
