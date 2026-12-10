@@ -67,12 +67,21 @@ export function ExtensionsPage({
   }
 
   const cp = data.extensions.copy_trading
-  function knownCopySubtotal(field: 'invested_usd' | 'equity_usd' | 'combined_pnl_usd') {
-    const known = cp.platforms.flatMap(p => p[field] == null ? [] : [p[field]])
-    if (!known.length) return t('cp_flows_only')
-    const subtotal = known.reduce((sum, amount) => sum + amount, 0)
-    return <span className="sensitive">{t('cp_known_subtotal')} {cur.money(subtotal)}</span>
+  type CopyAmount = 'invested_usd' | 'equity_usd' | 'book_pnl_usd' | 'rebate_usd' | 'combined_pnl_usd'
+  function copyAmount(total: number | null, field: CopyAmount) {
+    if (total != null) return { value: total, coverage: null }
+    const known = cp.platforms.filter(p => p[field] != null)
+    if (!known.length) return { value: null, coverage: null }
+    const names = known.map(p => vName(p.venue_name, p.venue_name_zh)).join(locale === 'en' ? ', ' : '、')
+    const coverage = <>{t('cp_known_subtotal')} · {known.length}/{cp.platforms.length} · <span className="sensitive">{names}</span></>
+    return { value: known.reduce((sum, p) => sum + p[field]!, 0), coverage }
   }
+  const invested = copyAmount(cp.total_invested_usd, 'invested_usd')
+  const equity = copyAmount(cp.active_equity_usd, 'equity_usd')
+  const rebate = copyAmount(cp.rebate_total_usd, 'rebate_usd')
+  const showBookPnl = cp.combined_pnl_usd == null && cp.platforms.some(p => p.rebate_usd == null)
+  const pnlField = showBookPnl ? 'book_pnl_usd' : 'combined_pnl_usd'
+  const pnl = copyAmount(showBookPnl ? cp.book_pnl_usd : cp.combined_pnl_usd, pnlField)
   const st = data.extensions.stocks
   const activeFeeRates = st.venue_fee_rates
     .filter(vr => st.holdings.some(h => feeRateApplies(vr, h)))
@@ -119,28 +128,18 @@ export function ExtensionsPage({
       {activeTab === 'copy' && enableCopy && (
         <div key="copy" data-testid="copy-module-view" className="otl-panel-swap">
           <section className="otl-ledger-strip otl-kpi-grid">
-            <KpiCard label={t('cp_invested')} value={cp.total_invested_usd == null ? t('cp_incomplete') : cur.money(cp.total_invested_usd)}
-              sub={cp.total_invested_usd == null ? knownCopySubtotal('invested_usd') : undefined} />
-            <KpiCard
-              label={t('cp_active_eq')}
-              value={cp.active_equity_usd == null ? t('cp_incomplete') : cur.money(cp.active_equity_usd)}
-              sub={
-                <span data-testid="copy-book-pnl-sub" className={`sensitive ${pnlTone(cp.book_pnl_usd ?? 0)}`}>
-                  {cp.active_equity_usd == null ? knownCopySubtotal('equity_usd') : cp.book_pnl_usd == null ? '—' : cur.signedMoney(cp.book_pnl_usd)}
-                </span>
-              }
-            />
-            <KpiCard
-              label={t('cp_rebates')}
-              value={cur.signedMoney(cp.rebate_total_usd)}
-              valueClass="txt-pos"
-            />
-            <KpiCard
-              label={t('cp_combined')}
-              value={cp.combined_pnl_usd == null ? t('cp_incomplete') : cur.signedMoney(cp.combined_pnl_usd)}
-              valueClass={cp.combined_pnl_usd == null ? '' : pnlTone(cp.combined_pnl_usd)}
-              sub={cp.combined_roi_pct == null ? knownCopySubtotal('combined_pnl_usd') : fmtSignedPct(cp.combined_roi_pct)}
-            />
+            <KpiCard label={t('cp_invested')} value={invested.value == null ? '—' : cur.money(invested.value)}
+              sub={invested.coverage || (invested.value == null && t('cp_flows_only'))} />
+            <KpiCard label={t('cp_active_eq')} value={equity.value == null ? '—' : cur.money(equity.value)}
+              sub={<span data-testid="copy-book-pnl-sub" className="sensitive">
+                {equity.coverage || (cp.book_pnl_usd != null ? cur.signedMoney(cp.book_pnl_usd) : equity.value == null && t('cp_flows_only'))}
+              </span>} />
+            <KpiCard label={t('cp_rebates')} value={rebate.value == null ? t('cp_unverified') : cur.signedMoney(rebate.value)}
+              valueClass={pnlTone(rebate.value ?? 0)} sub={rebate.coverage} />
+            <KpiCard label={t(showBookPnl ? 'cp_book_pnl' : 'cp_combined')}
+              value={pnl.value == null ? '—' : cur.signedMoney(pnl.value)} valueClass={pnlTone(pnl.value ?? 0)}
+              sub={pnl.coverage || (pnl.value == null ? t('cp_flows_only') : showBookPnl
+                ? t('cp_rebate_unverified') : cp.combined_roi_pct != null && fmtSignedPct(cp.combined_roi_pct))} />
           </section>
 
           <section className="grid grid-cols-1 lg:grid-cols-2 border-b border-[var(--border)]">
@@ -188,7 +187,7 @@ export function ExtensionsPage({
                       <th>{t('th_venue')}</th>
                       <th className="text-right">{t('cp_invested')}</th>
                       <th className="text-right">{t('cp_rebates')}</th>
-                      <th className="text-right">{t('th_net_pnl')}</th>
+                      <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -198,11 +197,11 @@ export function ExtensionsPage({
                           <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
                         </td>
                         <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
-                        <td className="text-right whitespace-nowrap txt-pos sensitive">
-                          +{cur.money(p.rebate_usd)} ({p.rebate_count})
+                        <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
+                          {p.rebate_usd == null ? t('cp_unverified') : `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
                         </td>
-                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${p.combined_pnl_usd == null ? '' : pnlTone(p.combined_pnl_usd)}`}>
-                          {p.combined_pnl_usd == null ? t('cp_flows_only') : cur.signedMoney(p.combined_pnl_usd)}
+                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
+                          {p[pnlField] == null ? t('cp_flows_only') : cur.signedMoney(p[pnlField])}
                         </td>
                       </tr>
                     ))}

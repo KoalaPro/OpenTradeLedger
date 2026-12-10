@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from '../App'
+import { ExtensionsPage } from '../pages/ExtensionsPage'
 import { api } from '../lib/api'
 import type { DashboardData, ExchangeAdapterInfo, UserSettings } from '../lib/types'
 
@@ -217,6 +218,28 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   window.history.replaceState(null, '', window.location.pathname)
+})
+
+describe('copy account coverage', () => {
+  it('shows independently known amounts as headlines and preserves unknown rebates and original cash', () => {
+    const known = { venue_id: 'gate', venue_name: 'Gate', color_token: 'gate', status: 'SETTLED',
+      invested_usd: 120, equity_usd: 0, book_pnl_usd: -16, combined_pnl_usd: null, rebate_usd: null, rebate_count: 0 }
+    const partial = { ...known, venue_id: 'bitget', venue_name: 'Bitget', status: 'FLOWS_ONLY',
+      invested_usd: null, equity_usd: null, book_pnl_usd: null }
+    const copy = { ...mockDashboard.extensions.copy_trading, total_invested_usd: null, active_equity_usd: null,
+      rebate_total_usd: null, combined_pnl_usd: null, combined_roi_pct: null, book_pnl_usd: null,
+      platforms: [known, partial], rebates: [], transfers: [{ venue_id: 'bitget', venue_name: 'Bitget', time_str: '10:00',
+        native_amount: '-1.23456789', currency: 'USDT', direction: 'Funding debit', direction_zh: '资金支出', amount_usd: 1.23456789 }] }
+    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: copy } }
+    const { container, rerender } = render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
+    const cardValues = () => Array.from(container.querySelectorAll('.t-kpi'), node => node.textContent)
+    expect(cardValues()).toEqual(['120.00 U', '0.00 U', '待核实', '-16.00 U'])
+    expect(container.textContent).toContain('1/2')
+    expect(container.textContent).toContain('-1.23456789 USDT')
+    const onlyFlows = { ...data, extensions: { ...data.extensions, copy_trading: { ...copy, platforms: [partial] } } }
+    rerender(<ExtensionsPage data={onlyFlows} enableWatcher={false} enableCopy enableStocks={false} />)
+    expect(cardValues()).toEqual(['—', '—', '待核实', '—'])
+  })
 })
 
 describe('extension routes', () => {

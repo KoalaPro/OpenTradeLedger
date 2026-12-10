@@ -1,5 +1,7 @@
 from opentradeledger.adapters.registry import build_default_registry
+from opentradeledger.core.ledger_service import LedgerService
 from opentradeledger.core.store import LedgerStore
+from opentradeledger.security.vault import CredentialVault
 
 
 def test_bitget_preserves_only_native_copy_postings(tmp_path):
@@ -22,6 +24,7 @@ def test_bitget_preserves_only_native_copy_postings(tmp_path):
         ("-42.75", "USDT"), ("0.002", "BTC"), ("0.01876543", "USDT")]
     assert copy.platform["invested_usd"] is None
     assert copy.platform["combined_pnl_usd"] is None
+    assert copy.platform["rebate_usd"] is None
     assert not copy.rebates
 
 
@@ -35,3 +38,8 @@ def test_gate_fully_redeemed_history_remains_visible(tmp_path):
     cp = build_default_registry().get("gate").build_venue_ledger(store, journals={}, now_s=1760001000).copy_trading
     assert cp.has_copy_trading and len(cp.transfers) == 2
     assert cp.invested_usd == 100 and cp.book_pnl_usd == 5
+    cp_summary = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
+    assert cp_summary["platforms"][0]["rebate_usd"] is None
+    assert cp_summary["rebate_total_usd"] is None
+    assert cp_summary["book_pnl_usd"] == 5
+    assert cp_summary["combined_pnl_usd"] is None

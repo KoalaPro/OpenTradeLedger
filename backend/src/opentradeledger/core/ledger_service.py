@@ -1264,7 +1264,9 @@ class LedgerService:
 
         copy_principal_known = all(p.get("invested_usd", 0) is not None for p in copy_platforms)
         copy_equity_known = all(p.get("equity_usd", 0) is not None for p in copy_platforms)
-        copy_pnl_known = all(p.get("combined_pnl_usd", 0) is not None for p in copy_platforms)
+        copy_book_known = all(p.get("book_pnl_usd") is not None for p in copy_platforms)
+        copy_rebate_known = all(p.get("rebate_usd") is not None for p in copy_platforms)
+        copy_pnl_known = all(p.get("combined_pnl_usd") is not None for p in copy_platforms)
         merged_copy_inv_f = f2(total_copy_invested, 2)
         merged_copy_comb_f = f2(total_copy_comb, 2)
         merged_copy_roi = round((merged_copy_comb_f / merged_copy_inv_f) * 100.0, 2) if merged_copy_inv_f > 0 else 0.0
@@ -1352,8 +1354,8 @@ class LedgerService:
                     "enabled": prefs.modules.copy_trading,
                     "total_invested_usd": merged_copy_inv_f if copy_principal_known else None,
                     "active_equity_usd": f2(total_copy_equity, 2) if copy_equity_known else None,
-                    "book_pnl_usd": f2(total_copy_book, 2) if copy_pnl_known else None,
-                    "rebate_total_usd": f2(total_copy_reb, 2),
+                    "book_pnl_usd": f2(total_copy_book, 2) if copy_book_known else None,
+                    "rebate_total_usd": f2(total_copy_reb, 2) if copy_rebate_known else None,
                     "combined_pnl_usd": merged_copy_comb_f if copy_pnl_known else None,
                     "combined_roi_pct": merged_copy_roi if copy_principal_known and copy_pnl_known else None,
                     "platforms": copy_platforms,

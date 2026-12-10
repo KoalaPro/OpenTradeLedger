@@ -256,8 +256,8 @@ def build_okx_venue_ledger(
             "invested_usd": copy_invested_usd,
             "equity_usd": copy_equity_usd,
             "book_pnl_usd": copy_pnl_usd,
-            "rebate_usd": 0.0,
-            "combined_pnl_usd": copy_pnl_usd,
+            "rebate_usd": None,
+            "combined_pnl_usd": None,
             "rebate_count": 0,
         }
 

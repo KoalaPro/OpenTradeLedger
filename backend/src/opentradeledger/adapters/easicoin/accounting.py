@@ -1215,8 +1215,8 @@ def build_easicoin_venue_ledger(
             "invested_usd": f2(copy_inv, 2),
             "equity_usd": f2(copy_eq, 2),
             "book_pnl_usd": f2(copy_book_pnl, 2),
-            "rebate_usd": 0.0,
-            "combined_pnl_usd": f2(copy_book_pnl, 2),
+            "rebate_usd": None,
+            "combined_pnl_usd": None,
             "rebate_count": 0,
         }
         if has_ec_ct

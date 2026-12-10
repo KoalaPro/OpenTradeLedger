@@ -472,7 +472,7 @@ export interface DashboardData {
       total_invested_usd: number | null
       active_equity_usd: number | null
       book_pnl_usd: number | null
-      rebate_total_usd: number
+      rebate_total_usd: number | null
       combined_pnl_usd: number | null
       combined_roi_pct: number | null
       platforms: Array<{
@@ -483,7 +483,8 @@ export interface DashboardData {
         status: string
         invested_usd: number | null
         equity_usd: number | null
-        rebate_usd: number
+        book_pnl_usd?: number | null
+        rebate_usd: number | null
         combined_pnl_usd: number | null
         rebate_count: number
       }>

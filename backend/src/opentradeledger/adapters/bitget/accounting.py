@@ -1015,7 +1015,7 @@ def _copy_funding_activity(bills, meta, prices) -> VenueCopyBundle:
         "venue_id": "bitget", "venue_name": meta.display_name, "venue_name_zh": meta.display_name_zh,
         "color_token": meta.color_token, "status": "FLOWS_ONLY", "invested_usd": None,
         "equity_usd": None, "book_pnl_usd": None, "combined_pnl_usd": None,
-        "rebate_usd": 0.0, "rebate_count": 0,
+        "rebate_usd": None, "rebate_count": 0,
     })
 
 

@@ -1516,8 +1516,8 @@ def build_binance_venue_ledger(
             "invested_usd": bn_copy["total_invested_usd"],
             "equity_usd": bn_copy["current_equity_usd"],
             "book_pnl_usd": bn_copy["book_pnl_usd"],
-            "rebate_usd": bn_copy["rebate_total_usd"],
-            "combined_pnl_usd": bn_copy["combined_pnl_usd"],
+            "rebate_usd": bn_copy["rebate_total_usd"] if bn_copy["rebates"] else None,
+            "combined_pnl_usd": bn_copy["combined_pnl_usd"] if bn_copy["rebates"] else None,
             "rebate_count": bn_copy["rebate_count"],
         }
         if has_bn_copy

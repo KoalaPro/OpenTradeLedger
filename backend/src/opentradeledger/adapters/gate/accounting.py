@@ -1227,8 +1227,8 @@ def build_gate_venue_ledger(
             "invested_usd": f2(gross_copy_principal, 2) if gross_copy_principal > 0 else None,
             "equity_usd": f2(quant_equity_usd, 2) if reported_quant_equity is not None else None,
             "book_pnl_usd": f2(copy_book_pnl, 2) if has_copy_valuation else None,
-            "rebate_usd": 0.0,
-            "combined_pnl_usd": f2(copy_book_pnl, 2) if has_copy_valuation else None,
+            "rebate_usd": None,
+            "combined_pnl_usd": None,
             "rebate_count": 0,
         }
         if has_gate_copy
