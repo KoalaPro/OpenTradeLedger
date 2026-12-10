@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import { beijingDateTime } from '../lib/format'
@@ -7,7 +6,7 @@ import { VenueBadge } from './VenueBadge'
 
 type CopyLedger = DashboardData['extensions']['copy_trading']
 type Kind = 'funding' | 'receipts'
-type View = Kind | 'copy'
+export type CopyRecordView = Kind | 'copy'
 interface Row {
   venue: string
   name: string
@@ -27,19 +26,23 @@ interface Row {
 }
 
 const pageSize = 20
-const labels: Record<string, [string, string]> = {
+export const copyFlowLabels: Record<string, [string, string]> = {
   C2C_BUY: ['C2C 买入', 'C2C purchase'], C2C_SELL: ['C2C 卖出', 'C2C sale'],
   DEPOSIT: ['充值', 'Deposit'], WITHDRAW: ['提现', 'Withdrawal'], TRANSFER: ['合约划转', 'Futures transfer'],
 }
 const native = (amount: string, currency?: string) => `${/^[+-]/.test(amount) ? '' : '+'}${amount} ${currency ?? ''}`.trim()
 
-export function CopyAccountRecords({ copy }: { copy: CopyLedger }) {
+export function CopyAccountRecords({ copy, selected, kind, setKind, pageIndex, setPageIndex }: {
+  copy: CopyLedger
+  selected: string
+  kind: CopyRecordView
+  setKind: (next: CopyRecordView) => void
+  pageIndex: number
+  setPageIndex: (page: number) => void
+}) {
   const { locale } = useI18n()
   const en = locale === 'en'
   const cur = useCurrency()
-  const [venue, setVenue] = useState('')
-  const [kind, setKind] = useState<View>(Object.keys(copy.estimated_rebate_totals || {}).length ? 'copy' : 'funding')
-  const [pageIndex, setPageIndex] = useState(0)
   const title = en ? 'Transaction details' : '逐笔明细'
   const kindLabels = { copy: en ? 'Copy rebates' : '跟单返佣', funding: en ? 'Cash activity' : '资金流水', receipts: en ? 'Rebate receipts' : '返佣到账' }
   const name = (v: { venue_name: string; venue_name_zh?: string }) => en ? v.venue_name : v.venue_name_zh || v.venue_name
@@ -63,7 +66,7 @@ export function CopyAccountRecords({ copy }: { copy: CopyLedger }) {
     if (!activity) continue
     for (const k of ['funding', 'receipts'] as const) {
       for (const r of activity[k]) {
-        const label = k === 'funding' ? (labels[r.source_type || '']?.[en ? 1 : 0] || kindLabels.funding)
+        const label = k === 'funding' ? (copyFlowLabels[r.source_type || '']?.[en ? 1 : 0] || kindLabels.funding)
           : (en ? 'Account rebate' : '账户返佣')
         rows.push({ venue: p.venue_id, name: name(p), time: beijingDateTime(r.time_ms), timeMs: r.time_ms, kind: k,
           label, source: r.source_type, scope: r.copy_estimate_basis ? (en ? 'Copy trading (estimated)' : '跟单（推算）') : accountScope,
@@ -77,12 +80,10 @@ export function CopyAccountRecords({ copy }: { copy: CopyLedger }) {
       }
     }
   }
-  const venues = new Map(rows.map(r => [r.venue, r.name]))
-  const selected = venues.has(venue) ? venue : ''
   const scoped = selected ? rows.filter(r => r.venue === selected) : rows
   const counts = { copy: scoped.filter(r => r.copyRebate).length, funding: 0, receipts: 0 }
   for (const r of scoped) counts[r.kind]++
-  const active = kind === 'copy' || counts[kind] || !scoped.length ? kind : kind === 'funding' ? 'receipts' : 'funding'
+  const active = kind
   const list = scoped.filter(r => active === 'copy' ? r.copyRebate : r.kind === active).sort((a, b) =>
     a.timeMs && b.timeMs ? b.timeMs - a.timeMs : b.time.localeCompare(a.time))
   const last = Math.max(0, Math.ceil(list.length / pageSize) - 1)
@@ -93,17 +94,15 @@ export function CopyAccountRecords({ copy }: { copy: CopyLedger }) {
     <section className="py-5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-5">
         <h2 className="t-h2">{title}</h2>
-        {venues.size > 1 && <select className="otl-input sensitive" aria-label={en ? 'Venue' : '平台'}
-          value={selected} onChange={e => { setVenue(e.target.value); setPageIndex(0) }}>
-          <option value="">{en ? 'All venues' : '全部平台'}</option>
-          {Array.from(venues, ([id, text]) => <option key={id} value={id}>{text}</option>)}
-        </select>}
       </div>
       <div className="flex flex-wrap items-center gap-2 px-5">
         {(['copy', 'funding', 'receipts'] as const).map(k =>
-          <button type="button" key={k} className="otl-btn" aria-pressed={active === k} disabled={k !== 'copy' && !counts[k]}
-            onClick={() => { setKind(k); setPageIndex(0) }}>{kindLabels[k]} ({counts[k]})</button>)}
+          <button type="button" key={k} className={active === k ? 'otl-btn otl-btn-primary' : 'otl-btn'} aria-pressed={active === k} disabled={k !== 'copy' && !counts[k]}
+            onClick={() => setKind(k)}>{kindLabels[k]} ({counts[k]})</button>)}
       </div>
+      {active === 'receipts' && counts.copy > 0 && <p className="px-5 text-xs text-[var(--fg-2)]">
+        {en ? `Includes the ${counts.copy} receipts shown under Copy rebates.` : `其中 ${counts.copy} 笔也列在「跟单返佣」中。`}
+      </p>}
       {active !== 'funding' && totalLines.length > 0 && <p className="px-5 text-xs text-[var(--fg-2)]">
         {active === 'copy' ? (en ? 'Estimated attribution' : '按到账回执推算') : (en ? 'Account receipts shown' : '表内账户返佣小计')} · <span className="sensitive">{totalLines.join(' · ')}</span>
       </p>}

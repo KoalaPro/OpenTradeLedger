@@ -44,6 +44,7 @@ def test_gate_fully_redeemed_history_remains_visible(tmp_path):
     assert {(r["source_id"], r["source_type"], r["native_amount"]) for r in cp_summary["transfers"]} == {
         ("fct_out", "fct_out", "-100"), ("fct_in", "fct_in", "105")}
     assert all(r["time_ms"] > 0 for r in cp_summary["transfers"])
+    assert cp_summary["platforms"][0]["redeemed_usd"] == 105
     assert cp_summary["book_pnl_usd"] == 5
     assert cp_summary["combined_pnl_usd"] is None
 
@@ -88,6 +89,7 @@ def test_estimated_gate_copy_rebates_need_a_matched_futures_report_inside_the_po
         dict(user_id=uid, source=product, commission_amount=amount, commission_asset="USDT", commission_time=sec)
         for sec, amount, uid, product in receipts], key_fn=lambda r: r["commission_amount"], ts_fn=lambda r: r["commission_time"])
     cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
+    assert cp["platforms"][0]["net_with_estimated_rebates_usd"] == -0.99
     assert cp["estimated_rebate_totals"] == {"USDT": "0.01000"}
     activity = cp["platforms"][0]["account_activity"]
     assert [(r["source_id"], r["copy_estimate_basis"]) for r in activity["receipts"] if r.get("copy_estimate_basis")] == [

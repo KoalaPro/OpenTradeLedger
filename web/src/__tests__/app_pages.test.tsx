@@ -292,6 +292,13 @@ describe('copy account coverage', () => {
     expect(cardValues()).toEqual(['120.00 U', '0.00 U', '—', '-16.00 U'])
     expect(container.textContent).toContain('1/2')
     expect(container.textContent).toContain('-1.23456789 USDT')
+    const statement = screen.getByRole('table', {name: '分平台账目'})
+    fireEvent.click(within(statement).getByRole('button', {name: 'Bitget · 资金流水'}))
+    expect((screen.getByRole('combobox', {name: '平台'}) as HTMLSelectElement).value).toBe('bitget')
+    expect(cardValues()).toEqual(['—', '—', '—', '—'])
+    expect(within(statement).queryByText('Gate')).toBeNull()
+    expect(within(screen.getByRole('table', {name: '逐笔明细'})).getByText('-1.23456789 USDT')).toBeTruthy()
+    fireEvent.change(screen.getByRole('combobox', {name: '平台'}), {target: {value: ''}})
     const onlyFlows = { ...data, extensions: { ...data.extensions, copy_trading: { ...copy, platforms: [partial] } } }
     rerender(<ExtensionsPage data={onlyFlows} enableWatcher={false} enableCopy enableStocks={false} />)
     expect(cardValues()).toEqual(['—', '—', '—', '—'])

@@ -1213,6 +1213,7 @@ def build_easicoin_venue_ledger(
             "color_token": meta.color_token,
             "status": "ACTIVE" if is_ct_active else "SETTLED",
             "invested_usd": f2(copy_inv, 2),
+            "redeemed_usd": f2(copy_red, 2) if copy_red else None,
             "equity_usd": f2(copy_eq, 2),
             "book_pnl_usd": f2(copy_book_pnl, 2),
             "rebate_usd": None,

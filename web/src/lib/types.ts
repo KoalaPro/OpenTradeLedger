@@ -500,6 +500,8 @@ export interface DashboardData {
         color_token: string
         status: string
         estimated_rebate_totals?: Record<string, string>
+        redeemed_usd?: number | null
+        net_with_estimated_rebates_usd?: number
         account_activity?: CopyAccountActivity
         invested_usd: number | null
         equity_usd: number | null

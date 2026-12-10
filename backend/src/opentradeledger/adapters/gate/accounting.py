@@ -1182,6 +1182,7 @@ def build_gate_venue_ledger(
     }
     copy_transfers: list[dict[str, Any]] = []
     copy_deposit_days: set[str] = set()
+    gross_redemptions = Decimal("0")
     gross_copy_principal = Decimal("0")
     net_copy_principal = Decimal("0")
     for sb_row in spot_account_book:
@@ -1193,6 +1194,8 @@ def build_gate_venue_ledger(
             ts_s = norm_sec(sb_row.get("time"))
             if tp in ("fct_out", "fct_in", "fct_refund"):
                 net_copy_principal += -chg
+            if tp in ("fct_in", "fct_refund") and chg > 0:
+                gross_redemptions += chg
             if tp == "fct_out" and chg < 0:
                 gross_copy_principal -= chg
                 copy_deposit_days.add(fmt_bj(ts_s, "%Y-%m-%d"))
@@ -1228,6 +1231,7 @@ def build_gate_venue_ledger(
             "status": ("FLOWS_ONLY" if reported_quant_equity is None else
                        "ACTIVE" if quant_equity_usd > Decimal("0.01") else "SETTLED"),
             "invested_usd": f2(gross_copy_principal, 2) if gross_copy_principal > 0 else None,
+            "redeemed_usd": f2(gross_redemptions, 2) if gross_redemptions else None,
             "equity_usd": f2(quant_equity_usd, 2) if reported_quant_equity is not None else None,
             "book_pnl_usd": f2(copy_book_pnl, 2) if has_copy_valuation else None,
             "rebate_usd": None,
@@ -1416,6 +1420,11 @@ def build_gate_venue_ledger(
         if r.get("source_id") in eligible and any(lo <= r["time_ms"] <= hi for lo, hi in periods) else r
         for r in unassigned_receipts
     ]
+    if gate_copy_platform and has_copy_valuation:
+        estimated = sum((dec(r["amount"]) for r in unassigned_receipts
+                         if r.get("copy_estimate_basis") == "gate_pool_period" and r["currency"] == "USDT"), Decimal(0))
+        if estimated:
+            gate_copy_platform["net_with_estimated_rebates_usd"] = f2(copy_book_pnl + estimated, 2)
     if rebate_context:
         gate_manual_settled_reb_usd = sum((r["amount"] for r in wallet_receipts if r["own_fill"]), Decimal(0))
     else:

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { StockActivityChange, StockActivityTime } from '../components/StockActivity'
 import { InstrumentMark } from '../components/InstrumentMark'
-import { CopyAccountRecords } from '../components/CopyAccountRecords'
+import { CopyLedger } from '../components/CopyLedger'
 import { KpiCard } from '../components/KpiCard'
 import { PublicCopyWatcherPanel } from '../components/PublicCopyWatcherPanel'
 import { UnderlineTabs } from '../components/UnderlineTabs'
@@ -9,7 +9,7 @@ import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import { feeRateApplies, holdingKey, marketLabel, stockPrice, stockPnl } from '../lib/stockDisplay'
-import { fmtSignedPct, fmtUsd, pnlTone } from '../lib/format'
+import { fmtUsd, pnlTone } from '../lib/format'
 import type { DashboardData, ExtensionSubTab } from '../lib/types'
 
 export function ExtensionsPage({
@@ -67,29 +67,6 @@ export function ExtensionsPage({
     onTabChange?.(next)
   }
 
-  const cp = data.extensions.copy_trading
-  type CopyAmount = 'invested_usd' | 'equity_usd' | 'book_pnl_usd' | 'rebate_usd' | 'combined_pnl_usd'
-  function copyAmount(total: number | null, field: CopyAmount) {
-    if (total != null) return { value: total, coverage: null }
-    const known = cp.platforms.filter(p => p[field] != null)
-    if (!known.length) return { value: null, coverage: null }
-    const names = known.map(p => vName(p.venue_name, p.venue_name_zh)).join(locale === 'en' ? ', ' : '、')
-    const coverage = <>{t('cp_known_subtotal')} · {known.length}/{cp.platforms.length} · <span className="sensitive">{names}</span></>
-    return { value: known.reduce((sum, p) => sum + p[field]!, 0), coverage }
-  }
-  const invested = copyAmount(cp.total_invested_usd, 'invested_usd')
-  const equity = copyAmount(cp.active_equity_usd, 'equity_usd')
-  const rebate = copyAmount(cp.rebate_total_usd, 'rebate_usd')
-  const estimateLabel = locale === 'en' ? 'Estimated copy rebates' : '跟单返佣（推算）'
-  function formatEstimate(totals?: Record<string, string>) {
-    return Object.entries(totals || {}).map(([coin, amount]) =>
-      coin === 'USDT' ? cur.signedMoney(Number(amount)) : `${amount} ${coin}`).join(' · ')
-  }
-  const estimated = formatEstimate(cp.estimated_rebate_totals)
-  const estimateOnly = rebate.value == null && Boolean(estimated)
-  const showBookPnl = cp.combined_pnl_usd == null && cp.platforms.some(p => p.rebate_usd == null)
-  const pnlField = showBookPnl ? 'book_pnl_usd' : 'combined_pnl_usd'
-  const pnl = copyAmount(showBookPnl ? cp.book_pnl_usd : cp.combined_pnl_usd, pnlField)
   const st = data.extensions.stocks
   const activeFeeRates = st.venue_fee_rates
     .filter(vr => st.holdings.some(h => feeRateApplies(vr, h)))
@@ -134,57 +111,7 @@ export function ExtensionsPage({
       )}
 
       {activeTab === 'copy' && enableCopy && (
-        <div key="copy" data-testid="copy-module-view" className="otl-panel-swap">
-          <section className="otl-ledger-strip otl-kpi-grid">
-            <KpiCard label={t('cp_invested')} value={invested.value == null ? '—' : cur.money(invested.value)}
-              sub={invested.coverage || (invested.value == null && t('cp_flows_only'))} />
-            <KpiCard label={t('cp_active_eq')} value={equity.value == null ? '—' : cur.money(equity.value)}
-              sub={<span data-testid="copy-book-pnl-sub" className="sensitive">
-                {equity.coverage || (cp.book_pnl_usd != null ? cur.signedMoney(cp.book_pnl_usd) : equity.value == null && t('cp_flows_only'))}
-              </span>} />
-            <KpiCard label={estimateOnly ? estimateLabel : t('cp_rebates')} value={rebate.value == null ? estimated || '—' : cur.signedMoney(rebate.value)}
-              valueClass={pnlTone(rebate.value ?? 0)} sub={estimateOnly ? (locale === 'en' ? 'From credited receipts' : '按到账回执计算') : estimated ? `${estimateLabel} ${estimated}` : rebate.coverage || (rebate.value == null && t('cp_rebate_unverified'))} />
-            <KpiCard label={t(showBookPnl ? 'cp_book_pnl' : 'cp_combined')}
-              value={pnl.value == null ? '—' : cur.signedMoney(pnl.value)} valueClass={pnlTone(pnl.value ?? 0)}
-              sub={pnl.coverage || (pnl.value == null ? t('cp_flows_only') : !showBookPnl && cp.combined_roi_pct != null && fmtSignedPct(cp.combined_roi_pct))} />
-          </section>
-
-          <section className="py-5 border-b border-[var(--border)] space-y-3">
-            <h2 className="t-h2 px-5">{t('cp_platforms')}</h2>
-            <div className="overflow-x-auto">
-              <table className="otl-table">
-                <thead>
-                  <tr>
-                    <th>{t('th_venue')}</th>
-                    <th className="text-right">{t('cp_invested')}</th>
-                    <th className="text-right">{t('cp_active_eq')}</th>
-                    <th className="text-right">{locale === 'en' ? 'Copy rebates' : '跟单返佣'}</th>
-                    <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cp.platforms.map(p => (
-                    <tr key={p.venue_id}>
-                      <td className="whitespace-nowrap">
-                        <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
-                      </td>
-                      <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
-                      <td className="text-right whitespace-nowrap sensitive">{p.equity_usd == null ? '—' : cur.money(p.equity_usd)}</td>
-                      <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
-                        {p.rebate_usd != null && `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
-                        {formatEstimate(p.estimated_rebate_totals) ? <div>{formatEstimate(p.estimated_rebate_totals)} · {locale === 'en' ? 'estimated' : '推算'}</div> : p.rebate_usd == null && '—'}
-                      </td>
-                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
-                        {p[pnlField] != null ? cur.signedMoney(p[pnlField]) : p.status === 'WALLET_ONLY' ? '—' : t('cp_flows_only')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <CopyAccountRecords copy={cp} />
-        </div>
+        <CopyLedger copy={data.extensions.copy_trading} />
       )}
 
       {activeTab === 'stock' && enableStocks && (
