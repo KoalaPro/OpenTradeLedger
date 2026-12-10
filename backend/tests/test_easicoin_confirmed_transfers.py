@@ -53,27 +53,22 @@ def test_funding_receipt_requires_matching_position_and_settlement():
 
 
 
-def test_confirmation_route_replays_only_the_original_transfer(tmp_path, monkeypatch):
+def test_dashboard_omits_transfer_candidates_and_api_has_no_confirmation_route(tmp_path):
     from fastapi.testclient import TestClient
     from opentradeledger.api.app import create_app
-    from opentradeledger.core.ledger_service import LedgerService
+    from opentradeledger.adapters.registry import build_default_registry
 
     store = LedgerStore(tmp_path)
-    account = store.venue_scope("easicoin")
-    account.set_kv("account_uid", "owner")
-    transfer = dict(time=1710000000000, coin="USDT", amount="2.95", transfer_status="1",
-                    from_wallet="FUNDING", to_wallet="TRADING")
-    account.upsert_records("transfers", [transfer], key_fn=lambda r: "tx", ts_fn=lambda r: r["time"])
-    opt, = rebate_transfers(account, [transfer])
-    route = "/api/v1/easicoin/easicoin/rebate-transfers/" + opt["key"]
-    monkeypatch.setattr(LedgerService, "is_demo_active", lambda self: True)
-    with TestClient(create_app(data_dir=tmp_path, require_auth=False, auto_prompt_setup=False, enable_background_sync=False)) as app:
-        assert app.put(route, params={"confirmed": True}).status_code == 409
-        monkeypatch.setattr(LedgerService, "is_demo_active", lambda self: False)
-        for flag in (True, True, False, True):
-            response = app.put(route, params={"confirmed": flag})
-            assert response.json() == {"confirmed": flag}
-            assert rebate_transfers(account, [transfer])[0]["confirmed"] == flag
-        account.set_kv("account_uid", "replacement")
-        assert app.put(route, params={"confirmed": True}).status_code == 409
-        assert not rebate_transfers(account, [transfer])[0]["confirmed"]
+    scope = store.venue_scope("easicoin")
+    scope.set_kv("account_uid", "owner")
+    row = dict(time=1710000000000, amount="2.95", coin="USDT", from_wallet="FUNDING",
+               to_wallet="TRADING", transfer_status="1")
+    scope.upsert_records("transfers", [row], key_fn=lambda r: "tx", ts_fn=lambda r: r["time"])
+    adapter = build_default_registry().get("easicoin")
+    bundle = adapter.build_venue_ledger(store, journals={}, now_s=1710000100)
+    assert "rebate_transfers" not in bundle.fee_context
+    assert "rebate_transfers" not in adapter.build_fee_matrix_row(bundle, [])
+    app = create_app(data_dir=tmp_path, require_auth=False, auto_prompt_setup=False, enable_background_sync=False)
+    assert not any("rebate-transfers" in getattr(route, "path", "") for route in app.routes)
+    with TestClient(app) as client:
+        assert client.put("/api/v1/easicoin/easicoin/rebate-transfers/example?confirmed=true").status_code in {404, 405}

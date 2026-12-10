@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, Settings, ShieldCheck } from 'lucide-react'
 import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { FloatingModal } from '../components/FloatingModal'
@@ -6,10 +6,8 @@ import { formatDisplayKpiValue } from '../components/KpiCard'
 import { SimpleMarkdown } from '../components/SimpleMarkdown'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
-import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { formatExecutionFee } from '../lib/executionFee'
-import { beijingDateTime, rebateRecipientLabel } from '../lib/format'
 import type { DashboardData, UserSettings, VenueFeeRow } from '../lib/types'
 
 function FeeRateCell({ row, side }: { row: VenueFeeRow; side: 'maker' | 'taker' }) {
@@ -54,34 +52,13 @@ export function FeesAiPage({
   generating,
   onGenerate,
   onGoConfigureAi,
-  showRebateReceipts = false,
-  onRefresh,
 }: {
   data: DashboardData
   settings?: UserSettings
   generating: boolean
   onGenerate: (mode?: 'auto' | 'ai' | 'local_rules') => Promise<void>
   onGoConfigureAi?: () => void
-  showRebateReceipts?: boolean
-  onRefresh?: () => Promise<unknown>
 }) {
-  const [savingTransfer, setSavingTransfer] = useState(false)
-  const [transferError, setTransferError] = useState('')
-  async function setConfirmed(account: string, key: string, confirmed: boolean) {
-    setSavingTransfer(true)
-    setTransferError('')
-    try {
-      await api.confirmRebateTransfer(account, key, confirmed)
-      await onRefresh?.()
-    } catch (error) {
-      setTransferError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setSavingTransfer(false)
-    }
-  }
-  const receiptSectionRef = useCallback((node: HTMLDetailsElement | null) => {
-    if (node && showRebateReceipts) node.scrollIntoView?.({ block: 'start' })
-  }, [showRebateReceipts])
   const { locale, t } = useI18n()
   const isZh = locale !== 'en'
   const cur = useCurrency()
@@ -250,65 +227,6 @@ export function FeesAiPage({
           </table>
         </div>
       </section>
-
-      {data.fee_matrix.some(row => row.rebate_transfers?.length) && (
-        <details className="otl-chapter px-5">
-          <summary className="cursor-pointer text-[14px] font-semibold">{locale === 'en' ? 'EasiCoin rebate confirmations' : '易币返佣确认'}</summary>
-          {data.fee_matrix.flatMap(row => (row.rebate_transfers ?? []).map(tr => (
-            <div key={tr.key} className="py-2 flex flex-wrap items-center justify-between gap-2">
-              <span>{locale === 'en' ? row.display_name : row.display_name_zh} · {beijingDateTime(tr.time_ms)} (UTC+8) · <b className="sensitive">{tr.amount} USDT</b>
-                {' · '}{locale === 'en' ? 'Funding → Contract' : '资金账户 → 合约账户'}
-                {tr.confirmed && (locale === 'en' ? ' · Confirmed rebate' : ' · 已确认返佣')}
-              </span>
-              <button type="button" className="otl-btn" disabled={savingTransfer}
-                onClick={() => void setConfirmed(row.venue_id, tr.key, !tr.confirmed)}>
-                {tr.confirmed ? (locale === 'en' ? 'Undo confirmation' : '撤销确认') : (locale === 'en' ? 'Confirm as received rebate' : '确认这笔来自返佣')}
-              </button>
-            </div>
-          )))}
-          {transferError && <p role="alert">{transferError}</p>}
-        </details>
-      )}
-
-      {(showRebateReceipts || !!data.unassigned_rebate_receipts?.length) && (
-        <details className="otl-chapter px-5" open={showRebateReceipts || undefined}
-          ref={receiptSectionRef}>
-          <summary className="cursor-pointer text-[14px] font-semibold">
-            <span>{t('rebate_unassigned')}</span>
-            <span className="ml-2 text-[var(--fg-3)]">({data.unassigned_rebate_receipts?.length ?? 0})</span>
-          </summary>
-          <p className="my-2 text-[12px] text-[var(--fg-2)]">{t('rebate_unassigned_hint')}</p>
-          <div className="overflow-auto max-h-80">
-            <table aria-label={t('rebate_unassigned')} className="otl-table otl-rebate-receipts">
-              <thead className="max-sm:sr-only">
-                <tr>
-                  <th scope="col">{t('rebate_credit_time')} (UTC+8)</th>
-                  <th scope="col">{t('rebate_recipient')}</th>
-                  <th scope="col" className="text-right">{t('rebate_credit_amount')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(data.unassigned_rebate_receipts ?? []).map((row, i) => (
-                  <tr key={i}>
-                    <td>
-                      <span aria-hidden="true" className="sm:hidden">{t('rebate_credit_time')} (UTC+8)</span>
-                      <span className="tabular-nums">{row.time_ms > 0 ? beijingDateTime(row.time_ms) : '—'}</span>
-                    </td>
-                    <td>
-                      <span aria-hidden="true" className="sm:hidden">{t('rebate_recipient')}</span>
-                      <span className="sensitive">{rebateRecipientLabel(row, locale) || t('rebate_recipient_unknown')}</span>
-                    </td>
-                    <td className="text-right tabular-nums">
-                      <span aria-hidden="true" className="sm:hidden">{t('rebate_credit_amount')}</span>
-                      <span className="sensitive">{row.amount} {row.currency}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </details>
-      )}
 
       {/* Editorial AI & Actuarial Review Chapter */}
       <section className="py-6 px-5 space-y-5">

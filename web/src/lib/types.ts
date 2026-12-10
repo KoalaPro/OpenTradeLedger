@@ -241,7 +241,6 @@ export interface OpenPosition {
 }
 
 export interface VenueFeeRow {
-  rebate_transfers?: { key: string; time_ms: number; amount: string; confirmed: boolean }[]
   pending_rebate_usd?: number
   total_fee_known?: boolean
   venue_id: string

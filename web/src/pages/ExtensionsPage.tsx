@@ -19,7 +19,6 @@ export function ExtensionsPage({
   requestedTab,
   onTabChange,
   onGoSettings,
-  onGoRebateReceipts,
 }: {
   data: DashboardData
   enableWatcher?: boolean
@@ -29,7 +28,6 @@ export function ExtensionsPage({
   onTabChange?: (tab: ExtensionSubTab) => void
   onInspectSymbol?: (venueId: string, symbol: string, venueName?: string) => void
   onGoSettings?: () => void
-  onGoRebateReceipts?: () => void
 }) {
   const { locale, t } = useI18n()
   const cur = useCurrency()
@@ -249,11 +247,6 @@ export function ExtensionsPage({
                 </tbody>
               </table>
             </div>
-            {onGoRebateReceipts && (
-              <a href="#/fees/receipts" className="mx-5 text-sm text-[var(--accent)]" onClick={onGoRebateReceipts}>
-                {t('cp_see_receipts')}
-              </a>
-            )}
           </section>
         </div>
       )}

@@ -906,32 +906,6 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
     border-bottom: 0;
   }
 
-  @media (width < 40rem) {
-    .otl-rebate-receipts, .otl-rebate-receipts tbody {
-      display: block;
-    }
-    .otl-rebate-receipts tr {
-      display: grid;
-      gap: 4px;
-      padding: 10px 0;
-      border-top: 1px solid var(--border);
-    }
-    .otl-table.otl-rebate-receipts td {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 0;
-      border: 0;
-      text-align: right;
-      overflow-wrap: anywhere;
-    }
-    .otl-rebate-receipts td span[aria-hidden] {
-      flex-shrink: 0;
-      color: var(--fg-3);
-    }
-  }
-
   .otl-table tbody tr.clickable {
     cursor: pointer;
     position: relative;

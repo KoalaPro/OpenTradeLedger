@@ -957,8 +957,6 @@ export default function App() {
                         settings={settings}
                         generating={generatingAi}
                         onGenerate={handleGenerateAi}
-                        onRefresh={loadDashboardOnly}
-                        showRebateReceipts={hash === '#/fees/receipts'}
                         onGoConfigureAi={() => navigateTo('settings')}
                       />
                     )}
@@ -970,7 +968,6 @@ export default function App() {
                         enableStocks={enabledTabs.includes('stock')}
                         requestedTab={extTab}
                         onTabChange={nextTab => navigateTo('extensions', nextTab)}
-                        onGoRebateReceipts={() => setRangeKey('all')}
                         onInspectSymbol={handleInspectSymbol}
                         onGoSettings={() => {
                           navigateTo('settings')

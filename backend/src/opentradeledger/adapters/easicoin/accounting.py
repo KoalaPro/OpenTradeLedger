@@ -1368,11 +1368,7 @@ def build_easicoin_venue_ledger(
             cash_ledger=_stock_cash_rows(ec_sb, meta, ec_uid),
             perpetuals=stock_perps,
         ),
-        fee_context={"live_rebate_rate": ec_live_rebate_rate, "rebate_transfers": [
-            row for row in transfer_options if row["confirmed"] or dec(row["amount"]) <= sum(
-                dec(r["total_fee_usd"]) for r in ec_closed_records if 0 < r["close_time_ms"] <= row["time_ms"]
-            )
-        ]},
+        fee_context={"live_rebate_rate": ec_live_rebate_rate},
     )
 
 
@@ -1417,7 +1413,6 @@ def build_easicoin_fee_matrix_row(
         "display_name_zh": ex["display_name_zh"],
         "color_token": ex["color_token"],
         "trade_count": len(range_trades),
-        "rebate_transfers": bundle.fee_context.get("rebate_transfers", []),
         "maker_gross_bps": f2(ec_m_gross_bps, 2),
         "maker_net_bps": f2(ec_m_net_bps, 2),
         "taker_gross_bps": f2(ec_t_gross_bps, 2),
