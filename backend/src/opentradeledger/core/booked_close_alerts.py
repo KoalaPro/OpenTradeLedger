@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime
 from typing import NamedTuple
 from uuid import uuid4
 
 from opentradeledger.adapters.base import BaseExchangeAdapter
-from opentradeledger.config import NotificationPolicy, NotificationSettings
+from opentradeledger.config import BEIJING, NotificationPolicy, NotificationSettings
 from opentradeledger.core.account_partition import AccountScopedStore
-from opentradeledger.core.notifier import bark_destination, dispatch_notification
+from opentradeledger.core.notifier import bark_destination, bark_number, dispatch_notification, with_order_details
 from opentradeledger.core.store import PRIVATE_CLOSE_ALERTS_KEY, LedgerStore
 
 logger = logging.getLogger("opentradeledger.sync")
@@ -23,10 +24,14 @@ class ExitReceipt(NamedTuple):
     time_ms: int
 
 
-ExitReceipts = dict[tuple[str, str, str, str], ExitReceipt]
+ExitKey = tuple[str, str, str, str]
+ExitReceipts = dict[ExitKey, ExitReceipt]
 
 
-def _booked_exits(adapter: BaseExchangeAdapter, scoped_store: AccountScopedStore, now_s: int) -> ExitReceipts | None:
+def _booked_exits(
+    adapter: BaseExchangeAdapter, scoped_store: AccountScopedStore, now_s: int,
+    details: dict[ExitKey, list[dict]] | None = None,
+) -> ExitReceipts | None:
     """Read the same settled trades as the dashboard; only exit orders or statements count."""
     try:
         if not adapter.has_venue_data(scoped_store):
@@ -43,18 +48,29 @@ def _booked_exits(adapter: BaseExchangeAdapter, scoped_store: AccountScopedStore
                 order = str(event.get("order_id") or "")
                 when = int(event.get("time_ms") or 0)
                 key = (symbol, side, "order", order) if order else (symbol, side, "time", f"{trade['trade_id']}:{when}")
+                if key in receipts:
+                    when = max(when, receipts[key].time_ms)
                 receipts[key] = ExitReceipt(trade["trade_id"], opened_ms, when)
+                if details is not None:
+                    details.setdefault(key, []).append(event)
             if not exits and not trade.get("exit_batches"):
-                receipts[(symbol, side, "statement", trade["trade_id"])] = ExitReceipt(
+                key = (symbol, side, "statement", trade["trade_id"])
+                receipts[key] = ExitReceipt(
                     trade["trade_id"], opened_ms, trade["close_time_ms"]
                 )
+                if details is not None:
+                    details[key] = [{
+                        **(trade.get("exit_leg") or {}), "qty": trade.get("qty"), "contract_count": trade.get("contract_count"),
+                        "action": "REDUCE" if trade.get("is_partial_close") else "CLOSE",
+                        "gross_pnl_usd": trade.get("gross_pnl_usd"),
+                    }]
         return receipts
     except Exception:
         logger.exception("Could not read %s settlements for Bark", adapter.meta.venue_id)
         return None
 
 
-def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts, policy: NotificationPolicy | None = None) -> int:
+def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts, policy: NotificationPolicy | None = None) -> list[ExitKey]:
     # A statement may acquire fill evidence later. Previously booked parts do not ring again.
     previous_trade_ids = {r.trade_id for r in previous.values()}
     previous_statements = {r.trade_id: r.time_ms for key, r in previous.items() if key[2] == "statement"}
@@ -69,13 +85,38 @@ def _new_booked_exits(previous: ExitReceipts, current: ExitReceipts, policy: Not
             previous_statements[receipt.trade_id] = max(
                 previous_statements.get(receipt.trade_id, 0), receipt.time_ms
             )
-    return sum(
-        1 for key, receipt in current.items()
+    return [
+        key for key, receipt in current.items()
         if key not in previous
         and (policy is None or policy.allows("account_close", at_ms=receipt.time_ms or None))
         and not (key[2] == "statement" and receipt.trade_id in previous_trade_ids)
         and not (receipt.trade_id in previous_statements and receipt.time_ms <= previous_statements[receipt.trade_id])
-    )
+    ]
+
+
+def _exit_detail(key: ExitKey, receipt: ExitReceipt, rows: list[dict]) -> str:
+    symbol, side, _, _ = key
+    actions = {r.get("action") for r in rows}
+    action = "平仓" if "CLOSE" in actions else "减仓" if "REDUCE" in actions else "平仓成交"
+    when = datetime.fromtimestamp(receipt.time_ms / 1000, BEIJING).strftime("%m-%d %H:%M:%S") if receipt.time_ms else ""
+    parts = [f"{when} {symbol} {'多' if side == 'LONG' else '空'}仓{action}"]
+    quantities = [r.get("qty") or r.get("contract_count") for r in rows]
+    prices = [r.get("price") or r.get("avg_price") for r in rows]
+    if all(q is not None and q > 0 for q in quantities):
+        qty = sum(quantities)
+        contracts = rows[0].get("qty_unit") == "contracts" or not rows[0].get("qty")
+        parts.append(f"数量 {bark_number(qty)}{' 张' if contracts else ''}")
+        if all(p is not None and p > 0 for p in prices):
+            parts.append(f"均价 {bark_number(sum(q * p for q, p in zip(quantities, prices)) / qty)}")
+    elif len(prices) == 1 and prices[0] and prices[0] > 0:
+        parts.append(f"均价 {bark_number(prices[0])}")
+    for label, amounts in (
+        ("毛收益", [r.get("gross_pnl_usd") for r in rows]),
+        ("平仓手续费", [r.get("fee_usd", r.get("gross_fee_usd")) if r.get("fee_known", True) else None for r in rows]),
+    ):
+        if all(v is not None for v in amounts):
+            parts.append(f"{label} {bark_number(sum(amounts))} USD")
+    return " · ".join(parts)
 
 
 class BookedCloseAlerts:
@@ -116,7 +157,8 @@ class BookedCloseAlerts:
     ) -> None:
         if not self.subscription:
             return
-        current = _booked_exits(adapter, scoped_store, now_s)
+        details: dict[ExitKey, list[dict]] = {}
+        current = _booked_exits(adapter, scoped_store, now_s, details)
         if current is None:
             return
         with self.scope.edit_kv_dict(PRIVATE_CLOSE_ALERTS_KEY) as state:
@@ -126,11 +168,14 @@ class BookedCloseAlerts:
             if saved is not None:
                 previous = {tuple(row[:4]): ExitReceipt(*row[4:]) for row in saved}
                 policy = self.store.get_preferences().notifications.policy
-                count = _new_booked_exits(previous, current, policy) if policy.allows("account_close") else 0
-                if count:
+                fresh = _new_booked_exits(previous, current, policy) if policy.allows("account_close") else []
+                if fresh:
+                    fresh.sort(key=lambda key: current[key].time_ms, reverse=True)
+                    summary = f"{account_title} 新增 {len(fresh)} 笔减仓或平仓入账记录，当前权益 {equity:.2f} USDT（北京时间）"
+                    lines = (_exit_detail(k, current[k], details[k]) for k in fresh)
                     state["pending"].append({
                         "title": f"OpenTradeLedger · {account_title} 新平仓入账",
-                        "body": f"{account_title} 新增 {count} 笔减仓或平仓入账记录，当前权益 {equity:.2f} USDT。",
+                        "body": with_order_details(summary, lines, len(fresh)),
                     })
                 # A truncated response or an older concurrent sync cannot unbook an exit.
                 current = {**previous, **current}

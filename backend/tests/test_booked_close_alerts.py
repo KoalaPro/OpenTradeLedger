@@ -42,6 +42,7 @@ async def test_private_alerts_only_for_new_booked_exits(tmp_path, monkeypatch, v
 
     def bark_handler(request):
         _, _, title, body = unquote(request.url.path).split("/", 3)
+        assert "url" not in request.url.params
         messages.append((title, body))
         return httpx.Response(200, json={"code": 200})
 
@@ -72,6 +73,8 @@ async def test_private_alerts_only_for_new_booked_exits(tmp_path, monkeypatch, v
         result = await manager.sync_all(force_all=True)
         assert result["venues"][venue]["ok"], result
         assert len(messages) == expected_total, (venue, n, messages)
+    assert all("ETH" in body and "数量" in body and "均价" in body and "北京时间" in body for _, body in messages), messages
+    assert "减仓" in messages[0][1] and "平仓" in messages[1][1]
     assert "1 笔" in messages[0][1] and "2 笔" in messages[1][1]
 
 
@@ -192,9 +195,9 @@ def test_split_exit_orders_are_counted_once_across_statement_updates(tmp_path, v
         add_position(store, venue, first + [(3000, -1, 102, "last", 2)], reported_gross=3)
     latest = receipts()
     assert previous and latest
-    assert _new_booked_exits({}, previous) == 1
-    assert _new_booked_exits(previous, latest) == 1
-    assert _new_booked_exits(latest, receipts()) == 0
+    assert len(_new_booked_exits({}, previous)) == 1
+    assert len(_new_booked_exits(previous, latest)) == 1
+    assert len(_new_booked_exits(latest, receipts())) == 0
 
 
 @pytest.fixture
@@ -367,5 +370,18 @@ def test_private_delayed_overnight_exits_excluded_from_morning_batch():
     current = {("BTCUSDT", "long", "order", f"fill-{h}"): ExitReceipt(
         "position", 1, int(datetime(2026, 1, 2, h, tzinfo=BEIJING).timestamp() * 1000)
     ) for h in (1, 8, 22, 23)}
-    assert _new_booked_exits({}, current, policy) == 2
-    assert _new_booked_exits(current, current, policy) == 0
+    assert len(_new_booked_exits({}, current, policy)) == 2
+    assert len(_new_booked_exits(current, current, policy)) == 0
+
+
+def test_one_order_with_multiple_fills_uses_weighted_price_and_actual_fee():
+    from opentradeledger.core.booked_close_alerts import ExitReceipt, _exit_detail
+
+    rows = [
+        {"action": "REDUCE", "qty_unit": "contracts", "qty": 3, "price": 100, "fee_usd": 0, "gross_pnl_usd": 0},
+        {"action": "CLOSE", "qty_unit": "contracts", "qty": 1, "price": 104, "fee_usd": 0.0001, "gross_pnl_usd": -0.2},
+    ]
+    text = _exit_detail(("ETH_USDT", "SHORT", "order", "one"), ExitReceipt("trade", START, START), rows)
+    assert all(field in text for field in ["空仓平仓", "数量 4 张", "均价 101", "毛收益 -0.2 USD", "平仓手续费 0.0001 USD"])
+    rows[0]["fee_usd"] = None
+    assert "手续费" not in _exit_detail(("ETH_USDT", "SHORT", "order", "one"), ExitReceipt("trade", START, START), rows)

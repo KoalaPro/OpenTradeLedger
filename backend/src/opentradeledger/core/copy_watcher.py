@@ -31,7 +31,7 @@ import httpx
 from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings
 from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
-from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
+from opentradeledger.core.notifier import bark_configured, bark_destination, bark_number, dispatch_notification, with_order_details
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
 if TYPE_CHECKING:
@@ -149,6 +149,7 @@ class LeadOrderRecord:
     realized_pnl: float
     order_id: str = ""
     one_way_reduction: bool = False
+    pnl_disclosed: bool = True
 
 
 @dataclass(frozen=True)
@@ -352,12 +353,13 @@ def _classify_order_action(side: str, position_side: str) -> tuple[str, str]:
     return ("买入", "Buy") if s == "BUY" else ("卖出", "Sell")
 
 
-def _fmt_smart_price(val: float) -> str:
-    if val >= 1000:
-        return f"{val:,.2f}"
-    if val >= 1:
-        return f"{val:.3f}".rstrip("0").rstrip(".")
-    return f"{val:.5f}".rstrip("0").rstrip(".")
+def _public_fill_line(at_ms: int, qty: float, price: float | None, pnl: float | None = None) -> str:
+    parts = [f"{_fmt_bj_ms(at_ms)}.{at_ms % 1000:03}", f"数量 {bark_number(qty)}"]
+    if price is not None:
+        parts.append(f"均价 {bark_number(price)}")
+    if pnl is not None:
+        parts.append(f"已实现 {bark_number(pnl)} U")
+    return " · ".join(parts)
 
 
 class PublicCopyWatcherClient:
@@ -724,7 +726,7 @@ class PublicCopyWatcherClient:
             side = str(o.get("side") or "").strip().upper()
             pside = str(o.get("positionSide") or "BOTH").strip().upper()
             otype = str(o.get("type") or "MARKET").strip().upper()
-            pnl = float(o.get("totalPnl") or 0.0)
+            pnl = _public_number(o.get("totalPnl"))
             act_zh, act_en = _classify_order_action(side, pside)
             parsed_orders.append(
                 LeadOrderRecord(
@@ -738,7 +740,8 @@ class PublicCopyWatcherClient:
                     order_type=otype,
                     executed_qty=qty,
                     avg_price=price,
-                    realized_pnl=pnl,
+                    realized_pnl=pnl or 0.0,
+                    pnl_disclosed=pnl is not None,
                     order_id=str(o.get("orderId") or o.get("id") or ""),
                 )
             )
@@ -1538,7 +1541,7 @@ class CopyWatcherService:
         positions = {(p.symbol, p.position_side): p for p in act.inferred_positions}
         messages = []
         for (symbol, side, action), events in groups.items():
-            legs = [order for order, _ in events]
+            legs = sorted((order for order, _ in events), key=lambda o: o.order_time_ms)
             collapse_key = json.dumps(["copy-trade", snap.portfolio_id, sorted(key for _, key in events)])
             bark_id = hashlib.sha256(collapse_key.encode()).hexdigest()
             qty = sum(Decimal(str(o.executed_qty)) for o in legs)
@@ -1546,24 +1549,29 @@ class CopyWatcherService:
             pnl = sum(o.realized_pnl for o in legs)
             parts = [
                 f"({len(legs)}笔合并) " if len(legs) > 1 else "",
-                f"数量 {qty:f} 均价 {_fmt_smart_price(avg)}",
+                f"数量 {qty:f} 均价 {bark_number(avg)}",
             ]
-            if abs(pnl) >= 0.5:
-                parts.append(f"｜已实现 {pnl:+.0f}U")
+            is_exit = CopyWatcherService._trade_kind(action) == "watch_reduce"
+            if (is_exit or pnl) and all(o.pnl_disclosed for o in legs):
+                parts.append(f"｜已实现 {bark_number(pnl)} U")
             position = positions.get((symbol, side))
             if position:
                 parts.append(
-                    f"｜在途{position.side_zh} {position.qty:g} 推算均价 {_fmt_smart_price(position.avg_entry_price)}"
+                    f"｜在途{position.side_zh} {position.qty:g} 推算均价 {bark_number(position.avg_entry_price)}"
                 )
             elif side in ("LONG", "SHORT"):
                 parts.append(f"｜未推算到在途{'多' if side == 'LONG' else '空'}仓")
-            parts.append(f" ({legs[-1].time_bj}.{legs[-1].order_time_ms % 1000:03})")
+            parts.append(f" (北京时间 {legs[-1].time_bj}.{legs[-1].order_time_ms % 1000:03})")
+            body = "".join(parts)
+            if len(legs) > 1:
+                lines = (_public_fill_line(o.order_time_ms, o.executed_qty, o.avg_price,
+                                           o.realized_pnl if is_exit and o.pnl_disclosed else None) for o in reversed(legs))
+                body = with_order_details(body, lines, len(legs))
             messages.append(
                 {
                     "category": CopyWatcherService._trade_kind(action),
                     "title": f"📊 {snap.nickname} {symbol} {action}",
-                    "body": "".join(parts),
-                    "url": snap.app_deeplink,
+                    "body": body,
                     "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
                 }
             )
@@ -1639,17 +1647,21 @@ class CopyWatcherService:
             if pos["qty"] is not None:
                 parts.append(f"累计平仓数量 {Decimal(str(pos['qty'])):f}")
             if pos["avg_close_price"] is not None:
-                parts.append(f"平仓均价 {_fmt_smart_price(pos['avg_close_price'])}")
+                parts.append(f"平仓均价 {bark_number(pos['avg_close_price'])}")
             if pos["orders_complete"]:
                 parts.append(f"{len(pos['orders'])} 笔平仓")
-            parts.append(f"结算收益 {pos['pnl_usd']:+,.2f} U" if pos["pnl_usd"] is not None else "结算收益未公开")
-            parts.append(_fmt_bj_ms(closed))
+            pnl = pos["pnl_usd"]
+            parts.append(f"结算收益 {'+' if pnl > 0 else ''}{bark_number(pnl)} U" if pnl is not None else "结算收益未公开")
+            parts.append(f"北京时间 {_fmt_bj_ms(closed)}")
+            orders = pos["orders"]
+            if not pos["orders_complete"]:
+                parts.append(f"已匹配 {len(orders)} 笔，逐笔明细不全" if orders else "逐笔明细未取得")
+            lines = (_public_fill_line(o["at_ms"], o["qty"], o.get("price"), o.get("pnl_usd")) for o in orders)
             bark_id = hashlib.sha256(f"copy-settlement:{snap.portfolio_id}:{identity}".encode()).hexdigest()
             messages.append({
                 "category": "watch_close",
                 "title": f"📊 {snap.nickname} {symbol} {label}全部平仓",
-                "body": "｜".join(parts),
-                "url": snap.app_deeplink,
+                "body": with_order_details("｜".join(parts), lines, len(orders)),
                 "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
             })
 
@@ -1923,20 +1935,16 @@ class CopyWatcherService:
             max_c = int(cached.get("max_copy_count") or 0)
             avail = int(cached.get("available_slots") or 0)
             min_u = float(cached.get("min_copy_usd") or 0.0)
-            deeplink = str(cached.get("app_deeplink") or "")
-            lead_url = str(cached.get("lead_url") or "")
             title = f"[测试] 盯盘已就绪：{nick}"
-            body = f"当前 {cur_c}/{max_c} (空位 {avail}｜起跟 {min_u:.0f}U)，点此通知可直跳币安App跟单页"
+            body = f"当前 {cur_c}/{max_c} (空位 {avail}｜起跟 {min_u:.0f}U)。实际空位提醒可点开币安跟单页。"
             return await dispatch_notification(
                 n,
                 title=title,
                 body=body,
-                url=deeplink or lead_url,
                 bark_params={
                     "sound": "bell",
                     "level": "timeSensitive",
                     "group": "binance-copy-slot",
-                    **({"url": deeplink} if deeplink else {}),
                 },
                 client=self._injected_client,
             )

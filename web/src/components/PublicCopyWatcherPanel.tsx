@@ -286,8 +286,8 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
       flash(
         'ok',
         isZh
-          ? 'Bark 已接收测试提醒，请在手机上点击通知以验证币安 App 跳转'
-          : 'Bark accepted the test alert. Tap the notification on your phone to open Binance.',
+          ? 'Bark 已接收测试提醒。只有实际空位提醒会打开币安。'
+          : 'Bark accepted the test alert. Only an available-slot alert opens Binance.',
       )
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Test push failed')

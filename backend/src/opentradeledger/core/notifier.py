@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
+from decimal import Decimal
+from itertools import islice
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -11,6 +14,18 @@ import httpx
 from opentradeledger.config import AlertKind, NotificationSettings
 
 DEFAULT_BARK_SERVER_URL = "https://api.day.app"
+
+
+def bark_number(value: float) -> str:
+    """Keep small fills legible without rounding them to zero."""
+    return format(Decimal(format(value, ".12g")), "f")
+
+
+def with_order_details(summary: str, lines: Iterable[str], total: int) -> str:
+    shown = list(islice(lines, 5))
+    if total > len(shown):
+        shown.append(f"另有 {total - len(shown)} 笔，可在账本查看。")
+    return "\n".join([summary, *shown])
 
 
 def parse_bark_input(raw_server: str, raw_key: str) -> tuple[str, str]:
@@ -96,8 +111,10 @@ async def dispatch_notification(
     safe_body = (body or "").replace("/", "／").strip()
     bark_url = f"{bark_srv}/{quote(bark_key, safe='')}/{quote(safe_title, safe='')}/{quote(safe_body, safe='')}"
     params = {k: str(v) for k, v in (bark_params or {}).items() if v is not None and str(v) != ""}
-    if url:
-        params.setdefault("url", url)
+    # Older queued trade messages may carry a link in either location.
+    params.pop("url", None)
+    if category == "watch_slot" and url:
+        params["url"] = url
 
     try:
         if client is None:

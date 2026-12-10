@@ -57,6 +57,10 @@ class PublicFeed:
             _, _, title, body = unquote(path).split("/", 3)
             group = req.url.params["group"]
             status = 503 if group in self.reject else 200
+            if group == "binance-copy-slot" and "空出" in title:
+                assert req.url.params["url"].startswith("bnc://")
+            else:
+                assert "url" not in req.url.params
             self.pushes.append((group, title, body, status))
             return httpx.Response(status, json={"code": status})
         if path.endswith("/detail"):
@@ -141,7 +145,7 @@ def test_full_order_batch_same_ms_late_identity_and_identical_fills(feed):
     feed.add()
     feed.orders[A] += [fill(feed.at + i) for i in range(1, 19)]
     assert len(feed.poll()[A]["recent_orders"]) == 15
-    assert "18笔合并" in feed.pushes[-1][2]
+    assert "18笔合并" in feed.pushes[-1][2] and "另有 13 笔" in feed.pushes[-1][2]
     feed.orders[A] += [fill(feed.at + 18), fill(feed.at + 18, orderId="late-id")]
     feed.restart()
     feed.poll()
@@ -1074,3 +1078,39 @@ def test_night_polls_advance_cursor_drop_retries_and_skip_late_overnight_fills(f
     feed.orders[A].append(fill(int(clock[0] * 1000)))
     feed.poll()
     assert len(feed.pushes) == 2 and feed.pushes[1][-1] == 200
+
+
+def test_only_live_slot_keeps_deep_link_including_old_retry_and_test_ring(feed):
+    from opentradeledger.core.copy_watcher import WATCHER_META_KEY
+
+    feed.add()
+    asyncio.run(feed.service.send_test_ring(A))
+    assert feed.pushes[-1][1].startswith("[测试]")
+    feed.reject.add("binance-copy-trade")
+    feed.orders[A].append(fill(feed.at + 1))
+    feed.poll()
+    state = feed.store.get_meta(WATCHER_META_KEY)
+    pending = state["snapshots"][A]["pending_trades"][0]
+    pending["url"] = pending["bark_params"]["url"] = "bnc://old-link"
+    feed.store.set_meta(WATCHER_META_KEY, state)
+    feed.restart()
+    feed.full[A] = False
+    feed.reject.clear()
+    assert feed.poll()[A]["pending_alert_count"] == 0
+    assert {p[0] for p in feed.pushes if p[3] == 200 and not p[1].startswith("[测试]")} == {
+        "binance-copy-slot", "binance-copy-trade",
+    }
+
+
+def test_small_public_fill_and_settlement_keep_price_and_pnl(feed):
+    feed.add()
+    at = int(time.time() * 1000)
+    feed.orders[A].append(fill(at, ".001", "SELL", "LONG", orderId="small", avgPrice=".00000034", totalPnl="-.0012"))
+    feed.poll()
+    assert "0.00000034" in feed.pushes[-1][2] and "-0.0012 U" in feed.pushes[-1][2]
+    feed.closed_positions[A] = [dict(symbol="BTCUSDT", side="Long", status="All Closed", positionId="tiny",
+                                     opened=feed.at, closed=at, closedVolume=".001", avgClosePrice=".00000034", closingPnl="-.0012")]
+    feed.poll()
+    body = feed.pushes[-1][2]
+    assert "全部平仓" in feed.pushes[-1][1] and "结算收益 -0.0012 U" in body
+    assert "数量 0.001" in body.splitlines()[1] and "均价 0.00000034" in body.splitlines()[1]
