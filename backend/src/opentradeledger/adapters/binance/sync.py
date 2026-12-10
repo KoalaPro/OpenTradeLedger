@@ -9,6 +9,7 @@ from opentradeledger.adapters.spot_trade_activity import cached_stock_bundle
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.core.venue_primitives import dec
+from opentradeledger.adapters.binance.order_archive import sync_order_archive
 from opentradeledger.adapters.binance.client import BinanceReadOnlyClient, BinanceApiError, valid_spot_balances, valid_wallet_balances
 
 if TYPE_CHECKING:
@@ -185,6 +186,8 @@ async def sync_binance_venue(
     for pw in getattr(client, "_pagination_warnings", None) or ():
         if pw and str(pw) not in warnings:
             warnings.append(str(pw))
+    if isinstance(client, BinanceReadOnlyClient) and live.get("pm_account") and live.get("uid") and acc_mode in {"PAPI", "FAPI"}:
+        warnings.extend(await sync_order_archive(scope, client, acc_mode, str(live["uid"]), now_s))
     warnings.extend(c2c_warnings)
     warnings.extend(capital_warnings)
     warnings.extend(wallet_warnings)

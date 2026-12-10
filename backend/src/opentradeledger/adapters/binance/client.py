@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from typing import Any, Callable, Optional, Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 
 def _parse_utc_str_ms(raw: str) -> int:
@@ -132,6 +132,8 @@ _ALLOWED_GET_PATHS = frozenset(
         "/papi/v1/um/userTrades",
         "/papi/v1/um/openOrders",
         "/papi/v1/um/allOrders",
+        "/papi/v1/um/order/asyn",
+        "/papi/v1/um/order/asyn/id",
         # Classic USD-M Futures fallback
         "/fapi/v1/time",
         "/fapi/v2/account",
@@ -142,6 +144,8 @@ _ALLOWED_GET_PATHS = frozenset(
         "/fapi/v1/income",
         "/fapi/v1/userTrades",
         "/fapi/v1/allOrders",
+        "/fapi/v1/order/asyn",
+        "/fapi/v1/order/asyn/id",
         "/fapi/v1/ticker/price",
     }
 )
@@ -352,6 +356,25 @@ class BinanceReadOnlyClient:
         signed: bool = True,
     ) -> Any:
         return await self._request("GET", path, query_params, signed=signed)
+
+    async def download_order_report(self, url: str) -> bytes:
+        from opentradeledger.adapters.binance.order_archive import MAX_REPORT_BYTES
+
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if (parts.scheme != "https" or parts.username or parts.password or parts.port not in (443, None)
+                or not host.endswith((".cloudfront.net", ".binance.com", ".bnbstatic.com", ".amazonaws.com"))):
+            raise ValueError("unexpected Binance report host")
+        # The CDN receives only the export link, without exchange headers or credentials.
+        async with httpx.AsyncClient(timeout=60, follow_redirects=False) as public:
+            async with public.stream("GET", url) as response:
+                response.raise_for_status()
+                content = bytearray()
+                async for block in response.aiter_bytes():
+                    if len(content) + len(block) > MAX_REPORT_BYTES:
+                        raise ValueError("order report too large")
+                    content.extend(block)
+        return bytes(content)
 
     async def _safe_get(
         self,

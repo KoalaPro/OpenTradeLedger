@@ -167,6 +167,7 @@ class VenueDataScope:
         *,
         key_fn: Callable[[Mapping[str, Any], int], str] | Callable[[Mapping[str, Any]], str],
         ts_fn: Callable[[Mapping[str, Any]], float],
+        keep_existing: bool = False,
     ) -> int:
         if not rows:
             return 0
@@ -182,14 +183,15 @@ class VenueDataScope:
             batch.append((self.venue_id, stream, rec_id, sort_ts, json.dumps(dict(r), ensure_ascii=False)))
         if not batch:
             return 0
+        conflict = "DO NOTHING" if keep_existing else (
+            "DO UPDATE SET sort_ts = excluded.sort_ts, payload_json = excluded.payload_json"
+        )
         with self._store._connect() as conn:
             conn.executemany(
-                """
+                f"""
                 INSERT INTO otl_venue_records (venue_id, stream, record_id, sort_ts, payload_json)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(venue_id, stream, record_id) DO UPDATE SET
-                    sort_ts = excluded.sort_ts,
-                    payload_json = excluded.payload_json
+                ON CONFLICT(venue_id, stream, record_id) {conflict}
                 """,
                 batch,
             )

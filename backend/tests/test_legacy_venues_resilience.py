@@ -956,6 +956,10 @@ async def test_okx_bybit_binance_mexc_bitget_malformed_http200_preserve_120u_and
 
     def bn_handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
+        if p == "/papi/v1/um/order/asyn":
+            return httpx.Response(200, json={"downloadId": "17"})
+        if p == "/papi/v1/um/order/asyn/id":
+            return httpx.Response(200, json={"status": "processing"})
         if p == "/sapi/v1/pay/transactions":
             return httpx.Response(200, json={"code": "000000", "data": []})
         if p == "/sapi/v1/asset/transfer":
@@ -1283,6 +1287,10 @@ async def test_binance_incremental_same_millisecond_1002_trades_and_502_orders_z
     def handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
         q = dict(req.url.params)
+        if p == "/papi/v1/um/order/asyn":
+            return httpx.Response(200, json={"downloadId": "17"})
+        if p == "/papi/v1/um/order/asyn/id":
+            return httpx.Response(200, json={"status": "processing"})
         if p == "/sapi/v1/pay/transactions":
             return httpx.Response(200, json={"code": "000000", "data": []})
         if p == "/sapi/v1/asset/transfer":
