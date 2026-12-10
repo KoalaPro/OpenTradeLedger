@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { StockActivityChange, StockActivityTime } from '../components/StockActivity'
 import { InstrumentMark } from '../components/InstrumentMark'
-import { CopyLedger } from '../components/CopyLedger'
 import { KpiCard } from '../components/KpiCard'
 import { PublicCopyWatcherPanel } from '../components/PublicCopyWatcherPanel'
 import { UnderlineTabs } from '../components/UnderlineTabs'
@@ -9,7 +8,7 @@ import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import { feeRateApplies, holdingKey, marketLabel, stockPrice, stockPnl } from '../lib/stockDisplay'
-import { fmtUsd, pnlTone } from '../lib/format'
+import { fmtSignedPct, fmtUsd, pnlTone } from '../lib/format'
 import type { DashboardData, ExtensionSubTab } from '../lib/types'
 
 export function ExtensionsPage({
@@ -67,6 +66,7 @@ export function ExtensionsPage({
     onTabChange?.(next)
   }
 
+  const cp = data.extensions.copy_trading
   const st = data.extensions.stocks
   const activeFeeRates = st.venue_fee_rates
     .filter(vr => st.holdings.some(h => feeRateApplies(vr, h)))
@@ -111,7 +111,133 @@ export function ExtensionsPage({
       )}
 
       {activeTab === 'copy' && enableCopy && (
-        <CopyLedger copy={data.extensions.copy_trading} />
+        <div key="copy" data-testid="copy-module-view" className="otl-panel-swap">
+          <section className="otl-ledger-strip otl-kpi-grid">
+            <KpiCard label={t('cp_invested')} value={cur.money(cp.total_invested_usd)} />
+            <KpiCard
+              label={t('cp_active_eq')}
+              value={cur.money(cp.active_equity_usd)}
+              sub={
+                <span data-testid="copy-book-pnl-sub" className={`sensitive ${pnlTone(cp.book_pnl_usd)}`}>
+                  {cur.signedMoney(cp.book_pnl_usd)}
+                </span>
+              }
+            />
+            <KpiCard
+              label={t('cp_rebates')}
+              value={cur.signedMoney(cp.rebate_total_usd)}
+              valueClass="txt-pos"
+            />
+            <KpiCard
+              label={t('cp_combined')}
+              value={cur.signedMoney(cp.combined_pnl_usd)}
+              valueClass={pnlTone(cp.combined_pnl_usd)}
+              sub={fmtSignedPct(cp.combined_roi_pct)}
+            />
+          </section>
+
+          <section className="grid grid-cols-1 lg:grid-cols-2 border-b border-[var(--border)]">
+            <div className="py-6 lg:pr-6 lg:border-r border-[var(--border)] space-y-3">
+              <h2 className="t-h2 px-5">{t('cp_transfers')}</h2>
+              <div className="overflow-x-auto">
+                <table className="otl-table">
+                  <thead>
+                    <tr>
+                      <th>{t('th_venue')}</th>
+                      <th>{t('th_time')}</th>
+                      <th>{t('th_direction')}</th>
+                      <th className="text-right">
+                        {locale === 'en' ? `Amount (${cur.code})` : `金额 (${cur.code})`}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cp.transfers.map((tr, i) => (
+                      <tr key={i}>
+                        <td>
+                          <VenueBadge venueId={tr.venue_id} name={vName(tr.venue_name, tr.venue_name_zh)} />
+                        </td>
+                        <td className="whitespace-nowrap text-[var(--fg-2)]">{tr.time_str}</td>
+                        <td>{locale === 'en' ? tr.direction : tr.direction_zh || tr.direction}</td>
+                        <td className="text-right font-semibold whitespace-nowrap sensitive">
+                          {cur.plainMoney(tr.amount_usd)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="py-6 lg:pl-6 border-t lg:border-t-0 border-[var(--border)] space-y-3">
+              <h2 className="t-h2 px-5">{t('cp_platforms')}</h2>
+              <div className="overflow-x-auto">
+                <table className="otl-table">
+                  <thead>
+                    <tr>
+                      <th>{t('th_venue')}</th>
+                      <th className="text-right">{t('cp_invested')}</th>
+                      <th className="text-right">{t('cp_rebates')}</th>
+                      <th className="text-right">{t('th_net_pnl')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cp.platforms.map(p => (
+                      <tr key={p.venue_id}>
+                        <td className="whitespace-nowrap">
+                          <VenueBadge venueId={p.venue_id} name={vName(p.venue_name, p.venue_name_zh)} />
+                        </td>
+                        <td className="text-right whitespace-nowrap sensitive">{cur.money(p.invested_usd)}</td>
+                        <td className="text-right whitespace-nowrap txt-pos sensitive">
+                          +{cur.money(p.rebate_usd)} ({p.rebate_count})
+                        </td>
+                        <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p.combined_pnl_usd)}`}>
+                          {cur.signedMoney(p.combined_pnl_usd)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section data-testid="copy-rebates-fullwidth" className="py-6 space-y-3">
+            <h2 className="t-h2 px-5 pb-2 border-b border-[var(--border)]">{t('cp_rebate_stream')}</h2>
+            <div className="overflow-x-auto">
+              <table className="otl-table">
+                <thead>
+                  <tr>
+                    <th>{t('th_venue')}</th>
+                    <th>{t('th_time')}</th>
+                    <th>{t('th_dest')}</th>
+                    <th className="text-right">{t('th_est_fee')}</th>
+                    <th className="text-right">{t('th_real_rebate')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cp.rebates.map((rb, i) => (
+                    <tr key={i}>
+                      <td>
+                        <VenueBadge venueId={rb.venue_id} name={vName(rb.venue_name, rb.venue_name_zh)} />
+                      </td>
+                      <td className="whitespace-nowrap text-[var(--fg-2)]">{rb.time_str}</td>
+                      <td className="text-[var(--fg-2)]">
+                        {locale === 'en' ? rb.destination : rb.destination_zh || rb.destination}
+                      </td>
+                      <td className="text-right whitespace-nowrap text-[var(--fg-3)] sensitive">
+                        ~{cur.money(rb.est_gross_fee_usd, 3)}
+                      </td>
+                      <td className="text-right font-semibold whitespace-nowrap txt-pos sensitive">
+                        +{cur.money(rb.rebate_usd, 4)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       )}
 
       {activeTab === 'stock' && enableStocks && (

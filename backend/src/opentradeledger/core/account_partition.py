@@ -417,8 +417,9 @@ def stamp_bundle_for_account(
                     elif disp_en not in val_en:
                         rs[k_en] = f"{disp_en} · {val_en}"
 
-    ct = bundle.copy_trading
-    if ct.has_copy_trading:
+    for ct in (bundle.copy_trading, bundle.copy_statement):
+        if ct is None or not ct.has_copy_trading:
+            continue
         if ct.platform is not None:
             ct.platform["venue_id"] = acct_id
             ct.platform["venue_name"] = disp_en

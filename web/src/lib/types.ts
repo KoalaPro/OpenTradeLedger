@@ -294,23 +294,6 @@ export type SpotWalletBalance = Omit<SpotHolding, 'price_usd' | 'market_value_us
   market_value_usd: number | null
 }
 
-export interface CopyCashRecord {
-  copy_estimate_basis?: 'gate_pool_period' | 'binance_funding_period'
-  time_ms: number
-  source_type?: string
-  source_id?: string
-  amount: string
-  currency: string
-  symbol?: string
-  trade_id?: string
-}
-
-export interface CopyAccountActivity {
-  funding: CopyCashRecord[]
-  receipts: CopyCashRecord[]
-  receipt_totals: Record<string, string>
-}
-
 export interface DashboardData {
   demo_mode: boolean
   explicit_demo_mode?: boolean
@@ -486,51 +469,37 @@ export interface DashboardData {
   extensions: {
     copy_trading: {
       enabled: boolean
-      estimated_rebate_totals?: Record<string, string>
-      total_invested_usd: number | null
-      active_equity_usd: number | null
-      book_pnl_usd: number | null
-      rebate_total_usd: number | null
-      combined_pnl_usd: number | null
-      combined_roi_pct: number | null
+      total_invested_usd: number
+      active_equity_usd: number
+      book_pnl_usd: number
+      rebate_total_usd: number
+      combined_pnl_usd: number
+      combined_roi_pct: number
       platforms: Array<{
         venue_id: string
         venue_name: string
         venue_name_zh?: string
         color_token: string
         status: string
-        estimated_rebate_totals?: Record<string, string>
-        redeemed_usd?: number | null
-        net_with_estimated_rebates_usd?: number
-        account_activity?: CopyAccountActivity
-        invested_usd: number | null
-        equity_usd: number | null
-        book_pnl_usd?: number | null
-        rebate_usd: number | null
-        combined_pnl_usd: number | null
+        invested_usd: number
+        equity_usd: number
+        rebate_usd: number
+        combined_pnl_usd: number
         rebate_count: number
       }>
       transfers: Array<{
         venue_id: string
         venue_name: string
         venue_name_zh?: string
-        time_ms?: number
-        source_id?: string
-        source_type?: string
         time_str: string
-        native_amount?: string
-        currency?: string
         direction: string
         direction_zh: string
-        amount_usd: number | null
+        amount_usd: number
       }>
       rebates: Array<{
         venue_id: string
         venue_name: string
         venue_name_zh?: string
-        time_ms?: number
-        source_id?: string
-        source_type?: string
         time_str: string
         destination: string
         destination_zh?: string

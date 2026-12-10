@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from '../App'
-import { ExtensionsPage } from '../pages/ExtensionsPage'
 import { api } from '../lib/api'
 import type { DashboardData, ExchangeAdapterInfo, UserSettings } from '../lib/types'
 
@@ -172,8 +171,12 @@ const mockDashboard: DashboardData = {
       rebate_total_usd: 12,
       combined_pnl_usd: 112,
       combined_roi_pct: 11.2,
-      platforms: [],
-      transfers: [],
+      platforms: [{
+        venue_id: 'okx', venue_name: 'OKX', color_token: 'okx', status: 'SETTLED',
+        invested_usd: 150, equity_usd: 0, rebate_usd: 0.35, combined_pnl_usd: -9.65, rebate_count: 1,
+      }],
+      transfers: [{ venue_id: 'okx', venue_name: 'OKX', time_str: '2026-11-21 10:00',
+        direction: 'Copy Pool Redemption', direction_zh: '跟单本金转回', amount_usd: 140 }],
       rebates: [{ venue_id: 'okx', venue_name: 'OKX', time_str: '2026-11-22 10:00', destination: 'Main', est_gross_fee_usd: 1.0, rebate_usd: 0.35 }],
     },
     stocks: {
@@ -218,91 +221,6 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   window.history.replaceState(null, '', window.location.pathname)
-})
-
-describe('copy account coverage', () => {
-  it('opens every original Binance cash/rebate record and preserves long IDs and native precision', () => {
-    const base = { venue_id: 'binance', venue_name: 'Binance', venue_name_zh: '币安', color_token: 'binance',
-      status: 'WALLET_ONLY', invested_usd: null, equity_usd: 0, book_pnl_usd: null, combined_pnl_usd: null,
-      rebate_usd: null, rebate_count: 0 }
-    const funding = [{ source_type: 'C2C_BUY', source_id: '12345678901234567890', time_ms: 1760000000000,
-      amount: '12.00000000', currency: 'USDT' }]
-    const receipts = Array.from({ length: 23 }, (_, i) => ({ source_type: 'COMMISSION_REBATE',
-      source_id: String(2000 + i), trade_id: '90071992547409937', symbol: 'BTCUSDT', time_ms: 1760000000000-i,
-      amount: '0.00000001', currency: 'BTC' }))
-    const copy = { ...mockDashboard.extensions.copy_trading, platforms: [{ ...base,
-      account_activity: { funding, receipts, receipt_totals: { BTC: '0.00000023' } } }] }
-    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: { ...copy,
-      transfers: ['Gate', 'Bitget'].map(name => ({ venue_id: name.toLowerCase(), venue_name: name, time_str: '2026-01-01 01:00',
-        direction: 'Wallet credit', direction_zh: '资金到账', native_amount: '1.234', currency: 'USDT', amount_usd: 1.234 })),
-    } } }
-    render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
-    const table = screen.getByRole('table', { name: '逐笔明细' })
-    expect(within(table).getByText('Gate')).toBeTruthy()
-    expect(within(table).getByText('Bitget')).toBeTruthy()
-    expect(within(table).getByText('币安')).toBeTruthy()
-    expect(screen.queryByRole('heading', { name: /币安.*逐笔明细/ })).toBeNull()
-    expect(screen.getByText('12345678901234567890').closest('.sensitive')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /返佣到账.*24/ }))
-    expect(within(table).getByText('OKX')).toBeTruthy()
-    expect(within(table).getByText('Main')).toBeTruthy()
-    fireEvent.change(screen.getByRole('combobox', { name: '平台' }), { target: { value: 'binance' } })
-    expect(screen.getByRole('button', { name: /返佣到账.*23/ })).toBeTruthy()
-    expect(screen.getByText(/0.00000023 BTC/)).toBeTruthy()
-    expect(screen.getAllByText('90071992547409937').length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
-    expect(screen.getByText('2022')).toBeTruthy()
-    expect(screen.getAllByText('+0.00000001 BTC').length).toBeGreaterThan(0)
-  })
-
-  it('shows the estimated copy subset and keeps all account receipts accessible', () => {
-    const credit = { source_id: 'example-credit', time_ms: 1760000000000, amount: '1.23456000', currency: 'USDT',
-      source_type: 'pu_rebate', copy_estimate_basis: 'gate_pool_period' as const }
-    const totals = { USDT: '1.23456000' }
-    const platform = { venue_id: 'gate', venue_name: 'Gate', color_token: 'gate', status: 'SETTLED',
-      invested_usd: 20, equity_usd: 0, book_pnl_usd: -1, combined_pnl_usd: null, rebate_usd: null, rebate_count: 0,
-      estimated_rebate_totals: totals, account_activity: { funding: [],
-        receipts: [credit, { ...credit, source_id: 'other-credit', copy_estimate_basis: undefined }],
-        receipt_totals: { USDT: '2.46912000' } } }
-    const cp = { ...mockDashboard.extensions.copy_trading, rebate_total_usd: null, rebates: [], platforms: [platform],
-      estimated_rebate_totals: totals }
-    render(<ExtensionsPage data={{...mockDashboard, extensions: {...mockDashboard.extensions, copy_trading: cp}}}
-      enableWatcher={false} enableCopy enableStocks={false} />)
-    expect(screen.getByRole('button', {name: '跟单返佣 (1)'}).getAttribute('aria-pressed')).toBe('true')
-    const table = screen.getByRole('table', {name: '逐笔明细'})
-    expect(within(table).getByText('example-credit')).toBeTruthy()
-    expect(within(table).queryByText('other-credit')).toBeNull()
-    expect(screen.getByText('跟单返佣（推算）')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', {name: '返佣到账 (2)'}))
-    expect(within(table).getByText('other-credit')).toBeTruthy()
-  })
-
-  it('shows independently known amounts as headlines and preserves unknown rebates and original cash', () => {
-    const known = { venue_id: 'gate', venue_name: 'Gate', color_token: 'gate', status: 'SETTLED',
-      invested_usd: 120, equity_usd: 0, book_pnl_usd: -16, combined_pnl_usd: null, rebate_usd: null, rebate_count: 0 }
-    const partial = { ...known, venue_id: 'bitget', venue_name: 'Bitget', status: 'FLOWS_ONLY',
-      invested_usd: null, equity_usd: null, book_pnl_usd: null }
-    const copy = { ...mockDashboard.extensions.copy_trading, total_invested_usd: null, active_equity_usd: null,
-      rebate_total_usd: null, combined_pnl_usd: null, combined_roi_pct: null, book_pnl_usd: null,
-      platforms: [known, partial], rebates: [], transfers: [{ venue_id: 'bitget', venue_name: 'Bitget', time_str: '10:00',
-        native_amount: '-1.23456789', currency: 'USDT', direction: 'Funding debit', direction_zh: '资金支出', amount_usd: 1.23456789 }] }
-    const data = { ...mockDashboard, extensions: { ...mockDashboard.extensions, copy_trading: copy } }
-    const { container, rerender } = render(<ExtensionsPage data={data} enableWatcher={false} enableCopy enableStocks={false} />)
-    const cardValues = () => Array.from(container.querySelectorAll('.t-kpi'), node => node.textContent)
-    expect(cardValues()).toEqual(['120.00 U', '0.00 U', '—', '-16.00 U'])
-    expect(container.textContent).toContain('1/2')
-    expect(container.textContent).toContain('-1.23456789 USDT')
-    const statement = screen.getByRole('table', {name: '分平台账目'})
-    fireEvent.click(within(statement).getByRole('button', {name: 'Bitget · 资金流水'}))
-    expect((screen.getByRole('combobox', {name: '平台'}) as HTMLSelectElement).value).toBe('bitget')
-    expect(cardValues()).toEqual(['—', '—', '—', '—'])
-    expect(within(statement).queryByText('Gate')).toBeNull()
-    expect(within(screen.getByRole('table', {name: '逐笔明细'})).getByText('-1.23456789 USDT')).toBeTruthy()
-    fireEvent.change(screen.getByRole('combobox', {name: '平台'}), {target: {value: ''}})
-    const onlyFlows = { ...data, extensions: { ...data.extensions, copy_trading: { ...copy, platforms: [partial] } } }
-    rerender(<ExtensionsPage data={onlyFlows} enableWatcher={false} enableCopy enableStocks={false} />)
-    expect(cardValues()).toEqual(['—', '—', '—', '—'])
-  })
 })
 
 describe('extension routes', () => {
@@ -438,8 +356,12 @@ describe('OpenTradeLedger Full 6-Page Integration', () => {
     fireEvent.click(screen.getByTestId('nav-extensions'))
     await waitFor(() => expect(screen.getByTestId('public-watcher-view')).toBeTruthy())
     fireEvent.click(screen.getByTestId('ext-tab-copy'))
-    await waitFor(() => expect(screen.getByRole('table', { name: '逐笔明细' })).toBeTruthy())
-    expect(screen.queryByRole('link', { name: /查看成本与复盘中的返佣/ })).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('copy-rebates-fullwidth')).toBeTruthy())
+    const copyTables = screen.getByTestId('copy-module-view').querySelectorAll('table')
+    expect(Array.from(copyTables, table => table.tBodies[0].rows.length)).toEqual([1, 1, 1])
+    expect(copyTables[0].textContent).toContain('140.00')
+    expect(copyTables[1].textContent).toContain('9.65')
+    expect(copyTables[2].textContent).toContain('0.3500')
     fireEvent.click(screen.getByTestId('ext-tab-stock'))
     await waitFor(() => expect(screen.getByTestId('stock-module-view')).toBeTruthy())
     expect(screen.queryByTestId('stock-perps-fullwidth')).toBeNull()

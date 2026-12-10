@@ -32,7 +32,7 @@ from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
-from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, norm_ms, realized_trade_net, settled_trade_rebate
+from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, realized_trade_net, settled_trade_rebate
 from opentradeledger.security.vault import CredentialVault
 
 logger = logging.getLogger("opentradeledger.ledger")
@@ -758,7 +758,7 @@ class LedgerService:
         }
 
         copy_platforms: list[dict[str, Any]] = []
-        estimated_copy_rebates = defaultdict(Decimal)
+        custody_copy_equity = Decimal("0")
         copy_transfers: list[dict[str, Any]] = []
         copy_rebates: list[dict[str, Any]] = []
         total_copy_invested = Decimal("0")
@@ -863,7 +863,9 @@ class LedgerService:
                 fee_matrix.append(fee_row)
 
             # Copy Trading aggregation
-            ct = bundle.copy_trading
+            if bundle.copy_trading.has_copy_trading:
+                custody_copy_equity += dec(bundle.copy_trading.active_equity_usd)
+            ct = bundle.copy_statement or bundle.copy_trading
             if ct.has_copy_trading:
                 total_copy_invested += dec(ct.invested_usd)
                 total_copy_equity += dec(ct.active_equity_usd)
@@ -871,24 +873,7 @@ class LedgerService:
                 total_copy_reb += dec(ct.rebate_usd)
                 total_copy_comb += dec(ct.combined_pnl_usd)
                 if ct.platform is not None:
-                    platform = dict(ct.platform)
-                    receipts = bundle.fee_context.get("unassigned_rebate_receipts", [])
-                    if "account_activity" not in platform and receipts:
-                        totals = defaultdict(Decimal)
-                        for receipt in receipts:
-                            totals[receipt["currency"]] += dec(receipt["amount"])
-                        platform["account_activity"] = {
-                            "funding": [], "receipts": receipts,
-                            "receipt_totals": {coin: format(total, "f") for coin, total in totals.items()},
-                        }
-                    estimates = defaultdict(Decimal)
-                    for receipt in (platform.get("account_activity") or {}).get("receipts", []):
-                        if receipt.get("copy_estimate_basis"):
-                            estimates[receipt["currency"]] += dec(receipt["amount"])
-                    platform["estimated_rebate_totals"] = {coin: format(total, "f") for coin, total in estimates.items()}
-                    for coin, total in estimates.items():
-                        estimated_copy_rebates[coin] += total
-                    copy_platforms.append(platform)
+                    copy_platforms.append(ct.platform)
                 copy_transfers.extend(ct.transfers)
                 copy_rebates.extend(ct.rebates)
 
@@ -1168,7 +1153,7 @@ class LedgerService:
                 )
                 raw_futures_eq_sum += max(0.0, float(ex.get("available_margin_usd") or 0.0)) + v_locked
 
-        copy_bucket_usd = round(max(0.0, float(total_copy_equity)), 2)
+        copy_bucket_usd = round(max(0.0, float(custody_copy_equity)), 2)
         stocks_bucket_usd = round(max(0.0, float(total_stocks_eq)), 2)
         futures_bucket_usd = round(
             min(max(0.0, total_equity - copy_bucket_usd - stocks_bucket_usd), round(raw_futures_eq_sum, 2)),
@@ -1280,11 +1265,6 @@ class LedgerService:
             reverse=True,
         )
 
-        copy_principal_known = all(p.get("invested_usd", 0) is not None for p in copy_platforms)
-        copy_equity_known = all(p.get("equity_usd", 0) is not None for p in copy_platforms)
-        copy_book_known = all(p.get("book_pnl_usd") is not None for p in copy_platforms)
-        copy_rebate_known = all(p.get("rebate_usd") is not None for p in copy_platforms)
-        copy_pnl_known = all(p.get("combined_pnl_usd") is not None for p in copy_platforms)
         merged_copy_inv_f = f2(total_copy_invested, 2)
         merged_copy_comb_f = f2(total_copy_comb, 2)
         merged_copy_roi = round((merged_copy_comb_f / merged_copy_inv_f) * 100.0, 2) if merged_copy_inv_f > 0 else 0.0
@@ -1370,22 +1350,19 @@ class LedgerService:
             "extensions": {
                 "copy_trading": {
                     "enabled": prefs.modules.copy_trading,
-                    "total_invested_usd": merged_copy_inv_f if copy_principal_known else None,
-                    "active_equity_usd": f2(total_copy_equity, 2) if copy_equity_known else None,
-                    "book_pnl_usd": f2(total_copy_book, 2) if copy_book_known else None,
-                    "rebate_total_usd": f2(total_copy_reb, 2) if copy_rebate_known else None,
-                    "combined_pnl_usd": merged_copy_comb_f if copy_pnl_known else None,
-                    "combined_roi_pct": merged_copy_roi if copy_principal_known and copy_pnl_known else None,
+                    "total_invested_usd": merged_copy_inv_f,
+                    "active_equity_usd": f2(total_copy_equity, 2),
+                    "book_pnl_usd": f2(total_copy_book, 2),
+                    "rebate_total_usd": f2(total_copy_reb, 2),
+                    "combined_pnl_usd": merged_copy_comb_f,
+                    "combined_roi_pct": merged_copy_roi,
                     "platforms": copy_platforms,
-                    "estimated_rebate_totals": {coin: format(total, "f") for coin, total in estimated_copy_rebates.items()},
                     "transfers": [
-                        {**{k: v for k, v in tr.items() if k != "time_sec"},
-                         "time_ms": tr.get("time_ms") or norm_ms(tr.get("time_sec"))}
+                        {k: v for k, v in tr.items() if k != "time_sec"}
                         for tr in copy_transfers
                     ],
                     "rebates": [
-                        {**{k: v for k, v in rb.items() if k != "time_sec"},
-                         "time_ms": rb.get("time_ms") or norm_ms(rb.get("time_sec"))}
+                        {k: v for k, v in rb.items() if k != "time_sec"}
                         for rb in copy_rebates
                     ],
                 },

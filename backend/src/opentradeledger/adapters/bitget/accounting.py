@@ -1021,6 +1021,37 @@ def _copy_funding_activity(bills, meta, prices) -> VenueCopyBundle:
     })
 
 
+def _build_copy_statement(bills: Sequence[Mapping[str, Any]], meta: AdapterMeta) -> VenueCopyBundle:
+    """Reconstruct funded strategy and copy sessions from the funding-account journal."""
+    seen = set()
+    invested = active = Decimal("0")
+    funding = (row for row in bills if row.get("_source") == "v3_funding_fin")
+    for row in sorted(funding, key=lambda r: norm_ms(r.get("ts") or r.get("cTime"))):
+        row_id = str(row.get("id") or row.get("recordId") or "").strip()
+        if row_id and row_id in seen:
+            continue
+        if row_id:
+            seen.add(row_id)
+        amount = dec(row.get("amount"))
+        if str(row.get("groupType") or "").strip().lower() in {"strategy", "trace"} and amount < 0:
+            invested -= amount
+            active -= amount
+        elif str(row.get("type") or "").strip().lower() == "transfer_in" and amount > 5:
+            active = Decimal("0")
+    if not invested:
+        return VenueCopyBundle()
+    equity = f2(active, 2) if active > Decimal("0.01") else 0.0
+    return VenueCopyBundle(
+        has_copy_trading=True, invested_usd=f2(invested, 2), active_equity_usd=equity,
+        platform={
+            "venue_id": "bitget", "venue_name": meta.display_name, "venue_name_zh": meta.display_name_zh,
+            "color_token": meta.color_token, "status": "ACTIVE" if active > Decimal("0.01") else "SETTLED",
+            "invested_usd": f2(invested, 2), "equity_usd": equity, "book_pnl_usd": 0.0,
+            "rebate_usd": 0.0, "combined_pnl_usd": 0.0, "rebate_count": 0,
+        },
+    )
+
+
 def build_bitget_venue_ledger(
     store: "LedgerStore",
     meta: AdapterMeta,
@@ -1341,6 +1372,7 @@ def build_bitget_venue_ledger(
         reconcile_streams=reconcile_streams,
         daily_pnl=dict(daily_pnl),
         daily_components={d: dict(c) for d, c in daily_comp.items()},
+        copy_statement=_build_copy_statement(bills, meta),
         copy_trading=copy_activity,
         stocks=stock_bundle,
         fee_context={"live_rebate_rate": bg_meta["live_rebate_rate"]},

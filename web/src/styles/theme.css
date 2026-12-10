@@ -1844,23 +1844,3 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   width: var(--family-indent);
   border-top-width: 2px;
 }
-
-.copy-statement-wrap { overflow-x: auto; border-bottom: 1px solid var(--border); }
-.copy-statement small { display: block; color: var(--fg-2); font-size: 0.75rem; font-weight: 400; }
-.copy-statement tbody th { text-align: left; }
-.copy-statement .copy-evidence { text-align: inherit; }
-.copy-statement .copy-evidence > span { display: block; }
-.copy-statement .copy-evidence:enabled { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
-.copy-statement .copy-evidence:disabled { opacity: 1; }
-.copy-statement td:not(.copy-cash), .copy-statement thead th:nth-child(n+3) { text-align: right; }
-@media (max-width: 760px) {
-  .copy-statement, .copy-statement tbody { display: block; width: 100%; }
-  .copy-statement thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .copy-statement tbody tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0.5rem 1rem; padding: 0.85rem 1.25rem; border-bottom: 1px solid var(--border); }
-  .copy-statement tbody th, .copy-statement tbody td { padding: 0; border: 0; }
-  .copy-statement tbody th, .copy-statement .copy-cash { grid-column: 1/-1; }
-  .copy-statement tbody th small { display: inline; margin-left: 0.5rem; }
-  .copy-statement tbody td:not(.copy-cash) { text-align: left; }
-  .copy-statement td::before { content: attr(data-label); display: block; color: var(--fg-2); font-size: 0.72rem; }
-  .copy-statement .copy-cash .copy-evidence { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
-}

@@ -15,7 +15,7 @@ def test_bitget_preserves_only_native_copy_postings(tmp_path):
         ("e", "trace", "", "0.002", "BTC"),
     ]
     bills = [dict(id=key, groupType=group, type=kind, amount=amount, coin=coin,
-                  ts=1760000000000, _source="v3_funding_fin") for key, group, kind, amount, coin in rows]
+                  ts=1760000000000 + i, _source="v3_funding_fin") for i, (key, group, kind, amount, coin) in enumerate(rows)]
     for _ in range(2):
         scope.upsert_records("bills", bills, key_fn=lambda row: row["id"], ts_fn=lambda row: row["ts"])
     bundle = build_default_registry().get("bitget").build_venue_ledger(store, journals={}, now_s=1760001000)
@@ -26,6 +26,9 @@ def test_bitget_preserves_only_native_copy_postings(tmp_path):
     assert copy.platform["combined_pnl_usd"] is None
     assert copy.platform["rebate_usd"] is None
     assert not copy.rebates
+    statement = bundle.copy_statement
+    assert statement.invested_usd == 142.75 and statement.active_equity_usd == 0
+    assert statement.platform["status"] == "SETTLED"
 
 
 def test_gate_fully_redeemed_history_remains_visible(tmp_path):
@@ -39,14 +42,10 @@ def test_gate_fully_redeemed_history_remains_visible(tmp_path):
     assert cp.has_copy_trading and len(cp.transfers) == 2
     assert cp.invested_usd == 100 and cp.book_pnl_usd == 5
     cp_summary = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
-    assert cp_summary["platforms"][0]["rebate_usd"] is None
-    assert cp_summary["rebate_total_usd"] is None
-    assert {(r["source_id"], r["source_type"], r["native_amount"]) for r in cp_summary["transfers"]} == {
-        ("fct_out", "fct_out", "-100"), ("fct_in", "fct_in", "105")}
-    assert all(r["time_ms"] > 0 for r in cp_summary["transfers"])
-    assert cp_summary["platforms"][0]["redeemed_usd"] == 105
-    assert cp_summary["book_pnl_usd"] == 5
-    assert cp_summary["combined_pnl_usd"] is None
+    # Net funding in the original statement is negative after a profitable full redemption.
+    assert cp_summary["platforms"] == [] and cp_summary["transfers"] == []
+    assert cp_summary["total_invested_usd"] == cp_summary["combined_pnl_usd"] == 0
+    assert {row["id"] for row in scope.load_records("spot_account_book")} == {"fct_out", "fct_in"}
 
 
 def test_cash_receipts_stay_with_each_copy_account_and_out_of_copy_profit(tmp_path):
@@ -65,14 +64,14 @@ def test_cash_receipts_stay_with_each_copy_account_and_out_of_copy_profit(tmp_pa
              ts=when+100, _source="v3_funding_fin"),
     ], key_fn=lambda r: r["id"], ts_fn=lambda r: r["ts"])
     cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
-    by_venue = {p["venue_id"]: p["account_activity"] for p in cp["platforms"]}
-    assert {v: a["receipt_totals"] for v, a in by_venue.items()} == {
-        "gate": {"USDT": "0.00000051"}, "bitget": {"BTC": "0.00000007"}}
-    assert {v: [r["source_id"] for r in a["receipts"]] for v, a in by_venue.items()} == {"gate": ["g2"], "bitget": ["b2"]}
-    assert cp["rebates"] == [] and cp["rebate_total_usd"] is None
+    by_venue = {p["venue_id"]: p for p in cp["platforms"]}
+    assert by_venue["gate"]["invested_usd"] == 10 and by_venue["bitget"]["invested_usd"] == 5
+    assert cp["rebates"] == [] and cp["rebate_total_usd"] == 0
+    assert {r["id"] for r in gate.load_records("spot_account_book")} == {"g1", "g2"}
+    assert {r["id"] for r in bitget.load_records("bills")} == {"b1", "b2"}
 
 
-def test_estimated_gate_copy_rebates_need_a_matched_futures_report_inside_the_pool_period(tmp_path):
+def test_gate_statement_counts_own_unmatched_partner_commissions_from_first_transfer(tmp_path):
     store = LedgerStore(tmp_path)
     sc = store.venue_scope("gate")
     sc.set_kv("account_uid", "100")
@@ -89,9 +88,26 @@ def test_estimated_gate_copy_rebates_need_a_matched_futures_report_inside_the_po
         dict(user_id=uid, source=product, commission_amount=amount, commission_asset="USDT", commission_time=sec)
         for sec, amount, uid, product in receipts], key_fn=lambda r: r["commission_amount"], ts_fn=lambda r: r["commission_time"])
     cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
-    assert cp["platforms"][0]["net_with_estimated_rebates_usd"] == -0.99
-    assert cp["estimated_rebate_totals"] == {"USDT": "0.01000"}
-    activity = cp["platforms"][0]["account_activity"]
-    assert [(r["source_id"], r["copy_estimate_basis"]) for r in activity["receipts"] if r.get("copy_estimate_basis")] == [
-        ("0.01000", "gate_pool_period")]
-    assert cp["rebate_total_usd"] is None and cp["combined_pnl_usd"] is None
+    assert cp["platforms"][0]["invested_usd"] == 1
+    assert [row["rebate_usd"] for row in cp["rebates"]] == [0.03, 0.01]
+    assert cp["rebate_total_usd"] == 0.04 and cp["combined_pnl_usd"] == -0.96
+
+
+def test_binance_copy_statement_reconstructs_capital_from_local_unmatched_rebates(tmp_path):
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope("binance")
+    scope.set_kv("live_bundle", {"wallet_balances": [{"walletName": "Copy Trading", "activate": True, "balance": "0"}]})
+    start = 1760000000000
+    scope.upsert_records("cashflows", [
+        {"cf_key": "initial", "cf_type": "DEPOSIT", "asset": "USDT", "amount": "120", "time_ms": start},
+    ], key_fn=lambda r: r["cf_key"], ts_fn=lambda r: r["time_ms"])
+    scope.upsert_records("income", [
+        {"tranId": "credit", "incomeType": "COMMISSION_REBATE", "asset": "USDT", "symbol": "ETHUSDT",
+         "time": start + 60000, "income": "0.125"},
+        {"tranId": "redeem", "incomeType": "TRANSFER", "asset": "USDT", "time": start + 120000, "income": "98.75"},
+    ], key_fn=lambda r: r["tranId"], ts_fn=lambda r: r["time"])
+    cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
+    assert cp["total_invested_usd"] == 120 and cp["book_pnl_usd"] == -21.25
+    assert [row["amount_usd"] for row in cp["transfers"]] == [98.75, 120]
+    assert [row["rebate_usd"] for row in cp["rebates"]] == [0.125]
+    assert cp["platforms"][0]["status"] == "SETTLED"

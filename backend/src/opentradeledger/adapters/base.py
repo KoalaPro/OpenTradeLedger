@@ -295,6 +295,9 @@ class VenueLedgerBundle:
     fee_context: dict[str, Any] = field(default_factory=dict)
     spot_wallet_balances: list[dict[str, Any]] = field(default_factory=list)
 
+    # Statement attribution may differ from the custody amounts used in account reconciliation.
+    copy_statement: VenueCopyBundle | None = None
+
     def __post_init__(self) -> None:
         for trade in self.trades:
             align_exit_batch_net(trade)
