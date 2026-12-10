@@ -96,12 +96,12 @@
 
 无需开启 SSH、无需敲命令行，也无需手动编辑隐藏 `.env` 文件：
 
-1. **打开 NAS 自带的「Docker」应用 → 选择「Compose / 项目」→ 点击「新增项目」**，直接粘贴下方配置创建（中国大陆网络推荐直接使用下方南京大学 GHCR 镜像加速源，支持 `amd64` 与 `arm64` 双架构；海外环境可改为 `ghcr.io/koalapro/opentradeledger:latest`）：
+1. **打开 NAS 自带的「Docker」应用 → 选择「Compose / 项目」→ 点击「新增项目」**，粘贴下方配置。官方镜像支持 `amd64` 和 `arm64`。
 
 ```yaml
 services:
   opentradeledger:
-    image: ghcr.nju.edu.cn/koalapro/opentradeledger:latest
+    image: ghcr.io/koalapro/opentradeledger:latest
     container_name: opentradeledger
     ports:
       - "8012:8012"   # 如 8012 端口已被占用，直接修改左侧数字（如 "8013:8012"）即可
