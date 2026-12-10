@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -11,8 +10,6 @@ from opentradeledger.adapters.stock_listings import BINANCE_HK_BSTOCKS, HYPERCOR
 
 if TYPE_CHECKING:
     from opentradeledger.adapters.base import VenueLedgerBundle
-
-TZ_BEIJING = timezone(timedelta(hours=8))
 
 US_EQUITY_TICKERS: dict[str, str] = {
     "AAPL": "Apple 苹果",
@@ -207,18 +204,6 @@ def _norm_ms(raw_ts: Any) -> int:
     if val > Decimal("10000000000"):
         return int(val)
     return int((val * Decimal("1000")).to_integral_value(rounding=ROUND_HALF_UP))
-
-
-def _norm_sec(raw_ts: Any) -> float:
-    ms = _norm_ms(raw_ts)
-    return float(ms) / 1000.0 if ms > 0 else 0.0
-
-
-def _fmt_bj(ts_sec: float | int, fmt: str = "%Y-%m-%d %H:%M") -> str:
-    if not ts_sec or ts_sec <= 0:
-        return "—"
-    sec = float(ts_sec) / 1000.0 if float(ts_sec) > 10_000_000_000 else float(ts_sec)
-    return datetime.fromtimestamp(sec, TZ_BEIJING).strftime(fmt)
 
 
 def classify_spot_stock_token(

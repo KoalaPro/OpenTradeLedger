@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { EquityChart } from '../components/EquityChart'
 import { InstrumentMark } from '../components/InstrumentMark'
 import { KpiCard } from '../components/KpiCard'

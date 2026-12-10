@@ -16,12 +16,6 @@ export function normalizeZeroAfterRound(value: number, digits = 2): number {
   return rounded
 }
 
-export function fmtGoalProgressPct(pct: number): string {
-  const safe = Number(pct)
-  if (!Number.isFinite(safe)) return '0.0'
-  return (Math.round((safe + Number.EPSILON) * 10) / 10).toFixed(1)
-}
-
 export function fmtUsd(value: number, decimals = 2): string {
   const safe = normalizeZeroAfterRound(value, decimals)
   return safe.toLocaleString('en-US', {

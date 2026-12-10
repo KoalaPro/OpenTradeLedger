@@ -7,7 +7,6 @@ Decouples `adapter_id` (exchange protocol, e.g. `'binance'`) from `account_id`
 
 from __future__ import annotations
 
-from decimal import Decimal
 import hashlib
 import re
 from collections.abc import Callable

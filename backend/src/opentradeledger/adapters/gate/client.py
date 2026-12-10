@@ -690,16 +690,6 @@ class GateReadOnlyClient:
                 dedup[oid] = r
         return sorted(dedup.values(), key=lambda x: float(x.get("create_time") or 0), reverse=True)
 
-    async def fetch_futures_account_book(self, *, since_sec: int) -> list[dict[str, Any]]:
-        rows = await self._paginate_futures_window_list(
-            "/futures/usdt/account_book", since_sec=since_sec
-        )
-        dedup: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            key = str(r.get("id") or f"{r.get('time')}_{r.get('type')}_{r.get('change')}_{r.get('text')}")
-            dedup[key] = r
-        return sorted(dedup.values(), key=lambda x: float(x.get("time") or 0), reverse=True)
-
     async def fetch_partner_rebates(self, *, since_sec: int) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         empty_streak = 0

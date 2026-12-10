@@ -218,14 +218,6 @@ class SyncManager:
             "venues": schedule,
         }
 
-    def _occupied_for_adapter(self, adapter_id: str, adapter: Any) -> set[str]:
-        ad_id = parse_adapter_id(adapter_id)
-        occupied = {c.venue_id.lower() for c in self.vault.list_for_adapter(ad_id)}
-        occupied.update(self.store.list_partition_account_ids(ad_id))
-        if adapter is not None and adapter.has_venue_data(self.store.for_account(ad_id, ad_id)):
-            occupied.add(ad_id)
-        return occupied
-
     async def backfill_unattributed_sibling_uids(
         self,
         adapter_id: str,

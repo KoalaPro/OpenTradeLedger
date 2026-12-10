@@ -170,6 +170,8 @@ OpenTradeLedger/
   - 接入与同步时自动提取远端脱敏 `UID` 及账户角色（OKX `uid` vs `mainUid`、Bybit `isMaster`、Gate `/sub_accounts`、Bitget/HTX `parentId`、KuCoin `isSub`、BingX `/openApi/subAccount/v1/list`、Hyperliquid 主地址与 `subAccounts` 链上子账户自动发现），拦截同交易所重复绑定相同 `UID`（防止总净资产翻倍）以及编辑旧账号误填跨账号密钥（防止历史混账）。
 - SQLite 存储按 `account_id` 严格隔离（`otl_venue_kv` / `otl_venue_records`）。移除任意账号时均支持 **「仅解绑凭证，保留本地历史记录（已封存）」** 与 **「彻底删除凭证及该分区全部本地数据」** 两种模式，互不影响同交易所其他账号或其他平台。
 
+交易所同步将新流水写入账户分区。旧版账本升级时，存量流水按原标识迁入对应分区。主账户分区缺少某一类流水时仍可回读旧表，子账户只读取自己的分区。
+
 已有账本升级后，OKX 和 Bybit 会在有效响应到达时替换旧的异常钱包快照。钱包中的空金额、非数值和明确的零分别处理。遇到无 UID 的旧封存分区，应从原账号行核实归属后再添加其他账户。缺少账户归属证据的笔记保留原键。Hyperliquid 探测子钱包时由服务端比对完整地址，前端缩写只用于显示。
 
 Gate 将可选跟单持仓接口返回的 `permission not open yet` 记录为功能未开放。钱包总余额和现货资金流水独立检查；流水读取失败后保留已有记录，并在下次同步重新回补。

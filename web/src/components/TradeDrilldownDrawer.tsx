@@ -3,11 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronDown, X } from 'lucide-react'
 import { useI18n } from '../i18n'
-import type { MessageKey } from '../i18n/zh-CN'
 import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { sumAmounts } from '../lib/positionEvents'
-import { formatExecutionFee } from '../lib/executionFee'
+import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
 import { fmtContractQty, fmtLegRate, fmtDuration, fmtPositionRoi, fmtPrice, pnlTone } from '../lib/format'
 import type { ClosedTrade, OpenPosition, TradeLegFee } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
@@ -25,19 +24,6 @@ interface TradeDrilldownDrawerProps {
   open: boolean
   onClose: () => void
   onOpenInTrades: (venueId: string, symbol: string, effectiveRangeKey?: string) => void
-}
-
-function modeText(code: string, t: (k: MessageKey) => string): string {
-  const known: Record<string, MessageKey> = {
-    LIMIT_MAKER: 'mode_LIMIT_MAKER',
-    MARKET_TAKER: 'mode_MARKET_TAKER',
-    STOP_MARKET: 'mode_STOP_MARKET',
-    TP_MARKET: 'mode_TP_MARKET',
-    REVERSE_MARKET: 'mode_REVERSE_MARKET',
-    MIXED: 'mode_MIXED',
-    UNKNOWN: 'mode_UNKNOWN',
-  }
-  return known[code] ? t(known[code]) : code
 }
 
 function CompactLegRow({
@@ -60,7 +46,7 @@ function CompactLegRow({
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-semibold text-[var(--fg-2)]">{title}</span>
           <span className="text-[var(--fg)] truncate">
-            · {feeUnknown ? t('leg_fee_unknown') : `${modeText(leg.mode_code, t)} · ${fmtLegRate(leg.fee_bps, locale)}`}
+            · {feeUnknown ? t('leg_fee_unknown') : `${executionModeLabel(leg.mode_code, t)} · ${fmtLegRate(leg.fee_bps, locale)}`}
           </span>
         </div>
         <span className="text-[var(--fg-3)] whitespace-nowrap">

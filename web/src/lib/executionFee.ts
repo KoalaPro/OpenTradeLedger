@@ -1,4 +1,20 @@
+import type { MessageKey } from '../i18n/zh-CN'
 import type { CurrencyCode } from './types'
+
+const modeKeys: Record<string, MessageKey> = {
+  LIMIT_MAKER: 'mode_LIMIT_MAKER',
+  MARKET_TAKER: 'mode_MARKET_TAKER',
+  STOP_MARKET: 'mode_STOP_MARKET',
+  TP_MARKET: 'mode_TP_MARKET',
+  REVERSE_MARKET: 'mode_REVERSE_MARKET',
+  MIXED: 'mode_MIXED',
+  UNKNOWN: 'mode_UNKNOWN',
+}
+
+export function executionModeLabel(code: string, t: (key: MessageKey) => string): string {
+  const key = Object.hasOwn(modeKeys, code) ? modeKeys[code] : undefined
+  return key ? t(key) : code
+}
 
 /** Keep exchange fill precision, including when the display currency is converted. */
 export function formatExecutionFee(

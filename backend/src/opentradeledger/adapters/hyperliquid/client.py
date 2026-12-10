@@ -202,10 +202,6 @@ class HyperliquidReadOnlyClient:
                 continue
         return out
 
-    async def get_all_mids(self) -> dict[str, float]:
-        raw = await self.get_raw_all_mids()
-        return {k: v for k, v in raw.items() if not k.startswith("@") and "/" not in k}
-
     async def get_spot_meta(self) -> dict[str, Any]:
         res = await self.request_info({"type": "spotMeta"})
         return res if isinstance(res, dict) else {}

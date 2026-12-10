@@ -5,7 +5,6 @@ Shared across independent exchange modules (`adapters/<venue_id>/`) with zero pe
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import isfinite

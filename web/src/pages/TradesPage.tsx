@@ -10,7 +10,7 @@ import { SettlementRebateRows, TradeRebateDetails } from '../components/TradeReb
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
-import { formatExecutionFee } from '../lib/executionFee'
+import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
 import { collectActiveWarnings, fmtContractQty, fmtLegRate, fmtDuration, fmtPrice, pnlTone } from '../lib/format'
 import type { ClosedTrade, DashboardData, DashboardWarningItem, TradeLegFee } from '../lib/types'
 
@@ -25,19 +25,6 @@ const TAG_KEYS: Array<{ id: string; key: MessageKey }> = [
 
 function tagsEqual(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, idx) => v === b[idx])
-}
-
-function modeLabel(code: string, t: (k: MessageKey) => string): string {
-  const known: Record<string, MessageKey> = {
-    LIMIT_MAKER: 'mode_LIMIT_MAKER',
-    MARKET_TAKER: 'mode_MARKET_TAKER',
-    STOP_MARKET: 'mode_STOP_MARKET',
-    TP_MARKET: 'mode_TP_MARKET',
-    REVERSE_MARKET: 'mode_REVERSE_MARKET',
-    MIXED: 'mode_MIXED',
-    UNKNOWN: 'mode_UNKNOWN',
-  }
-  return known[code] ? t(known[code]) : code
 }
 
 function LegFeeCard({
@@ -72,7 +59,7 @@ function LegFeeCard({
           )}
         </div>
         <div className="text-[12px] text-[var(--fg-2)] truncate">
-          {feeUnknown ? t('leg_fee_unknown') : `${modeLabel(leg.mode_code, t)} · ${fmtLegRate(leg.fee_bps, locale)}`}
+          {feeUnknown ? t('leg_fee_unknown') : `${executionModeLabel(leg.mode_code, t)} · ${fmtLegRate(leg.fee_bps, locale)}`}
         </div>
         <div className="text-[12px] text-[var(--fg-3)] whitespace-nowrap">
           {leg.time_str}

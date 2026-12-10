@@ -1,9 +1,8 @@
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, Plus } from 'lucide-react'
 import { useI18n } from '../i18n'
-import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
 import { rebateAmountLabel } from '../lib/tradeRebate'
-import { formatExecutionFee } from '../lib/executionFee'
+import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
 import { fmtContractQty, fmtLegRate, fmtPrice, pnlTone } from '../lib/format'
 import { isPositionExit, positionOrders, sumAmounts, sumKnown } from '../lib/positionEvents'
 import type { ClosedTrade, Locale, PositionEvent, TradeExitBatch } from '../lib/types'
@@ -27,19 +26,6 @@ export function isScaleOutTrade(trade: ClosedTrade | null | undefined): boolean 
   if ((trade.exit_batches?.length ?? 0) > 1) return true
   if (events.length > 0 && positionOrders(events).length > 2) return true
   return false
-}
-
-function modeLabel(code: string, t: (k: MessageKey) => string): string {
-  const known: Record<string, MessageKey> = {
-    LIMIT_MAKER: 'mode_LIMIT_MAKER',
-    MARKET_TAKER: 'mode_MARKET_TAKER',
-    STOP_MARKET: 'mode_STOP_MARKET',
-    TP_MARKET: 'mode_TP_MARKET',
-    REVERSE_MARKET: 'mode_REVERSE_MARKET',
-    MIXED: 'mode_MIXED',
-    UNKNOWN: 'mode_UNKNOWN',
-  }
-  return known[code] ? t(known[code]) : code
 }
 
 function batchRebatePct(b: TradeExitBatch): number {
@@ -70,18 +56,6 @@ function usePositionCash() {
     if (value == null) return unknown
     return fee ? formatExecutionFee(cur, -value) : cur.signedMoney(value, 2)
   }
-}
-
-export function BatchNetResult({ batch }: { batch: TradeExitBatch }) {
-  const { t } = useI18n()
-  const cash = usePositionCash()
-  const net = batch.fee_known === false ? null : batch.net_pnl_usd
-  return (
-    <div className="mt-1 text-[var(--fg-2)]">
-      {t(batch.net_basis === 'round_trip' ? 'lifecycle_net' : 'lifecycle_exit_only')}{' '}
-      <b className={`sensitive ${pnlTone(net ?? 0)}`}>{cash(net)}</b>
-    </div>
-  )
 }
 
 export function PartialSettlement({ trade }: { trade: ClosedTrade }) {
@@ -160,7 +134,7 @@ function ExecutionTerms({ event, source, trade }: { event: PositionEvent; source
   const sourceMode = source?.mode_code
   const role = event.role
   const mode = sourceMode && sourceMode !== 'UNKNOWN' && (!role || source?.role === role)
-    ? modeLabel(sourceMode, t)
+    ? executionModeLabel(sourceMode, t)
     : role === 'MAKER' ? (en ? 'Maker' : '挂单 Maker')
     : role === 'TAKER' ? (en ? 'Taker' : '吃单 Taker')
     : role === 'MIXED' ? t('mode_MIXED') : t('mode_UNKNOWN')
@@ -237,7 +211,7 @@ function BatchOnlyTimelineStrip({
               <time title="UTC+8">{en.time_str}</time>
             </div>
             <div className="otl-position-mode">
-              {enUnknown ? t('leg_fee_unknown') : `${modeLabel(en.mode_code, t)} · ${fmtLegRate(en.fee_bps, locale)}`}
+              {enUnknown ? t('leg_fee_unknown') : `${executionModeLabel(en.mode_code, t)} · ${fmtLegRate(en.fee_bps, locale)}`}
             </div>
             <dl>
               <Metric label={t('leg_gross_fee')} value={enUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -en.gross_fee_usd)} />
@@ -281,7 +255,7 @@ function BatchOnlyTimelineStrip({
                 <div className="otl-position-mode">
                   {bUnknown
                     ? t('leg_fee_unknown')
-                    : `${modeLabel(b.mode_code, t)}${b.fee_bps != null ? ` · ${fmtLegRate(b.fee_bps, locale)}` : ''}`}
+                    : `${executionModeLabel(b.mode_code, t)}${b.fee_bps != null ? ` · ${fmtLegRate(b.fee_bps, locale)}` : ''}`}
                 </div>
                 <dl>
                   <Metric label={t('leg_gross_fee')} value={bUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -b.gross_fee_usd)} />

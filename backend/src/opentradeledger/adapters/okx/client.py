@@ -377,18 +377,6 @@ class OkxReadOnlyClient:
     async def get_trade_fee(self, inst_type: str = "SWAP") -> list[dict[str, Any]]:
         return await self.request_readonly("GET", "/api/v5/account/trade-fee", {"instType": inst_type})
 
-    async def get_bills(
-        self, inst_type: str = "SWAP", limit: Optional[int] = None, since_ms: int = 0,
-    ) -> list[dict[str, Any]]:
-        recent = await self._get_bills(inst_type, limit=limit, since_ms=since_ms, archive=False)
-        try:
-            older = await self._get_bills(inst_type, limit=limit, since_ms=since_ms, archive=True)
-        except Exception as exc:
-            if _is_fatal_okx_error(exc):
-                raise
-            older = []
-        return list({bill_key(b): b for b in [*older, *recent]}.values())
-
     async def _get_bills(
         self, inst_type: str, *, archive: bool, since_ms: int, limit: Optional[int] = None,
     ) -> list[dict[str, Any]]:
