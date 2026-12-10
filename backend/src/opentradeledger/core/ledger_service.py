@@ -758,6 +758,7 @@ class LedgerService:
         }
 
         copy_platforms: list[dict[str, Any]] = []
+        estimated_copy_rebates = defaultdict(Decimal)
         copy_transfers: list[dict[str, Any]] = []
         copy_rebates: list[dict[str, Any]] = []
         total_copy_invested = Decimal("0")
@@ -880,6 +881,13 @@ class LedgerService:
                             "funding": [], "receipts": receipts,
                             "receipt_totals": {coin: format(total, "f") for coin, total in totals.items()},
                         }
+                    estimates = defaultdict(Decimal)
+                    for receipt in (platform.get("account_activity") or {}).get("receipts", []):
+                        if receipt.get("copy_estimate_basis"):
+                            estimates[receipt["currency"]] += dec(receipt["amount"])
+                    platform["estimated_rebate_totals"] = {coin: format(total, "f") for coin, total in estimates.items()}
+                    for coin, total in estimates.items():
+                        estimated_copy_rebates[coin] += total
                     copy_platforms.append(platform)
                 copy_transfers.extend(ct.transfers)
                 copy_rebates.extend(ct.rebates)
@@ -1369,6 +1377,7 @@ class LedgerService:
                     "combined_pnl_usd": merged_copy_comb_f if copy_pnl_known else None,
                     "combined_roi_pct": merged_copy_roi if copy_principal_known and copy_pnl_known else None,
                     "platforms": copy_platforms,
+                    "estimated_rebate_totals": {coin: format(total, "f") for coin, total in estimated_copy_rebates.items()},
                     "transfers": [
                         {**{k: v for k, v in tr.items() if k != "time_sec"},
                          "time_ms": tr.get("time_ms") or norm_ms(tr.get("time_sec"))}

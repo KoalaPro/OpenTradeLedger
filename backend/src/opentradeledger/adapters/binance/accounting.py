@@ -1514,6 +1514,10 @@ def build_binance_venue_ledger(
         excluded_symbols={h["symbol"] for h in stock_bundle.holdings},
     )
 
+    excluded_copy_fills = {(str(r.get("symbol") or "").strip().upper(), str(r.get("id") or ""))
+                           for r in binance_fills}
+    excluded_copy_fills.update((str(r.get("symbol") or "").strip().upper(), str(r["_original_trade_id"]))
+                               for r in binance_income if r.get("_original_trade_id"))
     bn_copy_platform = (
         {
             "venue_id": "binance",
@@ -1524,7 +1528,7 @@ def build_binance_venue_ledger(
             "invested_usd": bn_copy["total_invested_usd"] if has_bn_copy and bn_copy["total_invested_usd"] > 0 else None,
             "equity_usd": bn_copy["reported_equity_usd"],
             "book_pnl_usd": bn_copy["book_pnl_usd"] if has_bn_copy and bn_copy["total_invested_usd"] > 0 else None,
-            "account_activity": copy_account_activity(binance_cashflows, binance_income, bn_meta["unassigned_rebate_receipts"]),
+            "account_activity": copy_account_activity(binance_cashflows, binance_income, bn_meta["unassigned_rebate_receipts"], excluded_copy_fills),
             "rebate_usd": bn_copy["rebate_total_usd"] if bn_copy["rebates"] else None,
             "combined_pnl_usd": bn_copy["combined_pnl_usd"] if bn_copy["rebates"] else None,
             "rebate_count": bn_copy["rebate_count"],

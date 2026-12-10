@@ -93,6 +93,7 @@ def test_zero_copy_wallet_keeps_cash_and_unlinked_receipts_without_booking_them(
     row = details["receipts"][0]
     assert (row["symbol"], row["source_id"], row["trade_id"], row["amount"]) == (
         "ETHUSDT", "reward-a", "90071992547409937", "0.00005678")
+    assert row["copy_estimate_basis"] == "binance_funding_period"
     assert details["receipt_totals"] == {"USDT": "0.00005678"}
     scope.set_kv("live_bundle", {"wallet_balances": [{**wallet, "activate": False}]})
     other = build()

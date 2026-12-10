@@ -295,6 +295,7 @@ export type SpotWalletBalance = Omit<SpotHolding, 'price_usd' | 'market_value_us
 }
 
 export interface CopyCashRecord {
+  copy_estimate_basis?: 'gate_pool_period' | 'binance_funding_period'
   time_ms: number
   source_type?: string
   source_id?: string
@@ -485,6 +486,7 @@ export interface DashboardData {
   extensions: {
     copy_trading: {
       enabled: boolean
+      estimated_rebate_totals?: Record<string, string>
       total_invested_usd: number | null
       active_equity_usd: number | null
       book_pnl_usd: number | null
@@ -497,6 +499,7 @@ export interface DashboardData {
         venue_name_zh?: string
         color_token: string
         status: string
+        estimated_rebate_totals?: Record<string, string>
         account_activity?: CopyAccountActivity
         invested_usd: number | null
         equity_usd: number | null

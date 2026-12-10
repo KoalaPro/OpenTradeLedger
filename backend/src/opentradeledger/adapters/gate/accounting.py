@@ -1391,6 +1391,31 @@ def build_gate_venue_ledger(
         if group not in booked_groups:
             unassigned_receipts.extend({**group_receipt(c, "unknown"), "source_type": "pu_rebate",
                                         "source_id": c.source_id} for c in group.credits)
+    # A new deposit after a redemption starts a new observed funding period.
+    # Keep the gap between sessions and all cash after a settled wallet out.
+    periods = []
+    start = last_redemption = None
+    for tr in reversed(copy_transfers):
+        ts = tr["time_ms"]
+        if tr["source_type"] == "fct_out" and Decimal(tr["native_amount"]) < 0:
+            if start is not None and last_redemption is not None:
+                periods.append((start, last_redemption))
+                start = None
+            if start is None:
+                start = ts
+            last_redemption = None
+        elif start is not None and tr["source_type"] in {"fct_in", "fct_refund"} and Decimal(tr["native_amount"]) > 0:
+            last_redemption = ts
+    if start is not None:
+        end = norm_ms(now_s) if quant_equity_usd > 0 else last_redemption
+        if end is not None:
+            periods.append((start, end))
+    eligible = rebate_context.get("unmatched_own_futures_ids", set())
+    unassigned_receipts = [
+        {**r, "copy_estimate_basis": "gate_pool_period"}
+        if r.get("source_id") in eligible and any(lo <= r["time_ms"] <= hi for lo, hi in periods) else r
+        for r in unassigned_receipts
+    ]
     if rebate_context:
         gate_manual_settled_reb_usd = sum((r["amount"] for r in wallet_receipts if r["own_fill"]), Decimal(0))
     else:

@@ -69,3 +69,27 @@ def test_cash_receipts_stay_with_each_copy_account_and_out_of_copy_profit(tmp_pa
         "gate": {"USDT": "0.00000051"}, "bitget": {"BTC": "0.00000007"}}
     assert {v: [r["source_id"] for r in a["receipts"]] for v, a in by_venue.items()} == {"gate": ["g2"], "bitget": ["b2"]}
     assert cp["rebates"] == [] and cp["rebate_total_usd"] is None
+
+
+def test_estimated_gate_copy_rebates_need_a_matched_futures_report_inside_the_pool_period(tmp_path):
+    store = LedgerStore(tmp_path)
+    sc = store.venue_scope("gate")
+    sc.set_kv("account_uid", "100")
+    sc.set_kv("live_bundle", {"wallet_total": {"details": {"quant": {"amount": "0"}}}})
+    t = 1760000000
+    rows = [dict(id="in", type="fct_out", time=t, change="-10"), dict(id="out", type="fct_in", time=t+600, change="9")]
+    receipts = [(t+60, "0.01000", "100", "FUTURES"), (t+90, "0.02000", "200", "FUTURES"),
+                (t+720, "0.03000", "100", "FUTURES"), (t+120, "0.04000", "100", "")]
+    for sec, amount, uid, product in receipts:
+        rows.append(dict(id=amount, type="pu_rebate", time=sec, change=amount))
+    sc.upsert_records("spot_account_book", [{**r, "currency": "USDT"} for r in rows],
+                      key_fn=lambda r: r["id"], ts_fn=lambda r: r["time"])
+    sc.upsert_records("partner_rebates", [
+        dict(user_id=uid, source=product, commission_amount=amount, commission_asset="USDT", commission_time=sec)
+        for sec, amount, uid, product in receipts], key_fn=lambda r: r["commission_amount"], ts_fn=lambda r: r["commission_time"])
+    cp = LedgerService(store, CredentialVault(tmp_path), build_default_registry()).get_dashboard()["extensions"]["copy_trading"]
+    assert cp["estimated_rebate_totals"] == {"USDT": "0.01000"}
+    activity = cp["platforms"][0]["account_activity"]
+    assert [(r["source_id"], r["copy_estimate_basis"]) for r in activity["receipts"] if r.get("copy_estimate_basis")] == [
+        ("0.01000", "gate_pool_period")]
+    assert cp["rebate_total_usd"] is None and cp["combined_pnl_usd"] is None

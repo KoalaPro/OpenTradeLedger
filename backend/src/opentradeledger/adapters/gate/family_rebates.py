@@ -343,6 +343,8 @@ def prepare_gate_family_rebate_context(store, account_ids):
                     role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched", "time_ms": c.time},
                 )
             elif c not in grouped:
+                if c.source_id and c.receipt_time and c.receipt_uid and c.receipt_uid == uids[account] and not all_edges.get(c):
+                    ctx.setdefault("unmatched_own_futures_ids", set()).add(c.source_id)
                 ctx["unassigned_rebate_receipts"].append({**receipt, "time_ms": c.time, "source_basis": "unknown",
                                                           "source_type": "pu_rebate", "source_id": c.source_id})
     return contexts

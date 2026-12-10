@@ -49,7 +49,7 @@ def _funding_rows(cashflows, income):
     return sorted(rows.values(), key=lambda r: (r["time_ms"], r["source_id"]))
 
 
-def copy_account_activity(cashflows, income, unassigned):
+def copy_account_activity(cashflows, income, unassigned, excluded_fills):
     receipts = sorted(unassigned, key=lambda r: (r["time_ms"], r["source_id"]), reverse=True)
     totals = defaultdict(Decimal)
     for row in receipts:
@@ -69,7 +69,9 @@ def copy_account_activity(cashflows, income, unassigned):
         candidates = _funding_rows(cashflows, income)
         timestamps = [row["time_ms"] for row in candidates]
         chosen = set()
+        estimate_periods = []
         for first, last in windows:
+            opening = None
             for i in range(bisect_left(timestamps, first - DAY_MS), len(candidates)):
                 row = candidates[i]
                 ts = row["time_ms"]
@@ -79,10 +81,21 @@ def copy_account_activity(cashflows, income, unassigned):
                     row["source_type"] in {"C2C_SELL", "WITHDRAW"}
                     or (row["source_type"] == "TRANSFER" and Decimal(row["amount"]) > 0)
                 )
+                if (opening is None and ts <= first and row["currency"] == "USDT"
+                        and row["source_type"] in {"C2C_BUY", "DEPOSIT"} and row["source_id"]):
+                    opening = ts
                 if ts <= last + HOUR_MS or closing:
                     chosen.add(i)
                 if closing:
+                    if opening is not None and row["source_id"]:
+                        estimate_periods.append((max(opening, first), last))
                     break
+        receipts = [
+            {**r, "copy_estimate_basis": "binance_funding_period"}
+            if r["source_id"] and r["trade_id"] and r["symbol"] and (r["symbol"], r["trade_id"]) not in excluded_fills
+            and any(lo <= r["time_ms"] <= hi for lo, hi in estimate_periods) else r
+            for r in receipts
+        ]
         funding = [candidates[i] for i in sorted(chosen, reverse=True)]
     return {"funding": funding, "receipts": receipts,
             "receipt_totals": {asset: format(value, "f") for asset, value in sorted(totals.items())}}

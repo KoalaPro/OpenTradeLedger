@@ -80,6 +80,13 @@ export function ExtensionsPage({
   const invested = copyAmount(cp.total_invested_usd, 'invested_usd')
   const equity = copyAmount(cp.active_equity_usd, 'equity_usd')
   const rebate = copyAmount(cp.rebate_total_usd, 'rebate_usd')
+  const estimateLabel = locale === 'en' ? 'Estimated copy rebates' : '跟单返佣（推算）'
+  function formatEstimate(totals?: Record<string, string>) {
+    return Object.entries(totals || {}).map(([coin, amount]) =>
+      coin === 'USDT' ? cur.signedMoney(Number(amount)) : `${amount} ${coin}`).join(' · ')
+  }
+  const estimated = formatEstimate(cp.estimated_rebate_totals)
+  const estimateOnly = rebate.value == null && Boolean(estimated)
   const showBookPnl = cp.combined_pnl_usd == null && cp.platforms.some(p => p.rebate_usd == null)
   const pnlField = showBookPnl ? 'book_pnl_usd' : 'combined_pnl_usd'
   const pnl = copyAmount(showBookPnl ? cp.book_pnl_usd : cp.combined_pnl_usd, pnlField)
@@ -135,8 +142,8 @@ export function ExtensionsPage({
               sub={<span data-testid="copy-book-pnl-sub" className="sensitive">
                 {equity.coverage || (cp.book_pnl_usd != null ? cur.signedMoney(cp.book_pnl_usd) : equity.value == null && t('cp_flows_only'))}
               </span>} />
-            <KpiCard label={t('cp_rebates')} value={rebate.value == null ? '—' : cur.signedMoney(rebate.value)}
-              valueClass={pnlTone(rebate.value ?? 0)} sub={rebate.coverage || (rebate.value == null && t('cp_rebate_unverified'))} />
+            <KpiCard label={estimateOnly ? estimateLabel : t('cp_rebates')} value={rebate.value == null ? estimated || '—' : cur.signedMoney(rebate.value)}
+              valueClass={pnlTone(rebate.value ?? 0)} sub={estimateOnly ? (locale === 'en' ? 'From credited receipts' : '按到账回执计算') : estimated ? `${estimateLabel} ${estimated}` : rebate.coverage || (rebate.value == null && t('cp_rebate_unverified'))} />
             <KpiCard label={t(showBookPnl ? 'cp_book_pnl' : 'cp_combined')}
               value={pnl.value == null ? '—' : cur.signedMoney(pnl.value)} valueClass={pnlTone(pnl.value ?? 0)}
               sub={pnl.coverage || (pnl.value == null ? t('cp_flows_only') : !showBookPnl && cp.combined_roi_pct != null && fmtSignedPct(cp.combined_roi_pct))} />
@@ -151,7 +158,7 @@ export function ExtensionsPage({
                     <th>{t('th_venue')}</th>
                     <th className="text-right">{t('cp_invested')}</th>
                     <th className="text-right">{t('cp_active_eq')}</th>
-                    <th className="text-right">{t('cp_rebates')}</th>
+                    <th className="text-right">{locale === 'en' ? 'Copy rebates' : '跟单返佣'}</th>
                     <th className="text-right">{t(showBookPnl ? 'cp_book_pnl' : 'th_net_pnl')}</th>
                   </tr>
                 </thead>
@@ -164,7 +171,8 @@ export function ExtensionsPage({
                       <td className="text-right whitespace-nowrap sensitive">{p.invested_usd == null ? '—' : cur.money(p.invested_usd)}</td>
                       <td className="text-right whitespace-nowrap sensitive">{p.equity_usd == null ? '—' : cur.money(p.equity_usd)}</td>
                       <td className={`text-right whitespace-nowrap sensitive ${pnlTone(p.rebate_usd ?? 0)}`}>
-                        {p.rebate_usd == null ? '—' : `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
+                        {p.rebate_usd != null && `${cur.signedMoney(p.rebate_usd)} (${p.rebate_count})`}
+                        {formatEstimate(p.estimated_rebate_totals) ? <div>{formatEstimate(p.estimated_rebate_totals)} · {locale === 'en' ? 'estimated' : '推算'}</div> : p.rebate_usd == null && '—'}
                       </td>
                       <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(p[pnlField] ?? 0)}`}>
                         {p[pnlField] != null ? cur.signedMoney(p[pnlField]) : p.status === 'WALLET_ONLY' ? '—' : t('cp_flows_only')}
