@@ -21,8 +21,9 @@ import httpx
 
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
+from opentradeledger.core.position_rebate_receipts import RebateWindow, cash_receipt, match_receipts, rebate_state, unique_cash
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
-from opentradeledger.core.venue_primitives import norm_ms, normalize_internal_record_to_public_trade, sum_fees
+from opentradeledger.core.venue_primitives import USD_CASH_ASSETS, norm_ms, normalize_internal_record_to_public_trade, sum_fees
 
 from opentradeledger.adapters.balance_validation import InvalidWalletSnapshot, finite_amount, optional_amounts, wallet_rows
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError, assert_readonly_request
@@ -619,11 +620,8 @@ class BybitReadOnlyClient:
         )
         if gross_fee_sum <= 0:
             gross_fee_sum = sum(max(0, usd_fee(e.get("execFee"), e.get("feeCurrency") or "USDT") or 0) for e in executions)
-        rebate_sum = sum(
-            max(0.0, float(tx.get("cashFlow") or tx.get("change") or 0.0))
-            for tx in tx_logs
-            if _is_bybit_rebate_log(tx)
-        )
+        rebate_sum = sum(float(c.amount) for c in bybit_rebate_receipts(tx_logs)
+                         if c.symbol and c.currency in USD_CASH_ASSETS)
         observed_rebate_ratio = (
             min(0.95, rebate_sum / gross_fee_sum) if gross_fee_sum > 0 and rebate_sum > 0 else 0.0
         )
@@ -656,6 +654,23 @@ class BybitReadOnlyClient:
 def _is_bybit_rebate_log(tx: dict[str, Any]) -> bool:
     t = str(tx.get("type") or "").strip().upper()
     return t in {"REBATE", "COMMISSION", "CASHBACK", "FEE_REFUND", "AFFILIATE"} or "REBATE" in t
+
+
+def bybit_rebate_receipts(tx_logs):
+    rows = []
+    for tx in tx_logs:
+        if not _is_bybit_rebate_log(tx):
+            continue
+        symbol = str(tx.get("symbol") or "").upper()
+        currency = tx.get("currency") or next((c for c in ("USDT", "USDC") if symbol.endswith(c)), "")
+        # Affiliate commissions and other wallet-level credits can belong to
+        # another trader. Only explicit fee refunds on linear products compete.
+        fee_credit = str(tx.get("type") or "").upper() in {"FEE_REFUND", "FEE_REBATE", "REBATE"}
+        if not fee_credit or str(tx.get("category") or "linear").lower() != "linear":
+            symbol = ""
+        value = tx.get("change") if tx.get("change") not in (None, "") else tx.get("cashFlow")
+        rows.append(cash_receipt(tx.get("id"), symbol, tx.get("orderId"), currency, value, tx.get("transactionTime")))
+    return unique_cash(rows)
 
 
 def _normalize_bybit_symbol(raw: str) -> str:
@@ -782,9 +797,7 @@ def normalize_bybit_closed_trades(
                 cycle["remaining"] += opened
 
     funding_by_sym: dict[str, list[dict[str, Any]]] = {}
-    rebates_by_sym: dict[str, list[dict[str, Any]]] = {}
     consumed_fund_ids: set[str] = set()
-    consumed_reb_ids: set[str] = set()
 
     for idx, tx in enumerate(tx_logs or []):
         tx_id = str(tx.get("id") or f"tx_{idx}")
@@ -793,10 +806,6 @@ def normalize_bybit_closed_trades(
         if tx_type == "SETTLEMENT" and sym:
             f_val = float(tx.get("funding") if tx.get("funding") not in (None, "") else (tx.get("cashFlow") or 0.0))
             funding_by_sym.setdefault(sym, []).append({**tx, "_id": tx_id, "_val": f_val})
-        elif _is_bybit_rebate_log(tx):
-            r_val = max(0.0, float(tx.get("cashFlow") or tx.get("change") or 0.0))
-            if r_val > 0:
-                rebates_by_sym.setdefault(sym, []).append({**tx, "_id": tx_id, "_val": r_val})
 
     sorted_rows = sorted(
         closed_pnl_rows,
@@ -905,8 +914,15 @@ def normalize_bybit_closed_trades(
         else:
             grouped_drafts.append([dr])
 
-    records: list[dict[str, Any]] = []
+    windows = []
     for grp in grouped_drafts:
+        entries = {str(e["orderId"]) for d in grp for e in d["entry_execs"] if e.get("orderId")}
+        exits = {d["order_id"] for d in grp if d["order_id"]}
+        windows.append(RebateWindow(grp[0]["raw_sym"], min(d["open_ms"] for d in grp),
+                                    max(d["close_ms"] for d in grp), entries, exits))
+    receipts = match_receipts(windows, bybit_rebate_receipts(tx_logs or []))
+    records: list[dict[str, Any]] = []
+    for index, grp in enumerate(grouped_drafts):
         last_dr = grp[-1]
         raw_sym = last_dr["raw_sym"]
         side = last_dr["side"]
@@ -987,36 +1003,20 @@ def normalize_bybit_closed_trades(
 
         total_fee = sum_fees((entry_gross_fee, exit_gross_fee))
 
-        # Match explicit REBATE logs on this symbol first; fall back to observed_rebate_ratio
-        rebate_receipts = []
-        matched_reb_amt = 0.0
-        settled_ts = 0
-        for rb in rebates_by_sym.get(raw_sym, []):
-            if rb["_id"] in consumed_reb_ids:
-                continue
-            rts = int(rb.get("transactionTime") or 0)
-            if open_ms - 5_000 <= rts <= close_ms + 86_400_000:
-                consumed_reb_ids.add(rb["_id"])
-                matched_reb_amt = sum_fees((matched_reb_amt, float(rb["_val"])))
-                rebate_receipts.append((rts, rb["_val"]))
-                settled_ts = max(settled_ts, rts)
-
-        chargeable_fees = max(0.0, entry_gross_fee) + max(0.0, exit_gross_fee)
-        if matched_reb_amt > 0 and chargeable_fees > 0:
-            eff_ratio = min(0.95, matched_reb_amt / chargeable_fees)
-            entry_rebate = matched_reb_amt * max(0.0, entry_gross_fee) / chargeable_fees
-            exit_rebate = sum_fees((matched_reb_amt, -entry_rebate))
-            settled_str = _fmt_bj_ms(settled_ts)
-        else:
-            eff_ratio = max(0.0, min(1.0, rebate_ratio)) if entry_known and exit_known else 0.0
-            entry_rebate = max(0.0, entry_gross_fee) * eff_ratio
-            exit_rebate = max(0.0, exit_gross_fee) * eff_ratio
-            settled_str = ""
-
+        matched = receipts[index]
+        matched_reb_amt = sum_fees(c.amount for c, _ in matched)
+        eff_ratio = max(0.0, min(1.0, rebate_ratio)) if entry_known and exit_known and not matched else 0.0
+        entry_settled = sum_fees(c.amount for c, leg in matched if leg == "entry")
+        exit_settled = sum_fees(c.amount for c, leg in matched if leg == "exit")
+        entry_pending = max(0.0, entry_gross_fee) * eff_ratio
+        exit_pending = max(0.0, exit_gross_fee) * eff_ratio
+        entry_rebate = sum_fees((entry_settled, entry_pending))
+        exit_rebate = sum_fees((exit_settled, exit_pending))
+        pending_rebate = sum_fees((entry_pending, exit_pending))
+        total_rebate = sum_fees((matched_reb_amt, pending_rebate))
         entry_net_fee = sum_fees((entry_gross_fee, -entry_rebate))
         exit_net_fee = sum_fees((exit_gross_fee, -exit_rebate))
 
-        total_rebate = matched_reb_amt or sum_fees((entry_rebate, exit_rebate))
         for draft in grp:
             if draft["closed_pnl"] is not None and draft["entry_known"] and draft["exit_known"]:
                 draft["gross_pnl"] = draft["closed_pnl"] + draft["entry_gross_fee"] + draft["exit_gross_fee"]
@@ -1027,21 +1027,22 @@ def normalize_bybit_closed_trades(
             if draft["closed_pnl"] is None and draft["entry_known"] and draft["exit_known"]:
                 draft["closed_pnl"] = draft["gross_pnl"] - draft["entry_gross_fee"] - draft["exit_gross_fee"]
         net_known = all(d["closed_pnl"] is not None for d in grp)
-        book_pnl = round(sum(d["closed_pnl"] for d in grp) + funding_pnl, 6) if net_known else 0.0
-        net_pnl = round(book_pnl + total_rebate, 6) if net_known else 0.0
+        book_pnl = sum_fees((sum_fees(d["closed_pnl"] for d in grp), funding_pnl)) if net_known else 0.0
+        net_pnl = sum_fees((book_pnl, total_rebate)) if net_known else 0.0
         remaining = cycle["remaining"] if cycle else 0
         is_partial_bb = remaining > 0 or len(grp) > 1 or any(d["qty"] < d["row_qty"] for d in grp)
 
         bb_exit_batches: list[dict[str, Any]] = []
         if len(grp) > 1:
-            ex_reb_rate = (exit_rebate / exit_gross_fee) if exit_gross_fee > 0 else eff_ratio
             rem_bb_gpnl = gross_pnl
             for b_i, d_it in enumerate(grp):
                 b_last = b_i == len(grp) - 1
                 b_exs = d_it["exit_execs"]
                 b_fee = float(d_it["exit_gross_fee"])
                 b_mnt = any(str(e.get("feeCurrency") or "").upper() == "MNT" for e in b_exs)
-                b_reb = max(0.0, b_fee) * ex_reb_rate
+                b_settled = sum_fees(c.amount for c, leg in matched if leg == "exit" and c.order == d_it["order_id"])
+                b_pending = max(0.0, b_fee) * eff_ratio
+                b_reb = sum_fees((b_settled, b_pending))
                 b_net_f = sum_fees((b_fee, -b_reb))
                 b_mk = any(bool(e.get("isMaker")) for e in b_exs)
                 b_tk = any(not bool(e.get("isMaker")) for e in b_exs)
@@ -1068,7 +1069,8 @@ def normalize_bybit_closed_trades(
                         "gross_fee_usd": b_fee,
                         "discount_saved_usd": 0.0,
                         "discount_asset": "MNT" if b_mnt else "",
-                        "rebate_usd": b_reb,
+                        "settled_rebate_usd": b_settled, "pending_rebate_usd": b_pending,
+                        "rebate_status": rebate_state(b_settled, b_pending), "rebate_usd": b_reb,
                         "net_fee_usd": b_net_f,
                         "gross_pnl_usd": round(b_gpnl, 4),
                         "net_pnl_usd": round(b_gpnl - b_net_f, 4) if d_it["exit_known"] else None,
@@ -1092,19 +1094,23 @@ def normalize_bybit_closed_trades(
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(gross_pnl, 4),
                 "funding_pnl_usd": round(funding_pnl, 4),
-                "rebates_by_day": dated_cash(rebate_receipts),
+                "rebates_by_day": dated_cash([(c.time, c.amount) for c, _ in matched]),
                 "funding_by_day": dated_cash(funding_receipts),
-                "book_pnl_usd": round(book_pnl, 4),
+                "book_pnl_usd": book_pnl,
                 "total_fee_usd": total_fee,
                 "net_pnl_known": net_known,
                 **({"statement_net_by_day": dated_cash([(d["close_ms"], d["closed_pnl"]) for d in grp])}
                    if net_known and not (entry_known and exit_known) else {}),
                 "total_fee_known": entry_known and exit_known,
                 "total_rebate_usd": total_rebate,
+                "settled_rebate_usd": matched_reb_amt,
+                "pending_rebate_usd": pending_rebate,
+                "realized_net_pnl_usd": sum_fees((book_pnl, matched_reb_amt)) if net_known else 0.0,
+                "_settled_rebate_bills": {c.id: leg for c, leg in matched},
                 "total_discount_saved_usd": 0.0,
                 "net_fee_usd": sum_fees((total_fee, -total_rebate)),
-                "net_pnl_usd": round(net_pnl, 4),
-                "rebate_status": "SETTLED",
+                "net_pnl_usd": net_pnl,
+                "rebate_status": rebate_state(matched_reb_amt, pending_rebate),
                 "is_partial_close": is_partial_bb,
                 "entry_leg": {
                     "role": "MAKER" if entry_is_maker else "TAKER",
@@ -1120,8 +1126,9 @@ def normalize_bybit_closed_trades(
                     "rebate_usd": entry_rebate,
                     "rebate_pct": round((entry_rebate / entry_gross_fee) * 100.0, 2) if entry_gross_fee > 0 else round(eff_ratio * 100.0, 2),
                     "net_fee_usd": entry_net_fee,
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "settled_rebate_usd": entry_settled, "pending_rebate_usd": entry_pending,
+                    "rebate_status": rebate_state(entry_settled, entry_pending),
+                    "settled_at": _fmt_bj_ms(max(c.time for c, leg in matched if leg == "entry")) if entry_settled else "",
                 },
                 "exit_leg": {
                     "role": "MAKER" if exit_is_maker else "TAKER",
@@ -1137,8 +1144,9 @@ def normalize_bybit_closed_trades(
                     "rebate_usd": exit_rebate,
                     "rebate_pct": round((exit_rebate / exit_gross_fee) * 100.0, 2) if exit_gross_fee > 0 else round(eff_ratio * 100.0, 2),
                     "net_fee_usd": exit_net_fee,
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "settled_rebate_usd": exit_settled, "pending_rebate_usd": exit_pending,
+                    "rebate_status": rebate_state(exit_settled, exit_pending),
+                    "settled_at": _fmt_bj_ms(max(c.time for c, leg in matched if leg == "exit")) if exit_settled else "",
                 },
                 "exit_batches": bb_exit_batches,
             }

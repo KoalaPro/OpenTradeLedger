@@ -20,7 +20,7 @@ from opentradeledger.adapters.gate.stock_flows import (
 from opentradeledger.adapters.gate.stock_markets import deal_key, deal_metadata, holding, order_id, quote_and_rate, receipt_market, receipt_unit
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind, is_subaccount_transfer
 from opentradeledger.adapters.gate.subaccounts import _uid as gate_uid
-from opentradeledger.adapters.gate.family_rebates import account_uids, prepare_gate_family_rebate_context
+from opentradeledger.adapters.gate.family_rebates import OrderRebateGroup, account_uids, prepare_gate_family_rebate_context
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
 from opentradeledger.adapters.stock_channels import (
@@ -262,6 +262,7 @@ def _summarize_leg(
     override_qty_base: Decimal | None = None,
     pos_side: str = "",
     entry_ref_price: Decimal = Decimal("0"),
+    order_groups: Sequence[OrderRebateGroup] = (),
 ) -> dict[str, Any]:
     raw_fills = [f for _, f, _ in fills]
     mode_code, mode_zh = _classify_leg_mode(
@@ -289,6 +290,7 @@ def _summarize_leg(
     has_pending = False
     has_settled = False
 
+    grouped_ids = {key for group in order_groups for key in group.fills}
     for t_key, f, share in fills:
         if share <= 0:
             continue
@@ -313,7 +315,7 @@ def _summarize_leg(
             taker_fee += fee
             taker_notional += fill_notional
 
-        if fee <= 0:
+        if fee <= 0 or t_key in grouped_ids:
             continue
         match = paired_rebates.get(t_key)
         settled, pending = _gate_fill_rebates(fee, share, role, f_sec, match, maker_rate, taker_rate, now_sec)
@@ -322,13 +324,24 @@ def _summarize_leg(
         has_pending |= pending > 0
         if match is not None:
             has_settled = True
-            latest_rebate_sec = max(latest_rebate_sec, int(match["commission_time"]))
+            credit_time = match.get("attribution", {}).get("time_ms") or match["commission_time"]
+            latest_rebate_sec = max(latest_rebate_sec, int(norm_sec(credit_time)))
         fill_eff_reb = settled + pending
 
         if role == "maker":
             maker_rebate += fill_eff_reb
         else:
             taker_rebate += fill_eff_reb
+
+    for group in order_groups:
+        total = sum(c.amount for c in group.credits)
+        settled_rebate += total
+        if group.role == "maker":
+            maker_rebate += total
+        else:
+            taker_rebate += total
+        has_settled = True
+        latest_rebate_sec = max(latest_rebate_sec, max(c.time for c in group.credits) // 1000)
 
     qty_base = (
         override_qty_base
@@ -658,6 +671,20 @@ def build_gate_venue_ledger(
     used_entry_trade_keys: set[str] = set()
     used_exit_trade_keys: set[str] = set()
     internal_records: list[dict[str, Any]] = []
+    order_groups = rebate_context.get("order_groups", [])
+    booked_groups = set()
+
+    def groups_for_leg(fills):
+        # Admit only whole executions in this reconciled position leg. A flip,
+        # partial share or another position containing a member stays unassigned.
+        keys = {key for key, row, share in fills if share == 1 and dec(row.get("size"))
+                and row.get("close_size") not in (None, "")}
+        return [g for g in order_groups if g not in booked_groups and g.possible_fills <= keys]
+
+    def group_receipt(c, basis):
+        return dict(source_basis=basis, recipient_account_id=c.recipient,
+                    recipient_label=rebate_context["recipient_label"], currency=c.currency,
+                    amount=format(c.amount, "f"), time_ms=c.time)
 
     def _emit_gate_record(
         *,
@@ -682,10 +709,13 @@ def build_gate_venue_ledger(
         mult_v: Decimal,
         is_partial: bool,
         override_leg_qty: Decimal | None = None,
+        entry_groups: Sequence[OrderRebateGroup] = (),
+        exit_groups: Sequence[OrderRebateGroup] = (),
     ) -> None:
         entry_leg = _summarize_leg(
             en_fills_w,
             is_exit=False,
+            order_groups=entry_groups,
             fallback_avg_price=en_px_fb,
             fallback_qty_base=qty_b,
             paired_rebates=paired_rebates,
@@ -699,6 +729,7 @@ def build_gate_venue_ledger(
         exit_leg = _summarize_leg(
             ex_fills_w,
             is_exit=True,
+            order_groups=exit_groups,
             fallback_avg_price=ex_px_fb,
             fallback_qty_base=qty_b,
             paired_rebates=paired_rebates,
@@ -730,13 +761,32 @@ def build_gate_venue_ledger(
         elif pending_reb > 0:
             rebate_state = "PENDING"
         else:
-            rebate_state = "SETTLED"
+            rebate_state = "SETTLED" if settled_reb > 0 else "NONE"
 
         eff_reb = settled_reb + pending_reb
         eff_reb_pct = (eff_reb / total_fee * Decimal("100")) if total_fee > 0 else Decimal("0")
         realized_net = b_pnl + settled_reb
         expected_net = b_pnl + eff_reb
         hold_sec = max(0, int(close_s - open_s))
+
+        attributions = []
+        dated_rebates = []
+        for leg, fills, groups in (("entry", en_fills_w, entry_groups), ("exit", ex_fills_w, exit_groups)):
+            for group in groups:
+                booked_groups.add(group)
+                for c in group.credits:
+                    attributions.append({**group_receipt(c, "order_matched"), "order_id": group.order, "leg": leg})
+                    dated_rebates.append((c.time, c.amount))
+            for key, _, share in fills:
+                match = paired_rebates.get(key)
+                if not match:
+                    continue
+                amount = dec(match["rebate_usd"]) * share
+                origin = match.get("attribution")
+                receipt = {**origin, "leg": leg} if origin else {"source_basis": "unknown", "currency": "USDT"}
+                receipt["amount"] = format(amount, "f")
+                attributions.append(receipt)
+                dated_rebates.append((receipt.get("time_ms") or norm_ms(match["commission_time"]), amount))
 
         j_entry = merge_legacy_journal_entries(journals, rec_key, [base_rec_key, *legacy_keys])
         internal_records.append(
@@ -761,15 +811,8 @@ def build_gate_venue_ledger(
                 "exit_leg": exit_leg,
                 "exit_batches": list(ex_batches),
                 "position_events": list(events),
-                "rebates_by_day": dated_cash([
-                    (norm_ms(paired_rebates[k]["commission_time"]), dec(paired_rebates[k]["rebate_usd"]) * share)
-                    for k, _, share in (*en_fills_w, *ex_fills_w) if k in paired_rebates
-                ]),
-                "rebate_attributions": [
-                    {**paired_rebates[k].get("attribution", {"source_basis": "unknown", "currency": "USDT"}),
-                     "amount": format(paired_rebates[k]["rebate_usd"] * share, "f")}
-                    for k, _, share in (*en_fills_w, *ex_fills_w) if k in paired_rebates
-                ],
+                "rebates_by_day": dated_cash(dated_rebates),
+                "rebate_attributions": attributions,
                 "gross_pnl_usd": float(g_pnl),
                 "funding_pnl_usd": float(f_pnl),
                 "total_fee_usd": float(total_fee),
@@ -857,6 +900,8 @@ def build_gate_venue_ledger(
 
         en_w = [(e[2], e[6], e[7]) for e in seq_events if e[0] == "ENTRY"]
         ex_w = [(e[2], e[6], e[7]) for e in seq_events if e[0] == "EXIT"]
+        entry_groups, exit_groups = groups_for_leg(en_w), groups_for_leg(ex_w)
+        grouped_ids = {key for group in (*entry_groups, *exit_groups) for key in group.fills}
         is_partial = len(distinct_exit_oids) > 1
         gate_exit_batches: list[dict[str, Any]] = []
         native_mult = dec((contract_specs.get(contract) or {}).get("quanto_multiplier"))
@@ -866,15 +911,15 @@ def build_gate_venue_ledger(
             raw_fee = reported_amount(trade.get("fee"))
             fee = raw_fee * share if raw_fee is not None else None
             execution = {}
-            if fee is not None:
+            if fee is not None and trade_key not in grouped_ids:
                 settled, pending = _gate_fill_rebates(
                     fee, share, str(trade.get("role") or "taker").lower(), timestamp,
                     paired_rebates.get(trade_key), maker_reb_rate, taker_reb_rate, now_s,
                 )
                 execution = {"rebate_usd": settled + pending, "net_fee_usd": fee - settled - pending,
-                             "rebate_status": "PENDING" if pending > 0 else "SETTLED"}
-                if contracts * native_mult * price > 0:
-                    execution["fee_bps"] = fee * 10000 / (contracts * native_mult * price)
+                             "rebate_status": "PENDING" if pending > 0 else ("SETTLED" if settled > 0 else "NONE")}
+            if fee is not None and contracts * native_mult * price > 0:
+                execution["fee_bps"] = fee * 10000 / (contracts * native_mult * price)
             fill_inputs.append({
                 **execution,
                 "time_ms": norm_ms(timestamp), "is_entry": kind == "ENTRY",
@@ -902,6 +947,7 @@ def build_gate_venue_ledger(
                 b_leg = _summarize_leg(
                     b_w,
                     is_exit=True,
+                    order_groups=[group for group in exit_groups if group.order == b_evs[0][3]],
                     fallback_avg_price=exit_px_fb,
                     fallback_qty_base=b_qty,
                     paired_rebates=paired_rebates,
@@ -953,6 +999,8 @@ def build_gate_venue_ledger(
             qty_b=qty_base_total,
             en_fills_w=en_w,
             ex_fills_w=ex_w,
+            entry_groups=entry_groups,
+            exit_groups=exit_groups,
             ex_batches=gate_exit_batches,
             events=events,
             en_px_fb=entry_px_fb,
@@ -1332,7 +1380,13 @@ def build_gate_venue_ledger(
             )
 
     gate_manual_book_usd = sum((dec(r["gate_book_pnl_usd"]) for r in internal_records), Decimal("0")) + gate_open_upl
-    wallet_receipts = rebate_context.get("cash", [])
+    booked_wallets = {c.wallet_index for group in booked_groups for c in group.credits}
+    wallet_receipts = [dict(r, own_fill=True) if r.get("wallet_index") in booked_wallets else r
+                       for r in rebate_context.get("cash", [])]
+    unassigned_receipts = list(rebate_context.get("unassigned_rebate_receipts", []))
+    for group in order_groups:
+        if group not in booked_groups:
+            unassigned_receipts.extend(group_receipt(c, "unknown") for c in group.credits)
     if rebate_context:
         gate_manual_settled_reb_usd = sum((r["amount"] for r in wallet_receipts if r["own_fill"]), Decimal(0))
     else:
@@ -1781,7 +1835,7 @@ def build_gate_venue_ledger(
         ),
         stocks=stock_bundle,
         fee_context={
-            "unassigned_rebate_receipts": rebate_context.get("unassigned_rebate_receipts", []),
+            "unassigned_rebate_receipts": unassigned_receipts,
             "maker_reb_rate": maker_reb_rate,
             "taker_reb_rate": taker_reb_rate,
         },

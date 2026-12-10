@@ -78,6 +78,7 @@ export interface TradeLegFee {
 }
 
 export interface TradeExitBatch {
+  rebate_status?: TradeLegFee['rebate_status']
   batch_index: number
   order_id?: string
   net_basis?: 'exit_only' | 'round_trip'
@@ -112,7 +113,7 @@ export interface PositionEvent {
   cost_basis_price: number | null
   fee_usd: number | null
   role?: 'MAKER' | 'TAKER' | 'MIXED'
-  rebate_status?: 'SETTLED' | 'PENDING'
+  rebate_status?: 'SETTLED' | 'PENDING' | 'NONE'
   fee_bps?: number | null
   rebate_usd?: number | null
   net_fee_usd?: number | null
@@ -123,10 +124,13 @@ export interface PositionEvent {
 }
 
 export interface RebateAttribution {
+  order_id?: string
+  time_ms?: number
+  leg?: 'entry' | 'exit'
   recipient_account_id?: string
   recipient_label?: string
   recipient_label_en?: string
-  source_basis: 'matched' | 'receipt' | 'unknown'
+  source_basis: 'matched' | 'order_matched' | 'position_window' | 'receipt' | 'unknown'
   valuation?: 'usd_equivalent'
   amount: string
   currency: string
@@ -153,6 +157,7 @@ export interface ClosedTrade {
   funding_pnl_known?: boolean
   funding_pnl_usd: number
   book_pnl_usd: number
+  realized_net_pnl_usd?: number
   net_pnl_known?: boolean
   settlement_adjustment_usd?: number
   total_fee_known?: boolean
@@ -163,6 +168,9 @@ export interface ClosedTrade {
   net_pnl_usd: number
   effective_relief_pct: number
   rebate_status: 'SETTLED' | 'PENDING' | 'NONE'
+  rebate_basis?: 'fee_offset' | 'account_allocation' | 'estimate'
+  settled_rebate_usd?: number
+  account_allocated_rebate_usd?: number
   rebate_attributions?: RebateAttribution[]
   pending_rebate_usd?: number
   entry_leg: TradeLegFee
@@ -232,6 +240,7 @@ export interface OpenPosition {
 }
 
 export interface VenueFeeRow {
+  pending_rebate_usd?: number
   total_fee_known?: boolean
   venue_id: string
   display_name: string
@@ -318,6 +327,7 @@ export interface DashboardData {
     win_rate_pct: number
     total_fee_usd: number
     total_rebate_usd: number
+    pending_rebate_usd?: number
     total_discount_saved_usd: number
     net_fee_usd: number
     combined_relief_pct: number

@@ -32,7 +32,7 @@ from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
-from opentradeledger.core.venue_primitives import dec, f2, fmt_bj
+from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, realized_trade_net, settled_trade_rebate
 from opentradeledger.security.vault import CredentialVault
 
 logger = logging.getLogger("opentradeledger.ledger")
@@ -58,7 +58,8 @@ _EN_RECONCILE_TITLE_BY_KEY: dict[str, str] = {
     "bitget_futures": "Bitget Futures Net PnL",
     "bitget_copy_trading": "Bitget Copy & Bot Strategy Net PnL",
     "bitget_stock": "Bitget Stock+ & rStock Net PnL",
-    "bitget_other_net": "Bitget Strategy / Historical Rebate Net",
+    "bitget_other_net": "Bitget Other Equity Changes",
+    "bitget_account_rebates": "Bitget Wallet Rebates Received",
     "mexc_futures": "MEXC Futures Net PnL",
     "mexc_stock": "MEXC Equities & Tokenized Stocks Net PnL",
     "mexc_other_net": "MEXC Earn, Bonuses & Unattributed Balance Changes",
@@ -857,6 +858,7 @@ class LedgerService:
             fee_row = stamp_fee_row_for_account(raw_fee_row, bundle)
             if fee_row is not None:
                 fee_row["total_fee_known"] = not ex_card.get("trade_history_incomplete") and all(t.get("total_fee_known", True) for t in v_range_sym_trades)
+                fee_row["pending_rebate_usd"] = f2(sum(dec(t.get("pending_rebate_usd")) for t in v_range_sym_trades), 8)
                 fee_matrix.append(fee_row)
 
             # Copy Trading aggregation
@@ -1078,7 +1080,7 @@ class LedgerService:
             ad_obj = self.registry.get(parse_adapter_id(s_vid))
             meta_sb = ad_obj.meta if ad_obj else None
             known_results = [t for t in grp if t.get("net_pnl_known", True)]
-            wins_cnt = sum(1 for t in known_results if dec(t["net_pnl_usd"]) > 0)
+            wins_cnt = sum(1 for t in known_results if realized_trade_net(t) > 0)
             symbol_attribution.append(
                 {
                     "venue_id": s_vid,
@@ -1103,10 +1105,10 @@ class LedgerService:
                     "total_fee_known": s_vid not in incomplete_trade_accounts and all(t.get("total_fee_known", True) for t in grp),
                     "win_rate_pct": f2(Decimal(wins_cnt) / Decimal(len(known_results)) * Decimal("100"), 1) if known_results else 0.0,
                     "gross_fee_usd": f2(sum((dec(x["total_fee_usd"]) for x in grp), Decimal("0")), 2),
-                    "rebate_usd": f2(sum((dec(x["total_rebate_usd"]) for x in grp), Decimal("0")), 2),
+                    "rebate_usd": f2(sum((settled_trade_rebate(x) for x in grp), Decimal("0")), 2),
                     "discount_saved_usd": f2(sum((dec(x["total_discount_saved_usd"]) for x in grp), Decimal("0")), 2),
                     "book_pnl_usd": f2(sum((dec(x["book_pnl_usd"]) for x in grp), Decimal("0")), 2),
-                    "net_pnl_usd": f2(sum((dec(x["net_pnl_usd"]) for x in grp), Decimal("0")), 2),
+                    "net_pnl_usd": f2(sum((realized_trade_net(x) for x in grp), Decimal("0")), 2),
                 }
             )
         symbol_attribution.sort(key=lambda r: (r["trade_count"], abs(r["net_pnl_usd"])), reverse=True)
@@ -1114,10 +1116,10 @@ class LedgerService:
         # 7. Unified summary stats with exact 4-decimal intermediate precision
         t_cnt = len(trades)
         known_results = [t for t in trades if t.get("net_pnl_known", True)]
-        t_wins = sum(1 for t in known_results if dec(t["net_pnl_usd"]) > 0)
+        t_wins = sum(1 for t in known_results if realized_trade_net(t) > 0)
         sum_win_rate = f2(Decimal(t_wins) / Decimal(len(known_results)) * Decimal("100"), 1) if known_results else 0.0
         fee_dec = sum((dec(t["total_fee_usd"]) for t in trades), Decimal("0"))
-        reb_dec = sum((dec(t["total_rebate_usd"]) for t in trades), Decimal("0"))
+        reb_dec = sum((settled_trade_rebate(t) for t in trades), Decimal("0"))
         disc_dec = sum((dec(t["total_discount_saved_usd"]) for t in trades), Decimal("0"))
         net_fee_dec = fee_dec - reb_dec
         base_fee_dec = fee_dec + disc_dec
@@ -1126,7 +1128,7 @@ class LedgerService:
             if base_fee_dec > 0
             else ((reb_dec / fee_dec * Decimal("100")) if fee_dec > 0 else Decimal("0"))
         )
-        fut_net_dec = sum((dec(t["net_pnl_usd"]) for t in trades), Decimal("0"))
+        fut_net_dec = sum((realized_trade_net(t) for t in trades), Decimal("0"))
         fut_book_dec = sum((dec(t["book_pnl_usd"]) for t in trades), Decimal("0"))
 
         scoped_fee_rows = (
@@ -1311,6 +1313,7 @@ class LedgerService:
                 "win_rate_pct": sum_win_rate,
                 "total_fee_usd": f2(fee_dec, 2),
                 "total_rebate_usd": f2(reb_dec, 2),
+                "pending_rebate_usd": f2(sum(dec(t.get("pending_rebate_usd")) for t in trades), 2),
                 "total_discount_saved_usd": f2(disc_dec, 2),
                 "net_fee_usd": f2(net_fee_dec, 2),
                 "combined_relief_pct": f2(relief_pct_dec, 1),

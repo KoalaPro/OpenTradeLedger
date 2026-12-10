@@ -299,6 +299,19 @@ def normalize_internal_leg_to_public(raw: Mapping[str, Any], default_time_ms: in
         status = "PENDING" if "PENDING" in status else ("SETTLED" if gross_fee > 0 else "NONE")
     t_ms = int(raw.get("time_ms") or (int(raw.get("time_sec") or 0) * 1000) or default_time_ms)
     notional_2dp = round(float(raw.get("notional_usd") or 0.0), 2)
+
+    def role_amount(role: str, field: str, total: float) -> float:
+        if is_unknown_split:
+            return 0.0
+        own = raw.get(f"{role}_{field}")
+        if own not in (None, ""):
+            return float(own)
+        other_role = "taker" if role == "maker" else "maker"
+        other = raw.get(f"{other_role}_{field}")
+        if other not in (None, ""):
+            return float(dec(total) - dec(other))
+        return total if (role == "maker") == is_maker else 0.0
+
     return {
         "role": "UNKNOWN" if is_unknown_split else ("MAKER" if is_maker else "TAKER"),
         "mode_code": mode_code,
@@ -308,12 +321,14 @@ def normalize_internal_leg_to_public(raw: Mapping[str, Any], default_time_ms: in
         "time_str": str(raw.get("time_str") or raw.get("time_bj") or fmt_ms(t_ms, "%m-%d %H:%M")),
         "avg_price": float(raw.get("avg_price") or 0.0),
         "notional_usd": None if "notional_usd" in raw and raw["notional_usd"] is None else notional_2dp,
-        "maker_notional_usd": 0.0 if is_unknown_split else round(float(raw.get("maker_notional_usd") or (notional_2dp if is_maker else 0.0)), 2),
-        "taker_notional_usd": 0.0 if is_unknown_split else round(float(raw.get("taker_notional_usd") or (0.0 if is_maker else notional_2dp)), 2),
-        "maker_fee_usd": 0.0 if is_unknown_split else float(raw.get("maker_fee_usd") or (gross_fee if is_maker else 0.0)),
-        "taker_fee_usd": 0.0 if is_unknown_split else float(raw.get("taker_fee_usd") or (0.0 if is_maker else gross_fee)),
-        "maker_rebate_usd": 0.0 if is_unknown_split else float(raw.get("maker_rebate_usd") or (rebate if is_maker else 0.0)),
-        "taker_rebate_usd": 0.0 if is_unknown_split else float(raw.get("taker_rebate_usd") or (0.0 if is_maker else rebate)),
+        "maker_notional_usd": round(role_amount("maker", "notional_usd", notional_2dp), 2),
+        "taker_notional_usd": round(role_amount("taker", "notional_usd", notional_2dp), 2),
+        "maker_fee_usd": role_amount("maker", "fee_usd", gross_fee),
+        "taker_fee_usd": role_amount("taker", "fee_usd", gross_fee),
+        **({role + "_settled_rebate_usd": float(raw.get(role + "_settled_rebate_usd") or 0)
+            for role in ("maker", "taker")} if raw.get("pending_rebate_usd") else {}),
+        "maker_rebate_usd": role_amount("maker", "rebate_usd", rebate),
+        "taker_rebate_usd": role_amount("taker", "rebate_usd", rebate),
         "gross_fee_usd": gross_fee,
         "discount_saved_usd": disc_saved,
         "discount_asset": str(raw.get("discount_asset") or raw.get("fee_asset") or ""),
@@ -435,6 +450,7 @@ def normalize_internal_record_to_public_trade(
         "net_pnl_known": r.get("net_pnl_known", True),
         "settlement_adjustment_usd": float(r.get("settlement_adjustment_usd") or 0),
         "total_fee_usd": total_fee,
+        **({"rebate_basis": r["rebate_basis"]} if r.get("rebate_basis") else {}),
         "settled_rebate_usd": settled_reb,
         "pending_rebate_usd": pending_reb,
         "total_rebate_usd": total_reb,
@@ -444,7 +460,7 @@ def normalize_internal_record_to_public_trade(
         "realized_net_pnl_usd": round(float(r.get("realized_net_pnl_usd") if r.get("realized_net_pnl_usd") is not None else (r.get("net_pnl_usd") or 0.0)), 4),
         "net_pnl_usd": round(float(r.get("expected_net_pnl_usd") if r.get("expected_net_pnl_usd") is not None else (r.get("net_pnl_usd") or 0.0)), 4),
         "effective_relief_pct": relief,
-        "rebate_status": "PENDING" if reb_state not in ("SETTLED", "NONE") else "SETTLED",
+        "rebate_status": reb_state if reb_state in ("SETTLED", "NONE") else "PENDING",
         "entry_leg": entry_leg,
         "exit_leg": exit_leg,
         "position_events": list(r.get("position_events") or ()),
@@ -474,7 +490,7 @@ def aggregate_trade_legs_decimal(trades: Sequence[Mapping[str, Any]]) -> dict[st
     disc_qty = Decimal("0")
     for r in trades:
         g_fee += dec(r.get("total_fee_usd"))
-        tot_reb += dec(r.get("total_rebate_usd"))
+        tot_reb += settled_trade_rebate(r)
         disc_saved += dec(r.get("total_discount_saved_usd") or r.get("bnb_discount_saved_usd"))
         disc_qty += dec(r.get("bnb_fee_qty"))
         for lk in ("entry_leg", "exit_leg"):
@@ -491,8 +507,8 @@ def aggregate_trade_legs_decimal(trades: Sequence[Mapping[str, Any]]) -> dict[st
             t_not += dec(lg.get("taker_notional_usd")) if "taker_notional_usd" in lg else (Decimal("0") if is_m else l_not)
             m_fee += dec(lg.get("maker_fee_usd")) if "maker_fee_usd" in lg else (l_fee if is_m else Decimal("0"))
             t_fee += dec(lg.get("taker_fee_usd")) if "taker_fee_usd" in lg else (Decimal("0") if is_m else l_fee)
-            m_reb += dec(lg.get("maker_rebate_usd")) if "maker_rebate_usd" in lg else (l_reb if is_m else Decimal("0"))
-            t_reb += dec(lg.get("taker_rebate_usd")) if "taker_rebate_usd" in lg else (Decimal("0") if is_m else l_reb)
+            m_reb += dec(lg.get("maker_settled_rebate_usd", lg.get("maker_rebate_usd", l_reb if is_m else 0)))
+            t_reb += dec(lg.get("taker_settled_rebate_usd", lg.get("taker_rebate_usd", 0 if is_m else l_reb)))
     return {
         "m_not": m_not,
         "m_fee": m_fee,
@@ -509,6 +525,18 @@ def aggregate_trade_legs_decimal(trades: Sequence[Mapping[str, Any]]) -> dict[st
         "disc_saved": disc_saved,
         "disc_qty": disc_qty,
     }
+
+
+def settled_trade_rebate(trade: Mapping[str, Any]) -> Decimal:
+    if trade.get("settled_rebate_usd") is not None:
+        return dec(trade["settled_rebate_usd"])
+    return dec(trade.get("total_rebate_usd")) - dec(trade.get("pending_rebate_usd"))
+
+
+def realized_trade_net(trade: Mapping[str, Any]) -> Decimal:
+    if trade.get("realized_net_pnl_usd") is not None:
+        return dec(trade["realized_net_pnl_usd"])
+    return dec(trade.get("net_pnl_usd")) - dec(trade.get("pending_rebate_usd"))
 
 
 def build_venue_stock_perpetuals(
@@ -551,8 +579,8 @@ def build_venue_stock_perpetuals(
             b["qty_unknown"] = b.get("qty_unknown", False) or tr.get("qty") is None
         b["qty"] += dec(tr.get("qty") if tr.get("qty") is not None else tr.get("qty_base"))
         b["g_fee"] += dec(tr.get("total_fee_usd"))
-        b["reb"] += dec(tr.get("total_rebate_usd"))
-        b["net_pnl"] += dec(tr.get("net_pnl_usd"))
+        b["reb"] += settled_trade_rebate(tr)
+        b["net_pnl"] += realized_trade_net(tr)
         for lk in ("entry_leg", "exit_leg"):
             lg = tr.get(lk) or {}
             if "role_samples" in lg:

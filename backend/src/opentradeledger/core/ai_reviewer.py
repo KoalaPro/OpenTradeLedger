@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from opentradeledger.config import UserPreferences
+from opentradeledger.core.venue_primitives import dec, realized_trade_net, settled_trade_rebate
 from opentradeledger.core.network_errors import SocksProtocolError
 
 _BLOCKED_METADATA_HOSTS = {
@@ -119,10 +120,10 @@ def build_ai_context_payload(dashboard: dict[str, Any]) -> dict[str, Any]:
     trades = dashboard.get("trades") or []
     long_trades = [t for t in trades if str(t.get("side") or "").upper() == "LONG"]
     short_trades = [t for t in trades if str(t.get("side") or "").upper() == "SHORT"]
-    long_wr = round((sum(1 for t in long_trades if float(t.get("net_pnl_usd") or 0) > 0) / len(long_trades)) * 100, 1) if long_trades else 0.0
-    short_wr = round((sum(1 for t in short_trades if float(t.get("net_pnl_usd") or 0) > 0) / len(short_trades)) * 100, 1) if short_trades else 0.0
-    win_holds = [int(t.get("holding_sec") or 0) for t in trades if float(t.get("net_pnl_usd") or 0) > 0]
-    loss_holds = [int(t.get("holding_sec") or 0) for t in trades if float(t.get("net_pnl_usd") or 0) < 0]
+    long_wr = round((sum(1 for t in long_trades if realized_trade_net(t) > 0) / len(long_trades)) * 100, 1) if long_trades else 0.0
+    short_wr = round((sum(1 for t in short_trades if realized_trade_net(t) > 0) / len(short_trades)) * 100, 1) if short_trades else 0.0
+    win_holds = [int(t.get("holding_sec") or 0) for t in trades if realized_trade_net(t) > 0]
+    loss_holds = [int(t.get("holding_sec") or 0) for t in trades if realized_trade_net(t) < 0]
     avg_win_min = round(sum(win_holds) / len(win_holds) / 60.0, 1) if win_holds else 0.0
     avg_loss_min = round(sum(loss_holds) / len(loss_holds) / 60.0, 1) if loss_holds else 0.0
 
@@ -134,7 +135,7 @@ def build_ai_context_payload(dashboard: dict[str, Any]) -> dict[str, Any]:
     known_exit_legs = [
         t for t in trades
         if (t.get("exit_leg") or {}).get("fee_known", True)
-        and str((t.get("exit_leg") or "").get("role") or "").upper() in ("MAKER", "TAKER")
+        and str((t.get("exit_leg") or {}).get("role") or "").upper() in ("MAKER", "TAKER")
     ]
     entry_maker_cnt = sum(1 for t in known_entry_legs if str((t.get("entry_leg") or {}).get("role") or "").upper() == "MAKER")
     exit_maker_cnt = sum(1 for t in known_exit_legs if str((t.get("exit_leg") or {}).get("role") or "").upper() == "MAKER")
@@ -259,10 +260,11 @@ def build_ai_context_payload(dashboard: dict[str, Any]) -> dict[str, Any]:
             "exit_bps": (t.get("exit_leg") or {}).get("fee_bps") if (t.get("exit_leg") or {}).get("fee_known", True) else None,
             "exit_gross_fee": (t.get("exit_leg") or {}).get("gross_fee_usd") if (t.get("exit_leg") or {}).get("fee_known", True) else None,
             "total_fee_usd": t.get("total_fee_usd") if t.get("total_fee_known", True) else None,
-            "net_fee_usd": t.get("net_fee_usd") if t.get("total_fee_known", True) else None,
-            "rebate_usd": t.get("total_rebate_usd"),
+            "net_fee_usd": float(dec(t.get("total_fee_usd")) - settled_trade_rebate(t)) if t.get("total_fee_known", True) else None,
+            "rebate_usd": float(settled_trade_rebate(t)),
+            "pending_rebate_usd": t.get("pending_rebate_usd", 0),
             "discount_saved_usd": t.get("total_discount_saved_usd") if t.get("total_fee_known", True) else None,
-            "net_pnl_usd": t.get("net_pnl_usd") if t.get("net_pnl_known", True) else None,
+            "net_pnl_usd": float(realized_trade_net(t)) if t.get("net_pnl_known", True) else None,
             "tags": t.get("tags") or [],
             "note": t.get("note") or "",
         }
@@ -356,8 +358,8 @@ def build_local_highlights(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
     relief = float(s.get("combined_relief_pct") or 0.0)
     pot = float(s.get("potential_maker_savings_usd") or 0.0)
 
-    win_holds = [int(t.get("holding_sec") or 0) for t in trades if float(t.get("net_pnl_usd") or 0) > 0]
-    loss_holds = [int(t.get("holding_sec") or 0) for t in trades if float(t.get("net_pnl_usd") or 0) < 0]
+    win_holds = [int(t.get("holding_sec") or 0) for t in trades if realized_trade_net(t) > 0]
+    loss_holds = [int(t.get("holding_sec") or 0) for t in trades if realized_trade_net(t) < 0]
     avg_win_m = int(sum(win_holds) / len(win_holds) // 60) if win_holds else 0
     avg_loss_m = int(sum(loss_holds) / len(loss_holds) // 60) if loss_holds else 0
 

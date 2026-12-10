@@ -76,7 +76,7 @@ def build_position_events(
         role = str(fill.get("role") or "").upper()
         if role in {"MAKER", "TAKER"}:
             execution_terms["role"] = role
-        if fill.get("rebate_status") in {"PENDING", "SETTLED"}:
+        if fill.get("rebate_status") in {"PENDING", "SETTLED", "NONE"}:
             execution_terms["rebate_status"] = fill["rebate_status"]
         for key in ("fee_bps", "rebate_usd", "net_fee_usd"):
             amount = _number(fill.get(key))

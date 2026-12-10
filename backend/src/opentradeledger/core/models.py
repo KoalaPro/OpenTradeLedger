@@ -59,7 +59,7 @@ class PositionEvent(BaseModel):
     action: Literal["OPEN", "ADD", "REDUCE", "CLOSE"]
     order_id: str
     role: Literal["MAKER", "TAKER"] | None = None
-    rebate_status: Literal["PENDING", "SETTLED"] | None = None
+    rebate_status: Literal["PENDING", "SETTLED", "NONE"] | None = None
     fee_bps: float | None = None
     net_fee_usd: float | None = None
     rebate_usd: float | None = None
@@ -95,6 +95,7 @@ class ClosedTrade(BaseModel):
     funding_pnl_usd: float = 0.0
     book_pnl_usd: float = 0.0
     settlement_adjustment_usd: float = 0.0
+    rebate_basis: Literal["fee_offset", "account_allocation", "estimate"] | None = None
     total_fee_known: bool = True
     net_pnl_known: bool = True
     total_fee_usd: float = 0.0

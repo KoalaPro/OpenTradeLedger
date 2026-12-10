@@ -192,6 +192,9 @@ export function FeesAiPage({
                       venueId={row.venue_id}
                       name={locale === 'en' ? row.display_name : row.display_name_zh || row.display_name}
                     />
+                    {(row.pending_rebate_usd ?? 0) > 0 && (
+                      <div className="text-xs text-[var(--fg-2)]">{t('rebate_estimated')} <span className="sensitive">{cur.money(row.pending_rebate_usd!)}</span></div>
+                    )}
                   </td>
                   <td className="text-right whitespace-nowrap">{row.trade_count}</td>
                   <td className="text-right whitespace-nowrap">

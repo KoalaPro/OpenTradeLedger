@@ -25,6 +25,7 @@ import httpx
 
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
+from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.venue_primitives import dec, normalize_internal_record_to_public_trade, sum_fees
 
@@ -743,6 +744,52 @@ def _kucoin_event(
     )
 
 
+def _allocate_kucoin_wallet_rebates(records: list[dict[str, Any]], wallet_rebates: Decimal) -> None:
+    weights = []
+    for trade in records:
+        legs = (trade["entry_leg"], trade["exit_leg"])
+        paid = sum((max(Decimal(0), dec(leg["gross_fee_usd"])) for leg in legs), Decimal(0))
+        if not all(leg["fee_known"] for leg in legs):
+            paid = max(Decimal(0), dec(trade["total_fee_usd"])) if trade["total_fee_known"] else Decimal(0)
+        weights.append(paid)
+    total = sum(weights, Decimal(0))
+    if total <= 0:
+        return
+    rate = min(Decimal("0.95"), wallet_rebates / total)
+    for trade, paid in zip(records, weights):
+        if paid <= 0:
+            continue
+        allocated = paid * rate
+        trade.update(rebate_basis="account_allocation", account_allocated_rebate_usd=float(allocated),
+                     total_rebate_usd=float(allocated), rebate_status="SETTLED",
+                     net_fee_usd=float(dec(trade["total_fee_usd"]) - allocated))
+        if trade["net_pnl_known"]:
+            trade["net_pnl_usd"] = round(float(dec(trade["book_pnl_usd"]) + allocated), 4)
+        # A parent-only fee cannot substantiate amounts on its two legs.
+        legs = [trade["entry_leg"], trade["exit_leg"]]
+        if not all(leg["fee_known"] for leg in legs):
+            continue
+        exits = trade["exit_batches"]
+        for leg in legs:
+            charge = dec(leg["gross_fee_usd"])
+            share = max(Decimal(0), charge) * rate
+            leg.update(rebate_usd=float(share), net_fee_usd=float(charge - share),
+                       rebate_pct=round(float(rate * 100), 2) if share else 0,
+                       rebate_status="SETTLED" if share else "NONE")
+        # Net negative maker charges on one batch can reduce the exit leg's eligible cost.
+        batch_paid = sum((max(Decimal(0), dec(b["gross_fee_usd"])) for b in exits), Decimal(0))
+        exit_share = dec(trade["exit_leg"]["rebate_usd"])
+        for batch in exits:
+            if not batch["fee_known"] or batch_paid <= 0:
+                continue
+            charge = dec(batch["gross_fee_usd"])
+            share = exit_share * max(Decimal(0), charge) / batch_paid
+            net = charge - share
+            batch.update(rebate_usd=float(share), net_fee_usd=float(net))
+            if batch.get("gross_pnl_usd") is not None:
+                batch["net_pnl_usd"] = round(float(dec(batch["gross_pnl_usd"]) - net), 4)
+
+
 def normalize_kucoin_closed_trades(
     history_positions: list[dict[str, Any]],
     fills: list[dict[str, Any]],
@@ -775,14 +822,6 @@ def normalize_kucoin_closed_trades(
             pk = kucoin_position_unique_key(p, fallback_idx=idx_p)
             dedup_pos_map[pk] = p
     unique_positions = list(dedup_pos_map.values())
-
-    rebate_sum = sum_fees(
-        max(0.0, float(tx.get("amount") or 0.0))
-        for tx in (tx_history or [])
-        if isinstance(tx, dict) and "REBATE" in str(tx.get("type") or "").upper()
-    )
-    total_pos_fees = sum_fees(abs(float(p.get("tradeFee") or p.get("fee") or 0.0)) for p in unique_positions)
-    rebate_ratio = min(0.95, rebate_sum / total_pos_fees) if total_pos_fees > 0 and rebate_sum > 0 else 0.0
 
     records: list[dict[str, Any]] = []
     sorted_pos = sorted(
@@ -993,24 +1032,17 @@ def normalize_kucoin_closed_trades(
         ex_mode = "MIXED" if (ex_makers and ex_takers) else ("LIMIT_MAKER" if ex_maker else "MARKET_TAKER")
 
         total_fee = pos_total_fee if native_total else sum_fees((en_fee, ex_fee))
-        en_reb = max(0.0, en_fee) * rebate_ratio
-        ex_reb = max(0.0, ex_fee) * rebate_ratio
-        total_rebate = (pos_total_fee * rebate_ratio if native_total and not fee_known
-                        else sum_fees((en_reb, ex_reb)))
-
         gross_known = all(p["has_explicit_gross"] or (p["entry_notional"] and p["exit_notional"]) for p in grp)
         if not has_explicit_net and gross_known:
             book_pnl = round(gross_pnl - total_fee + funding_pnl, 6)
 
         net_known = has_explicit_net or (gross_known and (native_total or fee_known))
-        net_pnl = round(book_pnl + total_rebate, 6)
         if not net_known:
-            book_pnl = net_pnl = 0.0
+            book_pnl = 0.0
         en_bps = (en_fee / entry_notional * 10_000) if (entry_known and entry_notional > 0) else None
         ex_bps = (ex_fee / exit_notional * 10_000) if (exit_known and exit_notional > 0) else None
         sym = normalize_kucoin_symbol(raw_sym)
         keys = [f"kucoin_{p['position_id'] or p['close_id']}_{p['close_ms']}" for p in grp]
-        settled_str = _fmt_bj_ms(close_ms) if total_rebate > 0 else ""
 
         linear_symbol = raw_sym.endswith(("USDTM", "USDCM"))
         base_units = linear_symbol and all(p["known_multiplier"] and p["mult"] == mult for p in grp)
@@ -1064,8 +1096,6 @@ def normalize_kucoin_closed_trades(
                 )
                 b_not = float(p_it["exit_notional"])
                 b_bps = round(b_fee / b_not * 10_000, 2) if (batch_fee_known and b_not > 0) else None
-                b_reb = max(0.0, b_fee) * rebate_ratio
-                b_net_f = sum_fees((b_fee, -b_reb))
                 b_gpnl = float(p_it["gross_pnl"])
                 b_ts = int(p_it["close_ms"])
                 kc_exit_batches.append(
@@ -1085,10 +1115,10 @@ def normalize_kucoin_closed_trades(
                         "gross_fee_usd": b_fee,
                         "discount_saved_usd": 0.0,
                         "discount_asset": "",
-                        "rebate_usd": b_reb,
-                        "net_fee_usd": b_net_f,
+                        "rebate_usd": 0.0,
+                        "net_fee_usd": b_fee,
                         "gross_pnl_usd": round(b_gpnl, 4),
-                        "net_pnl_usd": round(b_gpnl - b_net_f, 4) if batch_fee_known else None,
+                        "net_pnl_usd": round(b_gpnl - b_fee, 4) if batch_fee_known else None,
                     }
                 )
 
@@ -1114,11 +1144,11 @@ def normalize_kucoin_closed_trades(
                 "total_fee_known": native_total or fee_known,
                 "fill_quantity_complete": entry_covered and exit_covered,
                 "total_fee_usd": total_fee,
-                "total_rebate_usd": total_rebate,
+                "total_rebate_usd": 0.0,
                 "total_discount_saved_usd": 0.0,
-                "net_fee_usd": sum_fees((total_fee, -total_rebate)),
-                "net_pnl_usd": round(net_pnl, 4),
-                "rebate_status": "SETTLED",
+                "net_fee_usd": total_fee,
+                "net_pnl_usd": round(book_pnl, 4),
+                "rebate_status": "NONE",
                 "is_partial_close": is_partial_kc,
                 "entry_leg": {
                     "role": ("MAKER" if en_maker else "TAKER") if en_fills else "UNKNOWN",
@@ -1131,11 +1161,11 @@ def normalize_kucoin_closed_trades(
                     "gross_fee_usd": en_fee,
                     "discount_saved_usd": 0.0,
                     "discount_asset": "",
-                    "rebate_usd": en_reb,
-                    "rebate_pct": round(rebate_ratio * 100.0, 2),
-                    "net_fee_usd": sum_fees((en_fee, -en_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_usd": 0.0,
+                    "rebate_pct": 0.0,
+                    "net_fee_usd": en_fee,
+                    "rebate_status": "NONE",
+                    "settled_at": "",
                 },
                 "exit_leg": {
                     "role": ("MAKER" if ex_maker else "TAKER") if ex_fills else "UNKNOWN",
@@ -1148,15 +1178,19 @@ def normalize_kucoin_closed_trades(
                     "gross_fee_usd": ex_fee,
                     "discount_saved_usd": 0.0,
                     "discount_asset": "",
-                    "rebate_usd": ex_reb,
-                    "rebate_pct": round(rebate_ratio * 100.0, 2),
-                    "net_fee_usd": sum_fees((ex_fee, -ex_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_usd": 0.0,
+                    "rebate_pct": 0.0,
+                    "net_fee_usd": ex_fee,
+                    "rebate_status": "NONE",
+                    "settled_at": "",
                 },
                 "exit_batches": kc_exit_batches,
             }
         )
+    receipts = snapshot_rebate_receipts("kucoin", {"tx_history": tx_history or []})
+    wallet_rebates = sum((r.amount for r in receipts if r.currency in {"USD", "USDT", "USDC"}), Decimal(0))
+    if wallet_rebates > 0:
+        _allocate_kucoin_wallet_rebates(records, wallet_rebates)
     for pos in positions or ():
         raw_sym = str(pos.get("symbol") or "").upper()
         signed_qty = float(pos.get("currentQty") or 0)

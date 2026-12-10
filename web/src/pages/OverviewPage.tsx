@@ -327,6 +327,7 @@ export function OverviewPage({
               <span className="whitespace-nowrap">
                 {t('kpi_net_fee_paid')} <span className="sensitive">{s.total_fee_known === false ? t('lifecycle_unknown') : cur.signedMoney(-s.net_fee_usd)}</span>
               </span>
+              {!!s.pending_rebate_usd && <span className="whitespace-nowrap"> · {t('rebate_estimated')} <span className="sensitive">{cur.money(s.pending_rebate_usd)}</span></span>}
             </span>
           }
         />

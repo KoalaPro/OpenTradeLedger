@@ -215,3 +215,125 @@ def test_linked_child_preserves_older_estimate_without_reusing_parent_receipt(tm
     assert old["settled_rebate_usd"] == .37
     assert old["rebate_attributions"] == [dict(source_basis="unknown", amount="0.37", currency="USDT")]
     assert recent["settled_rebate_usd"] == .001027512
+
+
+def test_wallet_evidence_identifies_trade_leg_and_actual_credit_time(tmp_path):
+    _, child = build(seed(tmp_path), [PARENT, CHILD])
+    trade, = child.trades
+    assert [(r.get("leg"), r.get("time_ms")) for r in trade["rebate_attributions"]] == [
+        ("entry", (T + 7200 - 3) * 1000),
+        ("exit", (T + 7300 - 3) * 1000),
+    ]
+
+
+@pytest.mark.parametrize(("amount", "collision", "expected"), [
+    (".0206031756", False, ".0206031756"),
+    (".0206031757", False, "0"),  # Rounding up is not Gate's reported amount.
+    (".0206031755", False, "0"),  # A whole reporting unit too little.
+    (".02060317563", False, "0"),  # A non-exact amount beyond report precision.
+    (".0206031756", True, "0"),
+])
+def test_reported_commission_precision_preserves_receipt_evidence(tmp_path, amount, collision, expected):
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope(PARENT)
+    scope.set_kv("account_uid", UID)
+    for i, fee in enumerate(["1.4", "1.6"]):
+        ts = T - (i + 1) * 86400
+        fill(scope, "anchor" + str(i), ts, fee, role="maker")
+        receipt(scope, "anchor" + str(i), ts + 3600, str(Decimal(fee) * Decimal(".64")))
+    fill(scope, "open", T, ".032192462", role="maker")  # 64% gives .02060317568
+    if collision:
+        fill(scope, "collision", T + 1, ".032192462", role="maker")
+    receipt(scope, "one", T + 3600, amount)
+    adapter = build_default_registry().get("gate")
+    ctx = adapter.prepare_family_rebate_context(store, [PARENT])[PARENT]
+    if Decimal(expected):
+        match = ctx["paired"]["open"]
+        assert match["rebate_usd"] == Decimal(expected)
+        assert match["ratio"] == Decimal(".64")
+        assert match["attribution"]["time_ms"] == (T + 3597) * 1000
+        assert not ctx["unassigned_rebate_receipts"]
+    else:
+        assert "open" not in ctx["paired"] and "collision" not in ctx["paired"]
+        unknown, = ctx["unassigned_rebate_receipts"]
+        assert Decimal(unknown["amount"]) == Decimal(amount)
+
+
+@pytest.mark.parametrize("case", ["equal_receipts", "different_receipts", "different_orders", "missing_wallet",
+                                  "different_product", "split_position", "extra_candidate"])
+def test_gate_matches_only_complete_order_rebate_groups(tmp_path, case):
+    store = LedgerStore(tmp_path)
+    p = store.venue_scope(PARENT)
+    p.set_kv("account_uid", UID)
+    for i, (fee, amount) in enumerate([("1.1", ".66"), ("1.2", ".72"), ("1.3", ".91"), ("1.4", ".98")]):
+        ts = T - (i + 1) * 86400
+        fill(p, "anchor" + str(i), ts, fee)
+        receipt(p, "anchor" + str(i), ts + 600, amount)
+    for i in range(2):
+        ts = T + i
+        ref = "f" + str(i)
+        order = ref if case == "different_orders" else "one-order"
+        put(p, "futures_trades", dict(id=ref, order_id=order, contract="ETH_USDT", size=1, close_size=0,
+                                      price="100", create_time=ts, fee=".5", role="taker"), ts)
+    if case == "extra_candidate":
+        fill(p, "third", T, ".5")
+    put(p, "futures_trades", dict(id="close", order_id="close", contract="ETH_USDT", size=-2, close_size=-2,
+                                 price="100", create_time=T + 100, fee="0", role="taker"), T + 100)
+    put(p, "futures_closes", dict(id="pos", contract="ETH_USDT", side="long",
+                                  first_open_time=T + int(case == "split_position"), time=T + 100,
+                                  accum_size=2, pnl_fee="-1", pnl="1"), T + 100)
+    amounts = [".30", ".35" if case == "different_receipts" else ".30"]
+    for i, amount in enumerate(amounts):
+        ts = T + 3600 + i * int(case == "different_receipts")
+        receipt(p, "reb" + str(i), ts, amount, cash=case != "missing_wallet" or i == 0)
+        if case == "different_product" and i == 1:
+            put(p, "partner_rebates", dict(id="reb1", user_id=UID, source="SPOT",
+                                          commission_asset="USDT", commission_amount=amount, commission_time=ts), ts)
+    bundle, = build(store, [PARENT])
+    trade, = bundle.trades
+    verified = case in {"equal_receipts", "different_receipts"}
+    receipts = trade.get("rebate_attributions", [])
+    assert trade["settled_rebate_usd"] == (float(sum(map(Decimal, amounts))) if verified else 0)
+    assert len(receipts) == (2 if verified else 0)
+    if verified:
+        assert all(r["source_basis"] == "order_matched" and r["order_id"] == "one-order" and r["leg"] == "entry"
+                   for r in receipts)
+        assert sorted(Decimal(r["amount"]) for r in receipts) == sorted(map(Decimal, amounts))
+        assert [r["time_ms"] for r in receipts] == [
+            (T + 3597) * 1000, (T + 3597 + int(case == "different_receipts")) * 1000]
+        assert trade["entry_leg"]["rebate_usd"] == trade["settled_rebate_usd"]
+        events = [e for e in trade["position_events"] if e["order_id"] == "one-order"]
+        assert len(events) == 2
+        assert all(e.get("rebate_usd") is None and e.get("net_fee_usd") is None for e in events)
+    assert len(bundle.fee_context["unassigned_rebate_receipts"]) == (0 if verified else 1 if case == "missing_wallet" else 2)
+
+
+def test_grouped_exit_receipts_reconcile_to_one_batch_and_wallet_day(tmp_path):
+    store = LedgerStore(tmp_path)
+    p = store.venue_scope(PARENT)
+    p.set_kv("account_uid", UID)
+    for i, (fee, amount) in enumerate([("1.2", ".72"), ("1.4", ".84")]):
+        ts = T - (i + 1) * 86400
+        fill(p, str(i), ts, fee)
+        receipt(p, "anchor" + str(i), ts + 600, amount)
+    for ref, order, size, close_size, ts, fee in [
+        ("open", "open", 3, 0, T, "0"),
+        ("exit1", "partial", -1, -1, T + 10, ".5"),
+        ("exit2", "partial", -1, -1, T + 11, ".5"),
+        ("final", "final", -1, -1, T + 12, "0"),
+    ]:
+        put(p, "futures_trades", dict(id=ref, order_id=order, contract="ETH_USDT", size=size, close_size=close_size,
+                                      price="100", create_time=ts, fee=fee, role="taker"), ts)
+    put(p, "futures_closes", dict(id="pos", contract="ETH_USDT", side="long", first_open_time=T,
+                                  time=T + 12, accum_size=3, pnl_fee="-1", pnl="2"), T + 12)
+    before, = build(store, [PARENT])
+    for i in range(2):
+        receipt(p, "r" + str(i), T + 3600, ".30")
+    after, = build(store, [PARENT])
+    trade, = after.trades
+    assert trade["settled_rebate_usd"] == trade["exit_leg"]["rebate_usd"] == .6
+    assert [(b["order_id"], b["rebate_usd"]) for b in trade["exit_batches"]] == [("partial", .6), ("final", 0)]
+    assert {r["leg"] for r in trade["rebate_attributions"]} == {"exit"}
+    assert sum(after.daily_pnl.values()) - sum(before.daily_pnl.values()) == Decimal(".6")
+    assert sum(trade["rebates_by_day"].values()) == .6
+    assert after.fee_context["unassigned_rebate_receipts"] == []

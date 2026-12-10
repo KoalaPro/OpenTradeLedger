@@ -5,7 +5,8 @@ import { formatDisplayKpiValue } from '../components/KpiCard'
 import { SegmentedPills } from '../components/SegmentedPills'
 import { PositionTimeline, PartialSettlement, isScaleOutTrade, lifecycleStatus } from '../components/PositionTimeline'
 import { VenueBadge } from '../components/VenueBadge'
-import { TradeRebateDetails } from '../components/TradeRebateDetails'
+import { hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel, tradeNetLabel } from '../lib/tradeRebate'
+import { SettlementRebateRows, TradeRebateDetails } from '../components/TradeRebateDetails'
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
@@ -42,6 +43,7 @@ function modeLabel(code: string, t: (k: MessageKey) => string): string {
 function LegFeeCard({
   title,
   subtitleBadge,
+  rebateBasis,
   netLabel,
   leg,
   feeDecimals = 3,
@@ -50,6 +52,7 @@ function LegFeeCard({
 }: {
   title: string
   subtitleBadge?: string
+  rebateBasis?: ClosedTrade['rebate_basis']
   netLabel: string
   leg: TradeLegFee
   feeDecimals?: number
@@ -89,16 +92,14 @@ function LegFeeCard({
             {feeUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -leg.gross_fee_usd, feeDecimals)}
           </span>
         </div>
-        <div>
-          <span className="text-[var(--fg-3)]">{t(leg.rebate_status === 'PENDING' ? 'rebate_estimated' : 'leg_rebate_disc')}</span>
-          <span className={`sensitive ${!feeUnknown && leg.rebate_usd > 0 ? 'txt-pos' : 'text-[var(--fg-3)]'}`}>
-            {feeUnknown
-              ? '—'
-              : leg.rebate_usd > 0
-                ? `${formatExecutionFee(cur, leg.rebate_usd, feeDecimals)}${leg.gross_fee_usd > 0 ? ` (${leg.rebate_pct.toFixed(0)}%)` : ''}`
-                : leg.gross_fee_usd === 0 ? t('leg_zero_fee') : cur.money(0, feeDecimals)}
-          </span>
-        </div>
+        {!feeUnknown && leg.rebate_usd > 0 && (
+          <div>
+            <span className="text-[var(--fg-3)]">{t(rebateAmountLabel(rebateBasis, leg.rebate_status === 'PENDING'))}</span>
+            <span className="sensitive txt-pos">
+              {formatExecutionFee(cur, leg.rebate_usd, feeDecimals)}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
+            </span>
+          </div>
+        )}
         {!feeUnknown && leg.discount_saved_usd > 0 && (
           <div>
             <span className="text-[var(--fg-3)]">
@@ -110,7 +111,7 @@ function LegFeeCard({
           </div>
         )}
         <div className="font-semibold pt-1">
-          <span className="text-[var(--fg-2)]">{netLabel}</span>
+          <span className="text-[var(--fg-2)]">{leg.rebate_usd > 0 && (leg.rebate_status === 'PENDING' || rebateBasis === 'estimate') && (locale === 'en' ? 'Est. ' : '预计')}{netLabel}</span>
           <span className={`sensitive ${feeUnknown ? 'text-[var(--fg-3)]' : ''}`}>
             {feeUnknown ? '—' : formatExecutionFee(cur, -leg.net_fee_usd, feeDecimals)}
           </span>
@@ -230,9 +231,10 @@ export function TradesPage({
     arr.sort((a, b) => {
       if (sortBy === 'OPEN_DESC') return b.open_time_ms - a.open_time_ms
       if (sortBy === 'PNL_DESC' || sortBy === 'PNL_ASC') {
-        const unknownOrder = Number(a.net_pnl_known === false) - Number(b.net_pnl_known === false)
-        if (unknownOrder) return unknownOrder
-        if (a.net_pnl_known !== false) return sortBy === 'PNL_DESC' ? b.net_pnl_usd - a.net_pnl_usd : a.net_pnl_usd - b.net_pnl_usd
+        const netA = realizedTradeNet(a)
+        const netB = realizedTradeNet(b)
+        if (netA != null && netB != null) return sortBy === 'PNL_DESC' ? netB - netA : netA - netB
+        if (netA !== netB) return netA == null ? 1 : -1
       }
       return b.close_time_ms - a.close_time_ms
     })
@@ -590,11 +592,14 @@ export function TradesPage({
                     <th>{t('th_symbol_time')}</th>
                     <th>{t('th_venue')}</th>
                     {detailed && <th className="hidden sm:table-cell text-right">{t('th_entry_exit_fee')}</th>}
-                    <th className="text-right">{t('th_net_pnl')}</th>
+                    <th className="text-right">{t('trade_net')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sortedTrades.map((tr, idx) => {
+                    const net = realizedTradeNet(tr)
+                    const netFee = realizedNetFee(tr)
+                    const relief = realizedReliefPct(tr)
                     const active = selected?.trade_id === tr.trade_id
                     const batches = tr.exit_batches && tr.exit_batches.length > 1 ? tr.exit_batches : []
                     const hasBatches = batches.length > 1
@@ -656,10 +661,10 @@ export function TradesPage({
                           <td className="hidden sm:table-cell text-right tabular-nums">
                             <div className="text-[12.5px] font-medium sensitive">
                               {t('fee_net_short')}{' '}
-                              {tr.total_fee_known === false ? t('lifecycle_unknown') : cur.signedMoney(-tr.net_fee_usd, 2)}
-                              {tr.total_fee_known !== false && tr.effective_relief_pct > 0 && (
+                              {netFee == null ? t('lifecycle_unknown') : cur.signedMoney(-netFee, 2)}
+                              {netFee != null && relief > 0 && (
                                 <span className="txt-pos ml-1">
-                                  (-{tr.effective_relief_pct.toFixed(0)}%)
+                                  (-{relief.toFixed(0)}%)
                                 </span>
                               )}
                             </div>
@@ -675,13 +680,19 @@ export function TradesPage({
                           </td>
                         )}
                         <td className="text-right whitespace-nowrap">
-                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(tr.net_pnl_known === false ? 0 : tr.net_pnl_usd)}`}>
-                            {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}
+                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
+                            {net == null ? t('lifecycle_unknown') : cur.signedPlainMoney(net)}
                           </div>
-                          <div className="text-[12px] text-[var(--fg-3)] sensitive">
-                            {locale === 'en' ? 'Pre-rebate ' : '返佣前 '}
-                            {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
-                          </div>
+                          {hasPendingRebate(tr) ? (
+                            <div className="text-[12px] text-[var(--fg-3)]">
+                              {locale === 'en' ? 'Est. ' : '预计 '}<span className="sensitive">{tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}</span>
+                            </div>
+                          ) : (tr.total_rebate_usd > 0 || tr.net_pnl_known === false) && (
+                            <div className="text-[12px] text-[var(--fg-3)] sensitive">
+                              {t(tr.rebate_basis === 'fee_offset' ? 'pre_offset' : 'pre_rebate')}{' '}
+                              {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     )
@@ -736,7 +747,9 @@ export function TradesPage({
               const selectedHasBatches = selectedBatches.length > 1
               const stillHolding = Boolean(selected.position_events?.length && selected.position_events.at(-1)?.action !== 'CLOSE')
               const feeDec = selectedScaleOut ? 4 : 3
-              const pendingRebate = selected.rebate_status === 'PENDING' || (selected.pending_rebate_usd ?? 0) > 0
+              const net = realizedTradeNet(selected)
+              const relief = realizedReliefPct(selected)
+              const netLabel = tradeNetLabel(selected, stillHolding)
               return (
             <>
               <div
@@ -781,17 +794,17 @@ export function TradesPage({
                         </span>
                       )}
                       {fmtDuration(selected.holding_sec, locale)}
-                      {selected.total_fee_known !== false && selected.effective_relief_pct > 0
-                        ? ` · ${t('detail_relief_short')} ${selected.effective_relief_pct.toFixed(1)}%`
+                      {selected.total_fee_known !== false && relief > 0
+                        ? ` · ${t('detail_relief_short')} ${relief.toFixed(1)}%`
                         : ''}
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className={`t-kpi sensitive whitespace-nowrap ${pnlTone(selected.net_pnl_known === false ? 0 : selected.net_pnl_usd)}`}>
-                      {selected.net_pnl_known === false ? t('lifecycle_unknown') : formatDisplayKpiValue(cur.signedMoney(selected.net_pnl_usd))}
+                    <div className={`t-kpi sensitive whitespace-nowrap ${pnlTone(net ?? 0)}`}>
+                      {net == null ? t('lifecycle_unknown') : formatDisplayKpiValue(cur.signedMoney(net))}
                     </div>
                     <div className="text-[12px] text-[var(--fg-3)] mt-0.5">
-                      {pendingRebate ? t('detail_net_pending') : t(stillHolding ? 'lifecycle_current_net' : 'detail_net_after_rebate')}
+                      {t(netLabel)}
                     </div>
                   </div>
                 </div>
@@ -803,6 +816,7 @@ export function TradesPage({
                     title={t('leg_entry')}
                     netLabel={t('leg_entry_net')}
                     leg={selected.entry_leg}
+                    rebateBasis={selected.rebate_basis}
                     feeDecimals={feeDec}
                     padClass="sm:pr-4"
                   />
@@ -818,6 +832,7 @@ export function TradesPage({
                     }
                     netLabel={t('leg_exit_net')}
                     leg={selected.exit_leg}
+                    rebateBasis={selected.rebate_basis}
                     feeDecimals={feeDec}
                     padClass="pt-3 sm:pt-0 sm:pl-4"
                   />
@@ -845,12 +860,7 @@ export function TradesPage({
                       {selected.total_fee_known === false ? t('lifecycle_unknown') : formatExecutionFee(cur, -selected.total_fee_usd, feeDec)}
                     </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--fg-2)]">{t('wf_total_rebate')}</span>
-                    <span className="txt-pos sensitive">
-                      {selected.total_fee_known === false ? t('lifecycle_unknown') : formatExecutionFee(cur, selected.total_rebate_usd, feeDec)}
-                    </span>
-                  </div>
+                  <SettlementRebateRows trade={selected} decimals={feeDec} />
                   {Boolean(selected.settlement_adjustment_usd) && (
                     <div className="flex justify-between">
                       <span>{locale === 'en' ? 'Unattributed settlement adjustment' : '未归因结算差额'}</span>
@@ -858,10 +868,9 @@ export function TradesPage({
                     </div>
                   )}
                   <div className="flex justify-between pt-2 border-t border-[var(--border)] text-[13px] font-semibold">
-                    <span>{t(pendingRebate ? 'detail_net_pending' : stillHolding ? 'lifecycle_current_net'
-                      : selected.total_rebate_usd > 0 || selected.rebate_attributions?.length ? 'detail_net_after_rebate' : 'wf_final_net')}</span>
-                    <span className={`sensitive ${pnlTone(selected.net_pnl_known === false ? 0 : selected.net_pnl_usd)}`}>
-                      {selected.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedMoney(selected.net_pnl_usd)}
+                    <span>{t(netLabel)}</span>
+                    <span className={`sensitive ${pnlTone(net ?? 0)}`}>
+                      {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
                     </span>
                   </div>
                   <PartialSettlement trade={selected} />

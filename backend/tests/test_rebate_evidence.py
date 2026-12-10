@@ -138,3 +138,25 @@ def test_legacy_invalid_bill_does_not_hide_other_wallet_receipts(tmp_path):
     scope.venue_scope("okx").set_kv("snapshot", {"fills": [None], "asset_bills": [None, valid]})
     receipt, = annotate("okx", scope, []).fee_context["unassigned_rebate_receipts"]
     assert receipt["amount"] == "1.12"
+
+
+def test_bitget_funding_and_tax_history_share_one_receipt_per_native_id(tmp_path):
+    scope = LedgerStore(tmp_path).for_account("bitget")
+    base = {"id": "1", "ts": 1732280000000, "coin": "USDT"}
+    tax = {**base, "_source": "v2_spot_tax", "spotTaxType": "Rebate rewards", "amount": "0.1234567891"}
+    funding = {**base, "_source": "v3_funding_fin", "type": "rebate_rewards", "amount": "0.12345678"}
+    rows = [funding, tax, tax, {**tax, "id": "2"}, {**tax, "id": "3", "coin": "BGB"},
+            {**tax, "id": "4"}, {**funding, "id": "4", "amount": "9.00"},
+            {**tax, "id": "5"}, {**funding, "id": "5", "ts": base["ts"] + 60000},
+            {**tax, "id": ""}, {**tax, "id": "x", "spotTaxType": "Deposit"}]
+    scope.venue_scope("bitget").upsert_records("bills", rows, key_fn=lambda r, i: str(i), ts_fn=lambda r: r["ts"])
+    receipts = annotate("bitget", scope, []).fee_context["unassigned_rebate_receipts"]
+    assert sorted((r["currency"], r["amount"]) for r in receipts) == [
+        ("BGB", "0.1234567891"), ("USDT", "0.1234567891"), ("USDT", "0.1234567891")]
+
+
+def test_fee_offset_is_not_a_separate_cash_receipt(tmp_path):
+    scoped = LedgerStore(tmp_path).for_account("mexc")
+    trade = {"trade_id": "discount", "rebate_basis": "fee_offset", "total_rebate_usd": 0.42}
+    annotate("mexc", scoped, [trade])
+    assert not trade.get("rebate_attributions")

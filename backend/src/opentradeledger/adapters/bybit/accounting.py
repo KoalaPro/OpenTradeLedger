@@ -17,13 +17,13 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
-from opentradeledger.adapters.bybit.client import normalize_bybit_closed_trades
+from opentradeledger.adapters.bybit.client import bybit_rebate_receipts, normalize_bybit_closed_trades
 from opentradeledger.adapters.bybit.client import validate_snapshot_funding
 from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.venue_primitives import (
-    STABLECOINS,
+    STABLECOINS, USD_CASH_ASSETS,
     build_spot_wallet_balances,
     spot_holdings_from_wallets,
     build_venue_stock_perpetuals,
@@ -228,17 +228,28 @@ def build_bybit_venue_ledger(
         rt["tags"] = list(j.get("tags") or [])
         rt["note"] = str(j.get("note") or "")
         trades.append(rt)
-        for day, amount in trade_daily_amounts(rt, dec(rt["net_pnl_usd"])).items():
+        for day, amount in trade_daily_amounts(rt, dec(rt["book_pnl_usd"]), include_rebates=False).items():
             daily_pnl[day] += amount
             daily_comp[day]["bybit_futures"] += amount
 
-    equity_2dp = round(equity_usd, 2)
-    net_pnl = round(equity_2dp - principal_usd, 2) if principal_usd != 0 else round(sum(t["net_pnl_usd"] for t in trades), 2)
+    claimed = {ref for trade in trades for ref in trade.get("_settled_rebate_bills", {})}
+    unassigned_cash = Decimal(0)
+    for cash in bybit_rebate_receipts(snap.get("tx_logs") or []):
+        if cash.currency not in USD_CASH_ASSETS:
+            continue
+        assigned = cash.id in claimed
+        day = fmt_ms(cash.time, "%Y-%m-%d")
+        daily_pnl[day] += cash.amount
+        daily_comp[day]["bybit_futures" if assigned else "bybit_rebate_receipts"] += cash.amount
+        if not assigned:
+            unassigned_cash += cash.amount
 
+    equity_2dp = round(equity_usd, 2)
     open_upl_sum = sum(float(p["unrealized_pnl_usd"]) for p in open_positions)
-    closed_net_sum = sum(float(t["net_pnl_usd"]) for t in trades)
     closed_book_sum = sum(float(t["book_pnl_usd"]) for t in trades)
-    closed_reb_sum = sum(float(t["total_rebate_usd"]) for t in trades)
+    closed_reb_sum = sum(float(t.get("settled_rebate_usd") or 0) for t in trades)
+    closed_net_sum = closed_book_sum + closed_reb_sum
+    net_pnl = round(equity_2dp - principal_usd, 2) if principal_usd != 0 else round(closed_net_sum + float(unassigned_cash), 2)
     closed_disc_sum = sum(float(t["total_discount_saved_usd"]) for t in trades)
     futures_stream_usd = round(closed_net_sum + open_upl_sum, 2)
 
@@ -257,7 +268,11 @@ def build_bybit_venue_ledger(
             }
         )
 
-    rem_stream_usd = round(net_pnl - futures_stream_usd, 2)
+    if unassigned_cash:
+        reconcile_streams.append(dict(key="bybit_rebate_receipts", label="Bybit wallet rebate receipts",
+                                      label_zh="Bybit 钱包实收返佣", detail="Cash without a unique position",
+                                      detail_zh="钱包已入账，交易归属尚未确认", amount_usd=round(float(unassigned_cash), 2)))
+    rem_stream_usd = round(net_pnl - futures_stream_usd - float(unassigned_cash), 2)
     if abs(rem_stream_usd) >= 0.01 or (not reconcile_streams and abs(net_pnl) > 0.001):
         reconcile_streams.append(
             {
@@ -375,9 +390,9 @@ def build_bybit_fee_matrix_row(
         return None
     ex = bundle.exchange_card
     v_gross = round(sum(float(t["total_fee_usd"]) for t in range_trades), 2)
-    v_reb = round(sum(float(t["total_rebate_usd"]) for t in range_trades), 2)
+    v_reb = round(sum(float(t.get("settled_rebate_usd") or 0) for t in range_trades), 2)
     v_disc = round(sum(float(t["total_discount_saved_usd"]) for t in range_trades), 2)
-    v_net = round(sum(float(t["net_fee_usd"]) for t in range_trades), 2)
+    v_net = round(sum(float(t["total_fee_usd"]) - float(t.get("settled_rebate_usd") or 0) for t in range_trades), 2)
     v_reb_pct = round((v_reb / v_gross) * 100.0, 1) if v_gross > 0 else float(ex["rebate_rate_pct"])
     v_base_fee = v_gross + v_disc
     v_relief_pct = round(((v_reb + v_disc) / v_base_fee) * 100.0, 1) if v_base_fee > 0 else 0.0
@@ -388,10 +403,10 @@ def build_bybit_fee_matrix_row(
     m_not = sum(float(l["notional_usd"]) for l in m_legs)
     t_not = sum(float(l["notional_usd"]) for l in t_legs)
     m_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else m_bps_cfg
-    m_net_bps = round((sum(float(l["net_fee_usd"]) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else None
+    m_net_bps = round((sum((float(l["gross_fee_usd"]) - float(l.get("settled_rebate_usd") or 0)) for l in m_legs) / m_not) * 10_000, 2) if m_not > 0 else None
     t_gross_bps = round((sum(float(l["gross_fee_usd"]) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else t_bps_cfg
-    t_net_bps = round((sum(float(l["net_fee_usd"]) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else None
-    t_net_sum = sum(float(l["net_fee_usd"]) for l in t_legs)
+    t_net_bps = round((sum((float(l["gross_fee_usd"]) - float(l.get("settled_rebate_usd") or 0)) for l in t_legs) / t_not) * 10_000, 2) if t_not > 0 else None
+    t_net_sum = sum((float(l["gross_fee_usd"]) - float(l.get("settled_rebate_usd") or 0)) for l in t_legs)
     maker_sav = round(max(0.0, t_net_sum - t_not * (m_net_bps / 10_000.0)), 2) if t_not > 0 and m_net_bps is not None else 0.0
 
     return {

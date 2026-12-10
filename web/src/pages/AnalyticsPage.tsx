@@ -336,7 +336,7 @@ export function AnalyticsPage({
           label={t('kpi_fee_saved')}
           value={s.total_fee_known === false ? t('lifecycle_unknown') : cur.signedMoney(s.total_rebate_usd + s.total_discount_saved_usd)}
           valueClass="txt-pos"
-          sub={s.total_fee_known === false ? '—' : `${s.combined_relief_pct.toFixed(1)}%`}
+          sub={s.total_fee_known === false ? '—' : <>{s.combined_relief_pct.toFixed(1)}%{!!s.pending_rebate_usd && <> · {t('rebate_estimated')} <span className="sensitive">{cur.money(s.pending_rebate_usd)}</span></>}</>}
         />
       </section>
 

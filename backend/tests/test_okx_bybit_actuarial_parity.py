@@ -199,7 +199,8 @@ async def test_okx_cursor_pagination_c2c_bills_copy_and_per_trade_rebate_matchin
     assert eth_tr["is_partial_close"] is True
     assert eth_tr["funding_pnl_usd"] == 1.25
     assert eth_tr["total_rebate_usd"] == pytest.approx(2.0, abs=0.01)
-    assert eth_tr["entry_leg"]["settled_at"] != ""
+    assert eth_tr["settled_rebate_usd"] == 2 and eth_tr["entry_leg"]["settled_at"] == ""
+    assert eth_tr["rebates_by_day"]
 
 
 @pytest.mark.asyncio

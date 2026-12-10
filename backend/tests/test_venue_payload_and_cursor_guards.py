@@ -369,7 +369,8 @@ def test_kucoin_bingx_htx_strict_contracts_pagination_status_and_rebates(tmp_pat
                     "code": 200,
                     "remain_size": 0,
                     "data": [
-                        {"id": "fr29", "type": 29, "amount": "0.2", "contract_code": "BTC-USDT", "ts": now_ms - 290_000},
+                        {"id": "fr29", "type": 29, "amount": "0.2", "asset": "USDT", "contract_code": "BTC-USDT", "ts": now_ms - 290_000},
+                        {"id": "fr-no-currency", "type": 29, "amount": "9", "contract_code": "BTC-USDT", "ts": now_ms - 285_000},
                         {"id": "fr9", "type": 9, "amount": "0.5", "contract_code": "BTC-USDT", "ts": now_ms - 280_000},
                     ],
                 },

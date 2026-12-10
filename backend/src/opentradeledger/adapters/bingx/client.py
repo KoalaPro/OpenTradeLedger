@@ -24,6 +24,7 @@ from opentradeledger.adapters.bingx.fill_history import (
 )
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
+from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 
 from opentradeledger.security.readonly_guard import assert_readonly_request
@@ -654,12 +655,8 @@ def normalize_bingx_closed_trades(
     income_rows: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Reconstructs closed perpetual trades on BingX from `allFillOrders` & `income` ledger."""
-    rebates_total = sum(
-        max(0.0, float(inc.get("income") or 0.0))
-        for inc in (income_rows or [])
-        if isinstance(inc, dict)
-        and any(tok in str(inc.get("incomeType") or "").upper() for tok in ("REBATE", "COMMISSION_REBATE", "CASHBACK"))
-    )
+    receipts = snapshot_rebate_receipts("bingx", {"income": income_rows or []})
+    rebates_total = sum_fees(float(r.amount) for r in receipts if r.currency in {"USDT", "USD", "USDC"})
     fees_total = sum(max(0.0, _bingx_fee_cost(f) or 0.0) for f in fills if isinstance(f, dict))
     rebate_ratio = min(0.95, rebates_total / fees_total) if fees_total > 0 and rebates_total > 0 else 0.0
 
@@ -711,6 +708,8 @@ def normalize_bingx_closed_trades(
         position_events: list[dict[str, Any]] | None = None,
     ) -> None:
         total_fee = sum_fees((en_fee, ex_fee))
+        has_native_credit = bool(en_credit or ex_credit)
+        allocated = sum_fees((en_fee * rebate_ratio, ex_fee * rebate_ratio))
         en_reb = en_credit + en_fee * rebate_ratio
         ex_reb = ex_credit + ex_fee * rebate_ratio
         total_rebate = sum_fees((en_reb, ex_reb))
@@ -727,7 +726,6 @@ def normalize_bingx_closed_trades(
 
         book_pnl = round(realized_pnl - total_fee + funding_pnl, 6)
         net_pnl = round(book_pnl + total_rebate, 6)
-        settled_str = _fmt_bj_ms(close_ms) if total_rebate > 0 else ""
         en_maker = en_makers and not en_takers
         ex_maker = ex_makers and not ex_takers
         en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
@@ -759,7 +757,9 @@ def normalize_bingx_closed_trades(
                 "total_discount_saved_usd": 0.0,
                 "net_fee_usd": sum_fees((total_fee, -total_rebate)),
                 "net_pnl_usd": round(net_pnl, 4),
-                "rebate_status": "SETTLED",
+                **({"account_allocated_rebate_usd": allocated} if allocated > 0 else {}),
+                **({"rebate_basis": "account_allocation"} if allocated > 0 and not has_native_credit else {}),
+                "rebate_status": "SETTLED" if total_rebate > 0 else "NONE",
                 "is_partial_close": is_partial,
                 "entry_leg": {
                     "role": ("MAKER" if en_maker else "TAKER") if en_known else "UNKNOWN",
@@ -775,8 +775,8 @@ def normalize_bingx_closed_trades(
                     "rebate_usd": en_reb,
                     "rebate_pct": round(rebate_ratio * 100.0, 2),
                     "net_fee_usd": sum_fees((en_fee, -en_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_status": "SETTLED" if en_reb else "NONE",
+                    "settled_at": "",
                 },
                 "exit_leg": {
                     "role": "MAKER" if ex_maker else "TAKER",
@@ -792,8 +792,8 @@ def normalize_bingx_closed_trades(
                     "rebate_usd": ex_reb,
                     "rebate_pct": round(rebate_ratio * 100.0, 2),
                     "net_fee_usd": sum_fees((ex_fee, -ex_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_status": "SETTLED" if ex_reb else "NONE",
+                    "settled_at": "",
                 },
                 "exit_batches": list(exit_batches or []),
             }

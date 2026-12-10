@@ -72,7 +72,12 @@ def test_okx_and_bybit_plugin_snapshots_respect_range_filter_and_populate_summar
     assert len(dash_all["trades"]) == 2
     assert dash_all["summary"]["win_rate_pct"] == 50.0
     assert dash_all["summary"]["total_fee_usd"] == 20.0
-    assert dash_all["summary"]["total_rebate_usd"] == 6.0
+    assert dash_all["summary"]["total_rebate_usd"] == 0.0
+    assert dash_all["summary"]["pending_rebate_usd"] == 6.0
+    assert dash_all["summary"]["net_fee_usd"] == 20.0
+    assert dash_all["summary"]["futures_net_pnl_usd"] == 380.0
+    assert sum(row["net_pnl_usd"] for row in dash_all["symbol_attribution"]) == 380.0
+    assert sum(row["rebate_usd"] for row in dash_all["symbol_attribution"]) == 0.0
     assert len(dash_all["equity_curve"]) >= 2
     assert len(dash_all["calendar_days"]) >= 2
     syms = {r["symbol"] for r in dash_all["symbol_attribution"]}
@@ -212,3 +217,24 @@ def test_english_fields_contain_no_chinese_characters_for_reconcile_and_extensio
     # Stock holdings channel English field must not contain Chinese
     for h in dash["extensions"]["stocks"]["holdings"]:
         assert not cjk_re.search(h["channel"]), f"Chinese leaked in stock channel: {h['channel']}"
+
+
+def test_estimated_rebate_cannot_turn_a_realized_loss_into_a_win():
+    from opentradeledger.core.venue_primitives import aggregate_trade_legs_decimal, build_venue_stock_perpetuals
+
+    trade = {
+        "symbol": "NVDA_USDT", "side": "LONG", "qty": 1,
+        "total_fee_usd": 1.0, "net_fee_usd": .2, "total_rebate_usd": .8,
+        "settled_rebate_usd": .2, "pending_rebate_usd": .6,
+        "net_pnl_usd": .5, "realized_net_pnl_usd": -.1,
+        "entry_leg": {"role": "MAKER", "gross_fee_usd": 1, "notional_usd": 20,
+                      "rebate_usd": .8, "maker_settled_rebate_usd": .2},
+    }
+    agg = aggregate_trade_legs_decimal([trade])
+    assert float(agg["m_net"]) == float(agg["tot_net"]) == .8
+    row, = build_venue_stock_perpetuals([trade], venue_id="binance", venue_name="Binance", venue_name_zh="币安")
+    assert (row["net_pnl_usd"], row["net_fee_usd"], row["rebate_usd"]) == (-.1, .8, .2)
+    ctx = build_ai_context_payload({"trades": [trade]})
+    assert ctx["summary"]["long_win_rate_pct"] == 0
+    recent, = ctx["recent_20_trades"]
+    assert (recent["net_pnl_usd"], recent["net_fee_usd"], recent["pending_rebate_usd"]) == (-.1, .8, .6)

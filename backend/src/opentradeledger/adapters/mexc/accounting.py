@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
-from opentradeledger.core.position_lifecycle import trade_daily_amounts
+from opentradeledger.core.position_lifecycle import dated_cash, trade_daily_amounts
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -269,7 +269,7 @@ def _build_mexc_closed_records(
                     f_asset = "MX"
                 elif fcur == "MXPOINT":
                     dm, cu = dlist_map.get("MXPOINT", (Decimal("0"), Decimal("0")))
-                    fee_usd = (fval / dm * cu) if dm > 0 else fval
+                    fee_usd = (fval / dm * cu) if dm > 0 else Decimal("0")
                     reb_usd = fee_usd
                     f_asset = "MXPOINT"
                 else:
@@ -297,7 +297,7 @@ def _build_mexc_closed_records(
                 "fill_id": str(dl.get("id") or ""),
                 "fee_known": reported_amount(dl.get("fee")) is not None and (
                     fcur in {"USD", "USDT", "USDC"} or fval == 0 or
-                    (fcur in {"MX", "MXPOINT"} and dlist_map.get(fcur, (0, 0))[0] > 0)
+                    (fcur in {"MX", "MXPOINT"} and all(dlist_map.get(fcur, (0, 0))))
                 ),
                 "ts_ms": ts_ms,
                 "ts_sec": norm_sec(ts_ms),
@@ -309,6 +309,7 @@ def _build_mexc_closed_records(
                     "mode": "UNKNOWN",
                     "mode_zh": "账本汇总",
                     "fill_count": 0,
+                    "fee_known": False,
                     "qty_base": 0.0,
                     "avg_price": 0.0,
                     "notional_usd": 0.0,
@@ -381,6 +382,7 @@ def _build_mexc_closed_records(
                 "mode": m_code,
                 "mode_zh": m_zh,
                 "fill_count": len(items),
+                "fee_known": all(x["fee_known"] for x in items),
                 "qty_base": f2(qty_b, 6),
                 "avg_price": f2(avg_px, 6),
                 "notional_usd": f2(not_u, 2),
@@ -447,7 +449,9 @@ def _build_mexc_closed_records(
                  "qty_unit": "base" if native_mult > 0 else "contracts", "price": x["px"],
                  "order_id": x["order_id"], "fill_id": x["fill_id"], "role": x["event_role"],
                  "is_entry": x["side_code"] in (1, 3), "gross_pnl_usd": x["profit"],
-                 "fee_usd": x["fee_usd"] if x["fee_known"] else None}
+                 "fee_usd": x["fee_usd"] if x["fee_known"] else None,
+                 **({"rebate_usd": x["reb_usd"], "net_fee_usd": x["fee_usd"] - x["reb_usd"],
+                     "rebate_status": "SETTLED" if x["reb_usd"] else "NONE"} if x["fee_known"] else {})}
                 for x in enriched
             ]
             events, order_pnl = position_fill_accounting(
@@ -541,17 +545,20 @@ def _build_mexc_closed_records(
                     "exit_leg": ex_leg,
                     "exit_batches": mx_exit_batches,
                     "position_events": events,
+                    "rebates_by_day": dated_cash([(x["ts_ms"], x["reb_usd"]) for x in all_legs]),
+                    "total_fee_known": en_leg["fee_known"] and ex_leg["fee_known"],
                     "gross_pnl_usd": f2(gpnl, 4),
                     "funding_pnl_usd": f2(fund_u, 4),
                     "total_fee_usd": float(tot_fee),
                     "fee_asset": rec_asset,
                     "bnb_fee_qty": float(mx_q_rec),
                     "bnb_discount_saved_usd": float(mx_s_rec),
+                    **({"rebate_basis": "fee_offset"} if s_reb > 0 else {}),
                     "settled_rebate_usd": float(s_reb),
                     "pending_rebate_usd": 0.0,
                     "net_fee_usd": float(tot_fee - s_reb),
                     "effective_rebate_pct": f2((s_reb / tot_fee * Decimal("100")), 2) if tot_fee > 0 else 0.0,
-                    "rebate_state": "SETTLED",
+                    "rebate_state": "SETTLED" if s_reb else "NONE",
                     "gate_book_pnl_usd": f2(book_pnl, 4),
                     "realized_net_pnl_usd": f2(real_net, 4),
                     "expected_net_pnl_usd": f2(real_net, 4),
@@ -672,11 +679,12 @@ def _build_mexc_closed_records(
                     "fee_asset": rec_asset,
                     "bnb_fee_qty": float(mx_q),
                     "bnb_discount_saved_usd": float(mx_s),
+                    **({"rebate_basis": "fee_offset"} if s_reb > 0 else {}),
                     "settled_rebate_usd": float(s_reb),
                     "pending_rebate_usd": 0.0,
                     "net_fee_usd": float(tot_fee - s_reb),
                     "effective_rebate_pct": f2((s_reb / tot_fee * Decimal("100")), 2) if tot_fee > 0 else 0.0,
-                    "rebate_state": "SETTLED",
+                    "rebate_state": "SETTLED" if s_reb else "NONE",
                     "gate_book_pnl_usd": f2(book_pnl, 4),
                     "realized_net_pnl_usd": f2(real_net, 4),
                     "expected_net_pnl_usd": f2(real_net, 4),
@@ -998,7 +1006,6 @@ def build_mexc_venue_ledger(
     mx_raw_closed_sum = sum((dec(r.pop("_raw_realized_net", r["realized_net_pnl_usd"])) for r in mx_closed_records), Decimal("0"))
     mx_book_sum_usd = sum((dec(r.pop("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in mx_closed_records), Decimal("0"))
     mx_manual_reb_usd = sum((dec(r.pop("_raw_settled_rebate", r["settled_rebate_usd"])) for r in mx_closed_records), Decimal("0"))
-    mx_settled_reb_usd = mx_manual_reb_usd + mx_meta["kickback_rebate_usd"]
     mx_saved_total_usd = mx_meta["mx_discount_saved_usd"]
     mx_futures_net_usd = mx_raw_closed_sum + mx_unrealized_usd + mx_meta["kickback_rebate_usd"]
 
@@ -1077,7 +1084,12 @@ def build_mexc_venue_ledger(
             "key": "mexc_futures",
             "title_zh": "MEXC 合约实收净盈亏",
             "label_zh": "MEXC 合约实收净盈亏",
-            "detail_zh": f"MEXC {len(mx_closed_records)} 笔平仓账面 {(mx_book_sum_usd + mx_unrealized_usd):+.2f} U + 赠金免佣 +{mx_settled_reb_usd:.2f} U（另 MX抵扣已省 +{mx_saved_total_usd:.2f} U）",
+            "detail_zh": (f"MEXC {len(mx_closed_records)} 笔平仓及浮盈 {(mx_book_sum_usd + mx_unrealized_usd):+.2f} U，"
+                          f"点数抵扣 {mx_manual_reb_usd:+.2f} U，账户返佣 {mx_meta['kickback_rebate_usd']:+.2f} U，"
+                          f"手续费已含 MX 折扣 {mx_saved_total_usd:.2f} U"),
+            "detail": (f"{len(mx_closed_records)} closed trades plus open PnL {(mx_book_sum_usd + mx_unrealized_usd):+.2f} U, "
+                       f"point fee offsets {mx_manual_reb_usd:+.2f} U, wallet rebates {mx_meta['kickback_rebate_usd']:+.2f} U. "
+                       f"Fees include {mx_saved_total_usd:.2f} U in MX discounts."),
             "amount_usd": f2(mx_futures_net_usd, 2),
         }
     ]
@@ -1147,8 +1159,7 @@ def build_mexc_venue_ledger(
     )
 
     mx_all_agg = aggregate_trade_legs_decimal(public_trades)
-    mx_base_all = mx_all_agg["g_fee"] + mx_all_agg["disc_saved"]
-    mx_comb_relief = ((mx_all_agg["disc_saved"] + mx_all_agg["tot_reb"]) / mx_base_all * Decimal("100")) if mx_base_all > 0 else Decimal("0")
+    mx_offset_rate = mx_all_agg["tot_reb"] / mx_all_agg["g_fee"] * Decimal("100") if mx_all_agg["g_fee"] > 0 else Decimal("0")
 
     return VenueLedgerBundle(
         venue_id="mexc",
@@ -1171,7 +1182,7 @@ def build_mexc_venue_ledger(
             "futures_equity_usd": f2(mx_futures_equity_usd, 2),
             "available_margin_usd": f2(mx_futures_available_usd, 2),
             "trade_count": len(public_trades),
-            "rebate_rate_pct": f2(mx_comb_relief, 1),
+            "rebate_rate_pct": f2(mx_offset_rate, 1),
             "discount_rate_pct": f2(mx_meta["mx_live_discount_pct"], 1),
             "capabilities": meta.capabilities.model_dump(),
         },
@@ -1218,7 +1229,7 @@ def build_mexc_fee_matrix_row(
         "color_token": ex["color_token"],
         "trade_count": len(range_trades),
         "maker_gross_bps": m_gross_f,
-        "maker_net_bps": m_gross_f,
+        "maker_net_bps": f2(mx_m_net_rate * Decimal("10000"), 2),
         "taker_gross_bps": f2(mx_t_gross_bps, 2),
         "taker_net_bps": f2(mx_t_net_bps, 2),
         "maker_bps_known": bool(mx_all["m_not"] > 0),
@@ -1226,10 +1237,10 @@ def build_mexc_fee_matrix_row(
         "blended_gross_bps": f2(blended_gross_bps, 2),
         "blended_net_bps": f2(blended_net_bps, 2),
         "gross_fee_usd": f2(mx_all["g_fee"], 2),
-        "discount_saved_usd": round(f2(mx_all["disc_saved"], 2) + f2(mx_all["tot_reb"], 2), 2),
-        "discount_label": "MX/Bonus",
+        "discount_saved_usd": f2(mx_all["disc_saved"], 2),
+        "discount_label": "MX" if mx_all["disc_saved"] else "",
         "rebate_usd": f2(mx_all["tot_reb"], 2),
-        "rebate_pct": comb_f,
+        "rebate_pct": f2(mx_all["tot_reb"] / mx_all["g_fee"] * Decimal("100"), 1) if mx_all["g_fee"] > 0 else 0,
         "net_fee_usd": f2(mx_all["tot_net"], 2),
         "combined_relief_pct": comb_f,
         "potential_maker_savings_usd": f2(mx_savings, 2),

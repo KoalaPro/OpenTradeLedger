@@ -582,6 +582,7 @@ def test_kucoin_http_401_v3_key_negotiation_and_multipage_fills_tx_cashflows_par
             "offset": 5000 - i,
             "time": now_ms - i * 1000,
             "type": "Rebate",
+            "status": "COMPLETED",
             "amount": 0.01,
             "currency": "USDT",
         }

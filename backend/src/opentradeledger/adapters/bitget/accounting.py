@@ -18,6 +18,7 @@ from opentradeledger.adapters.base import (
     VenueLedgerBundle,
     VenueStockBundle,
 )
+from opentradeledger.adapters.bitget.rebate_receipts import bitget_rebate_receipts
 from opentradeledger.adapters.bitget.stock_flows import cash_receipts, native_cash_rows, stock_fills, token_cash_rows, token_movements
 from opentradeledger.adapters.stock_channels import (
     US_EQUITY_TICKERS,
@@ -211,23 +212,33 @@ def _build_bitget_closed_records(
         else:
             net_principal += value
 
-    rebate_dedup: dict[tuple[int, str], tuple[float, Decimal]] = {}
-    latest_rebate_sec = 0
+    rebate_by_time: dict[float, Decimal] = defaultdict(Decimal)
+    legacy_fingerprints = set()
+    for bill in bitget_rebate_receipts(bitget_bills):
+        ts = norm_sec(bill["ts"])
+        value = _bg_coin_usd(bill["coin"], dec(bill["amount"]))
+        if value > 0:
+            # Each native ID is a distinct payment, including equal postings in the same second.
+            rebate_by_time[ts] += value
+            legacy_fingerprints.add((int(ts // 60), f"{value:.4f}"))
+
     for bl in bitget_bills:
         b_tp = _bill_type(bl)
-        coin_b = str(bl.get("coin") or bl.get("currency") or "USDT").upper()
-        amt_b = dec(bl.get("amount") or bl.get("size") or bl.get("change"))
-        ts_b = norm_sec(_bill_timestamp(bl))
-        val_b = _bg_coin_usd(coin_b, amt_b)
+        if bl.get("_source") in {"v2_spot_tax", "v3_funding_fin"} and b_tp.replace(" ", "_") == "rebate_rewards":
+            continue  # Both versions have already passed through the native ID check.
+        if not any(k in b_tp for k in ("rebate", "commission_return", "invite", "cashback")):
+            continue
+        coin = str(bl.get("coin") or bl.get("currency") or "USDT").upper()
+        amount = dec(bl.get("amount") or bl.get("size") or bl.get("change"))
+        ts = norm_sec(_bill_timestamp(bl))
+        value = _bg_coin_usd(coin, amount)
+        fingerprint = (int(ts // 60), f"{value:.4f}")
+        if ts > 0 and value > 0 and fingerprint not in legacy_fingerprints:
+            rebate_by_time[ts] += value
+            legacy_fingerprints.add(fingerprint)
 
-        if any(k in b_tp for k in ("rebate", "commission_return", "invite", "cashback")) and val_b > 0:
-            r_key = (int(ts_b // 60), f"{val_b:.4f}")
-            if r_key not in rebate_dedup:
-                rebate_dedup[r_key] = (ts_b, val_b)
-            if int(ts_b) > latest_rebate_sec:
-                latest_rebate_sec = int(ts_b)
-
-    rebate_events = sorted(rebate_dedup.values(), key=lambda x: x[0])
+    rebate_events = sorted(rebate_by_time.items())
+    latest_rebate_sec = max(rebate_by_time, default=0)
     total_rebate_pool_usd = sum((v for _, v in rebate_events), Decimal("0"))
 
     fills_by_sym: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -526,7 +537,6 @@ def _build_bitget_closed_records(
     else:
         bg_live_rebate_rate = Decimal("0")
 
-    unmatched_rebate_usd = max(Decimal("0"), total_rebate_pool_usd - claimed_rebate_total)
     slot_lookup: dict[tuple[int, str], dict[str, Any]] = {(s["d_idx"], s["side"]): s for s in leg_slots}
     records: list[dict[str, Any]] = []
 
@@ -715,17 +725,16 @@ def _build_bitget_closed_records(
                 "fee_asset": "BGB" if tot_bgb_q_rec > 0 else "USDT",
                 "bnb_fee_qty": float(tot_bgb_q_rec),
                 "bnb_discount_saved_usd": float(tot_bgb_sav_rec),
+                **({"rebate_basis": "account_allocation"} if s_reb > 0 else ({"rebate_basis": "estimate"} if p_reb > 0 else {})),
                 "settled_rebate_usd": float(s_reb),
                 "pending_rebate_usd": float(p_reb),
                 "net_fee_usd": float(tot_fee - eff_reb),
                 "effective_rebate_pct": f2((eff_reb / tot_fee * Decimal("100")), 2) if tot_fee > 0 else 0.0,
-                "rebate_state": "PENDING" if (p_reb > 0 and s_reb == 0) else ("PARTIAL_PENDING" if p_reb > 0 else "SETTLED"),
+                "rebate_state": "PENDING" if (p_reb > 0 and s_reb == 0) else ("PARTIAL_PENDING" if p_reb > 0 else ("SETTLED" if s_reb > 0 else "NONE")),
                 "gate_book_pnl_usd": f2(book_pnl, 4),
                 "realized_net_pnl_usd": f2(real_net, 4),
                 "expected_net_pnl_usd": f2(exp_net, 4),
-                "_raw_realized_net": real_net,
                 "_raw_book_pnl": book_pnl,
-                "_raw_settled_rebate": s_reb,
                 "tags": list(j_entry.get("tags") or []),
                 "note": str(j_entry.get("note") or ""),
             }
@@ -766,7 +775,7 @@ def _build_bitget_closed_records(
     bg_meta = {
         "live_rebate_rate": bg_live_rebate_rate,
         "total_rebate_pool_usd": total_rebate_pool_usd,
-        "unmatched_rebate_usd": unmatched_rebate_usd,
+        "rebate_events": rebate_events,
         "bgb_discount_saved_usd": total_bgb_saved,
         "has_ext_flow": has_ext_flow,
         "ext_net_principal_usd": net_principal,
@@ -1140,17 +1149,16 @@ def build_bitget_venue_ledger(
             bg_total_equity_usd - bg_unrealized_usd - bg_book_raw_sum - bg_meta["total_rebate_pool_usd"] - bg_stock_net_usd,
         )
 
-    bg_raw_closed_sum = sum((dec(r.pop("_raw_realized_net", r["realized_net_pnl_usd"])) for r in bg_closed_records), Decimal("0"))
-    bg_book_sum_usd = sum((dec(r.pop("_raw_book_pnl", r["gate_book_pnl_usd"])) for r in bg_closed_records), Decimal("0"))
-    bg_manual_reb_usd = sum((dec(r.pop("_raw_settled_rebate", r["settled_rebate_usd"])) for r in bg_closed_records), Decimal("0"))
-    bg_futures_net_usd = bg_raw_closed_sum + bg_unrealized_usd
+    # Portfolio cash uses the receiving account's own ledger. Per-trade allocations are descriptive.
+    bg_futures_book_usd = bg_book_raw_sum + bg_unrealized_usd
+    bg_wallet_rebates = bg_meta["total_rebate_pool_usd"]
     reconcile_to_equity = bg_meta["has_ext_flow"] or (estimate_principal and (bg_total_equity_usd > 0 or bg_principal_usd != 0))
     if reconcile_to_equity:
         bg_net_pnl_usd = bg_total_equity_usd - bg_principal_usd
-        bg_raw_adj_usd = bg_net_pnl_usd - (bg_futures_net_usd + bg_stock_net_usd + bg_non_usdt_tokens_usd)
+        bg_raw_adj_usd = bg_net_pnl_usd - (bg_futures_book_usd + bg_wallet_rebates + bg_stock_net_usd + bg_non_usdt_tokens_usd)
     else:
-        bg_net_pnl_usd = bg_futures_net_usd + bg_stock_net_usd + bg_meta["unmatched_rebate_usd"]
-        bg_raw_adj_usd = bg_meta["unmatched_rebate_usd"]
+        bg_net_pnl_usd = bg_futures_book_usd + bg_wallet_rebates + bg_stock_net_usd
+        bg_raw_adj_usd = Decimal("0")
 
     public_trades = [
         normalize_internal_record_to_public_trade(
@@ -1214,12 +1222,22 @@ def build_bitget_venue_ledger(
     reconcile_streams: list[dict[str, Any]] = [
         {
             "key": "bitget_futures",
-            "title_zh": "Bitget 统一账户合约实收净盈亏",
-            "label_zh": "Bitget 统一账户合约实收净盈亏",
-            "detail_zh": f"Bitget {len(bg_closed_records)} 笔平仓账面 {(bg_book_sum_usd + bg_unrealized_usd):+.2f} U + 手操实时返佣 +{bg_manual_reb_usd:.2f} U",
-            "amount_usd": f2(bg_futures_net_usd, 2),
+            "label": "Bitget Futures Book PnL",
+            "label_zh": "Bitget 合约账面盈亏",
+            "detail_zh": f"Bitget {len(bg_closed_records)} 笔平仓结算 {bg_book_raw_sum:+.2f} U，持仓浮盈 {bg_unrealized_usd:+.2f} U",
+            "detail": f"{len(bg_closed_records)} closed trades {bg_book_raw_sum:+.2f} U, open positions {bg_unrealized_usd:+.2f} U",
+            "amount_usd": f2(bg_futures_book_usd, 2),
         }
     ]
+    if bg_wallet_rebates > 0:
+        reconcile_streams.insert(0, {
+            "key": "bitget_account_rebates",
+            "label": "Bitget Wallet Rebates Received",
+            "label_zh": "Bitget 钱包实收返佣",
+            "detail": "Wallet rebates on their posting dates, including amounts allocated across trades.",
+            "detail_zh": "按钱包入账日期统计，包含已经分摊到交易的金额。",
+            "amount_usd": f2(bg_wallet_rebates, 2),
+        })
     if abs(bg_stock_net_usd) >= Decimal("0.01"):
         reconcile_streams.append(
             {
@@ -1235,9 +1253,10 @@ def build_bitget_venue_ledger(
         reconcile_streams.append(
             {
                 "key": "bitget_other_net",
-                "title_zh": "Bitget 经典仓位/理财空投与返佣净额",
-                "label_zh": "Bitget 经典仓位/理财空投与返佣净额",
-                "detail_zh": "网格策略/早期仓位/现货代币及额外返佣闭环净额",
+                "label": "Bitget Other Equity Changes",
+                "label_zh": "Bitget 其他净值变动",
+                "detail": "Remaining equity change after futures, equities and wallet rebates.",
+                "detail_zh": "账户净值扣除合约、股票和钱包实收返佣后的差额。",
                 "amount_usd": f2(bg_rem_adj, 2),
             }
         )
@@ -1254,9 +1273,14 @@ def build_bitget_venue_ledger(
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)
     daily_comp: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     for bg_r in bg_closed_records:
-        for day, amount in trade_daily_amounts(bg_r, dec(bg_r["realized_net_pnl_usd"])).items():
+        book = dec(bg_r.get("_raw_book_pnl", bg_r["gate_book_pnl_usd"]))
+        for day, amount in trade_daily_amounts(bg_r, book, include_rebates=False).items():
             daily_pnl[day] += amount
             daily_comp[day]["bitget_futures"] += amount
+    for when, amount in bg_meta["rebate_events"]:
+        day = fmt_bj(when, "%Y-%m-%d")
+        daily_pnl[day] += amount
+        daily_comp[day]["bitget_account_rebates"] += amount
     if bg_unrealized_usd != 0:
         daily_pnl[today_bj_str] += bg_unrealized_usd
         daily_comp[today_bj_str]["bitget_futures"] += bg_unrealized_usd
@@ -1339,6 +1363,8 @@ def build_bitget_fee_matrix_row(
         else (bg_live_rebate_rate * Decimal("100"))
     )
     disc_saved = f2(bg_all["disc_saved"], 2)
+    base_fee = bg_all["g_fee"] + bg_all["disc_saved"]
+    relief = (bg_all["tot_reb"] + bg_all["disc_saved"]) / base_fee * Decimal("100") if base_fee > 0 else Decimal("0")
     reb_pct_f = f2(bg_overall_reb_pct, 1)
     m_gross_f = f2(bg_m_gross_bps, 2)
 
@@ -1352,7 +1378,7 @@ def build_bitget_fee_matrix_row(
         "color_token": ex["color_token"],
         "trade_count": len(range_trades),
         "maker_gross_bps": m_gross_f,
-        "maker_net_bps": round(m_gross_f * (1.0 - reb_pct_f / 100.0), 2),
+        "maker_net_bps": f2(bg_m_net_rate * Decimal("10000"), 2),
         "taker_gross_bps": f2(bg_t_gross_bps, 2),
         "taker_net_bps": f2(bg_t_net_bps, 2),
         "maker_bps_known": bool(bg_all["m_not"] > 0),
@@ -1365,6 +1391,6 @@ def build_bitget_fee_matrix_row(
         "rebate_usd": f2(bg_all["tot_reb"], 2),
         "rebate_pct": reb_pct_f,
         "net_fee_usd": f2(bg_all["tot_net"], 2),
-        "combined_relief_pct": reb_pct_f,
+        "combined_relief_pct": f2(relief, 1),
         "potential_maker_savings_usd": f2(bg_savings, 2),
     }

@@ -58,7 +58,8 @@ export function positionOrders(events: PositionEvent[]) {
       fee_bps: fills.every(fill => fill.fee_bps === first.fee_bps) ? first.fee_bps : null,
       fee_usd: sumKnown(fills, 'fee_usd'),
       rebate_status: fills.some(fill => fill.rebate_status === 'PENDING') ? 'PENDING'
-        : fills.every(fill => fill.rebate_status === 'SETTLED') ? 'SETTLED' : undefined,
+        : fills.every(fill => fill.rebate_status === 'NONE') ? 'NONE'
+        : fills.every(fill => fill.rebate_status === 'SETTLED' || fill.rebate_status === 'NONE') ? 'SETTLED' : undefined,
       rebate_usd: sumKnown(fills, 'rebate_usd'),
       net_fee_usd: sumKnown(fills, 'net_fee_usd'),
       allocated_entry_fee_usd: sumKnown(fills, 'allocated_entry_fee_usd'),

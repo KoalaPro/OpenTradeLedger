@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Mapping
 
 from opentradeledger.adapters.gate.cashflows import book_status_ok
@@ -20,6 +20,8 @@ class Fill:
     time: int
     role: str
     fee: Decimal
+    order: str
+    contract: str
 
 
 @dataclass(frozen=True)
@@ -46,7 +48,7 @@ def account_uids(scope) -> set[str]:
 
 
 def _wallet_credits(recipient, scope):
-    """A wallet row is cash. Only a mutually unique partner receipt identifies the product."""
+    """Corroborate wallet cash with Gate's partner report, preserving multiplicity."""
     rows = [r for r in scope.load_records("spot_account_book")
             if r.get("type") == "pu_rebate" and isinstance(r.get("currency"), str) and r["currency"].strip()
             and dec(r.get("change")) > 0 and norm_ms(r.get("time")) and book_status_ok(r)]
@@ -59,11 +61,29 @@ def _wallet_credits(recipient, scope):
     for row in rows:
         when = norm_ms(row["time"])
         key = (row["currency"].strip().upper(), dec(row["change"]))
-        candidates.append([i for i, ts in by_amount[key] if abs(when - ts) <= 10_000])
+        candidates.append(tuple(i for i, ts in by_amount[key] if abs(when - ts) <= 10_000))
     uses = Counter(i for group in candidates for i in group)
+    wallets = defaultdict(list)
+    for index, group in enumerate(candidates):
+        wallets[group].append(index)
+    confirmed = {}
+    for group, indices in wallets.items():
+        if not group or len(group) != len(indices) or any(uses[i] != len(group) for i in group):
+            continue
+        if len(group) > 1:
+            # Separate wallet postings and partner rows can be indistinguishable
+            # in amount and time. Certify their common product, UID and report time
+            # only for a closed, equally numerous group on both sides.
+            reports = [receipts[i] for i in group]
+            terms = {(str(r.get("source") or "").upper(), _uid(r.get("user_id")), norm_ms(r.get("commission_time")))
+                     for r in reports}
+            wallet_ids = {str(rows[i].get("id") or "") for i in indices}
+            if len(wallet_ids) != len(indices) or "" in wallet_ids or len(terms) != 1:
+                continue
+        confirmed[group] = receipts[group[0]]
     credits = []
     for idx, (row, group) in enumerate(zip(rows, candidates, strict=True)):
-        rec = receipts[group[0]] if len(group) == 1 and uses[group[0]] == 1 else {}
+        rec = confirmed.get(group, {})
         if rec and str(rec.get("source") or "").upper() not in {"", "FUTURES"}:
             continue
         currency = row["currency"].strip().upper()
@@ -138,9 +158,31 @@ def _fee_fills(scopes):
             key = str(row.get("id") or row.get("trade_id") or "")
             ts = norm_ms(row.get("create_time_ms") or row.get("create_time"))
             if key and ts and fee > 0:
-                result.append(Fill(account, key, ts, str(row.get("role") or "").lower(), fee))
+                result.append(Fill(account, key, ts, str(row.get("role") or "").lower(), fee,
+                                   str(row.get("order_id") or "").strip(), str(row.get("contract") or "")))
         fills[account] = result
     return fills
+
+
+_RATE_STEP = Decimal("0.0001")
+_COMMISSION_UNIT = Decimal("0.0000000001")
+
+
+def _reported_rate(amount: Decimal, fee: Decimal) -> Decimal | None:
+    if amount > fee:
+        return None
+    # Gate's USDT partner report truncates commission to ten decimals. The
+    # first basis-point rate at or above the observed ratio must reproduce it.
+    rate = (amount / fee).quantize(_RATE_STEP, rounding=ROUND_CEILING)
+    exact = fee * rate
+    if amount != amount.quantize(_COMMISSION_UNIT):
+        return rate if amount == exact else None
+    if not amount <= exact < amount + _COMMISSION_UNIT:
+        return None
+    # A tiny fee can yield the same reported cash at multiple basis-point rates.
+    if rate < 1 and fee * (rate + _RATE_STEP) < amount + _COMMISSION_UNIT:
+        return None
+    return rate
 
 
 def _candidate_edges(credits, recipient, fills, uids):
@@ -158,14 +200,14 @@ def _candidate_edges(credits, recipient, fills, uids):
             # For a parent's receipt Gate may repeat the parent's UID for a child fill.
             if credit.receipt_uid not in (uids[recipient], uids[f.account]):
                 continue
-            rate = credit.amount / f.fee
-            if 0 < rate <= 1 and rate * 10000 == (rate * 10000).to_integral_value() and f.fee * rate == credit.amount:
+            rate = _reported_rate(credit.amount, f.fee)
+            if rate is not None:
                 candidates.append((f, rate))
         edges[credit] = candidates
     return edges
 
 
-def _supported_matches(edges, recipient):
+def _supported_candidates(edges, recipient):
     # Establish a rate from distinct own-account fees with one possible fill and one
     # possible receipt at that rate. A candidate child never trains its own rate.
     anchor_uses = Counter((f, rate) for candidates in edges.values() for f, rate in candidates)
@@ -178,8 +220,7 @@ def _supported_matches(edges, recipient):
             earliest = anchors[f.role, rate].get(f.fee, credit.receipt_time)
             anchors[f.role, rate][f.fee] = min(earliest, credit.receipt_time)
     established = {key: sorted(fees.values())[1] for key, fees in anchors.items() if len(fees) >= 2}
-    proposals = {}
-    uses = Counter()
+    supported = {}
     for credit, candidates in edges.items():
         qualifying = []
         for f, rate in candidates:
@@ -189,12 +230,48 @@ def _supported_matches(edges, recipient):
                     f.account == recipient or established[role, rate] < f.time
             ) for role in roles):
                 qualifying.append((f, rate))
-                uses[f] += 1
-        if len(qualifying) == 1 and qualifying[0][0].role in ("maker", "taker"):
-            proposals[credit] = qualifying[0]
-    # Ambiguity on either side prevents attribution. Keep even the multi-candidate
-    # receipts in the reverse check, so iteration order cannot free up a shared fill.
-    return {c: (f, rate) for c, (f, rate) in proposals.items() if uses[f] == 1}
+        supported[credit] = qualifying
+    return supported
+
+
+@dataclass(frozen=True)
+class OrderRebateGroup:
+    order: str
+    role: str
+    fills: frozenset[str]
+    possible_fills: frozenset[str]
+    credits: tuple[Credit, ...]
+
+
+def _order_groups(edges, supported, reverse):
+    by_fills = defaultdict(list)
+    for credit, candidates in supported.items():
+        fills = frozenset(f for f, _ in candidates)
+        if len(fills) < 2 or any(f.account != credit.recipient for f in fills):
+            continue
+        first = next(iter(fills))
+        if not first.order or not first.contract or first.role not in ("maker", "taker"):
+            continue
+        if any((f.order, f.contract, f.role) != (first.order, first.contract, first.role) for f in fills):
+            continue
+        # An alternative raw fee at another order must not be silently discarded
+        # to manufacture an order-level proof.
+        if any((f.account, f.order, f.contract, f.role) != (first.account, first.order, first.contract, first.role)
+               for f, _ in edges[credit]):
+            continue
+        by_fills[fills].append(credit)
+    groups = []
+    for fills, credits in by_fills.items():
+        members = set(credits)
+        # Every receipt permits every fill in this order subset, and no other
+        # eligible receipt (even from another account) can claim any member.
+        if len(credits) != len(fills) or any(reverse[f] != members for f in fills):
+            continue
+        first = next(iter(fills))
+        possible_fills = frozenset(f.key for c in credits for f, _ in edges[c])
+        groups.append(OrderRebateGroup(first.order, first.role, frozenset(f.key for f in fills), possible_fills,
+                                       tuple(sorted(credits, key=lambda c: (c.time, c.wallet_index)))))
+    return groups
 
 
 def prepare_gate_family_rebate_context(store, account_ids):
@@ -205,11 +282,25 @@ def prepare_gate_family_rebate_context(store, account_ids):
     credits = {account: _wallet_credits(account, scope) for account, scope in scopes.items()}
     fills = _fee_fills(scopes)
     proposals = {}
+    all_edges, all_supported = {}, {}
+    reverse = defaultdict(set)
     for account, cash in credits.items():
         members = {account, *families.get(account, ())}
         nearby = [f for member in members for f in fills[member]]
         edges = _candidate_edges(cash, account, nearby, uids)
-        proposals.update(_supported_matches(edges, account))
+        supported = _supported_candidates(edges, account)
+        uses = Counter(f for candidates in supported.values() for f, _ in candidates)
+        for credit, candidates in supported.items():
+            for f, _ in candidates:
+                reverse[f].add(credit)
+            if len(candidates) == 1:
+                f, rate = candidates[0]
+                if uses[f] == 1 and f.role in ("maker", "taker"):
+                    proposals[credit] = (f, rate)
+        all_edges.update(edges)
+        all_supported.update(supported)
+    groups = _order_groups(all_edges, all_supported, reverse)
+    grouped = {credit for group in groups for credit in group.credits}
 
     # A directly corroborated own-wallet receipt has priority over remote claims.
     # Only one remaining receipt across the entire family may claim a source fill.
@@ -231,6 +322,8 @@ def prepare_gate_family_rebate_context(store, account_ids):
             contexts[member]["peer_receipts"] = {
                 (c.receipt_time, c.amount) for other in family - {member} for c in credits[other] if c.receipt_time
             }
+    for group in groups:
+        contexts[group.credits[0].recipient].setdefault("order_groups", []).append(group)
     for account, cash in credits.items():
         for c in cash:
             ctx = contexts[account]
@@ -239,14 +332,15 @@ def prepare_gate_family_rebate_context(store, account_ids):
             attributed = f is not None and claims[f] == 1 and (f.account == account or f not in local)
             if c.currency == "USDT":
                 ctx["cash"].append({"time_ms": c.time, "amount": c.amount,
+                                    "wallet_index": c.wallet_index,
                                     "own_fill": bool(attributed and f.account == account)})
             receipt = dict(recipient_account_id=account, recipient_label=ctx["recipient_label"],
                            amount=format(c.amount, "f"), currency=c.currency)
             if attributed:
                 contexts[f.account]["paired"][f.key] = dict(
                     rebate_usd=c.amount, ratio=rate, commission_time=c.time // 1000,
-                    role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched"},
+                    role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched", "time_ms": c.time},
                 )
-            else:
+            elif c not in grouped:
                 ctx["unassigned_rebate_receipts"].append({**receipt, "time_ms": c.time, "source_basis": "unknown"})
     return contexts

@@ -435,6 +435,8 @@ def _build_binance_closed_records(
             "taker_fee_usd": float(t_fee),
             "maker_rebate_usd": float(m_reb),
             "taker_rebate_usd": float(t_reb),
+            "maker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] == "maker")),
+            "taker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] != "maker")),
             "fee_bps": f2(bps, 2),
             "fee_asset": f_asset,
             "bnb_fee_qty": float(bnb_q),

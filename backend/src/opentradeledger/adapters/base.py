@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from opentradeledger.core.account_partition import AccountIdentityError
 from opentradeledger.core.position_lifecycle import align_exit_batch_net
 from opentradeledger.core.venue_health import is_transient_upstream_error
+from opentradeledger.core.venue_primitives import realized_trade_net
 from opentradeledger.security.vault import ExchangeCredentialRecord
 
 if TYPE_CHECKING:
@@ -503,7 +504,7 @@ class BaseExchangeAdapter(ABC):
             if k in comp_sums:
                 amt = round(float(comp_sums[k]), 2)
             elif k.endswith("_futures") or k == "manual_futures":
-                amt = round(sum(float(t["net_pnl_usd"]) for t in range_trades), 2)
+                amt = round(float(sum(realized_trade_net(t) for t in range_trades)), 2)
             else:
                 amt = 0.0
             if abs(amt) < 0.005 and not (k.endswith("_futures") or k == "manual_futures"):

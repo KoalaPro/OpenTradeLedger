@@ -33,6 +33,8 @@ from opentradeledger.adapters.okx.contracts import (
 )
 from opentradeledger.core.open_reductions import open_reduction_key, open_reduction_record
 from opentradeledger.core.position_batch_pnl import position_fill_accounting, reported_amount
+from opentradeledger.core.position_rebate_receipts import RebateWindow, cash_receipt, match_receipts, rebate_state, unique_cash
+from opentradeledger.core.position_lifecycle import dated_cash
 from opentradeledger.core.venue_primitives import USD_CASH_ASSETS, sum_fees
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError, assert_readonly_request
 
@@ -579,12 +581,8 @@ class OkxReadOnlyClient:
         gross_fee_sum = sum(max(0.0, -(finite_number(f.get("fee")) or 0.0)) for f in fills)
         if gross_fee_sum <= 0:
             gross_fee_sum = sum(max(0.0, -(finite_number(p.get("fee")) or 0.0)) for p in positions_history)
-        embedded_bills = okx_fill_credit_ids(fills)
-        rebate_sum = sum(
-            max(0.0, float(b.get("balChg") or b.get("pnl") or 0.0))
-            for b in bills
-            if is_okx_trading_rebate(b) and str(b.get("billId") or "") not in embedded_bills
-        )
+        rebate_sum = sum(float(c.amount) for c in okx_rebate_receipts(bills, fills)
+                         if c.symbol and c.currency in USD_CASH_ASSETS)
         observed_rebate_ratio = (
             min(0.95, rebate_sum / gross_fee_sum) if gross_fee_sum > 0 and rebate_sum > 0 else 0.0
         )
@@ -630,6 +628,29 @@ def is_okx_trading_rebate(b: dict[str, Any]) -> bool:
         (b_type == "15" and sub_type == "173")
         or "rebate" in sub_type
         or "commission" in sub_type
+    )
+
+
+def okx_rebate_receipts(bills, fills):
+    embedded = okx_fill_credit_ids(fills)
+    rows = []
+    for bill in bills:
+        if not is_okx_trading_rebate(bill) or str(bill.get("billId") or "") in embedded:
+            continue
+        symbol = str(bill.get("instId") or "").upper()
+        # Old linear swap archives omitted the bill currency.
+        parts = symbol.split("-")
+        currency = bill.get("ccy") or (parts[1] if len(parts) == 3 and parts[1] in {"USDT", "USDC"} else "")
+        rows.append(cash_receipt(bill.get("billId"), symbol, bill.get("ordId"), currency,
+                                 bill.get("balChg"), bill.get("ts")))
+    return unique_cash(rows)
+
+
+def okx_funding_rebate_receipts(bills, excluded):
+    return unique_cash(
+        cash_receipt(b.get("billId"), "", "", b.get("ccy"), b.get("balChg"), b.get("ts"))
+        for b in bills if str(b.get("type")) in {"68", "173", "299", "300"}
+        and str(b.get("billId")) not in excluded
     )
 
 
@@ -807,18 +828,6 @@ def normalize_okx_closed_trades(
         fill_key(f) if f.get("tradeId") or f.get("billId") else index: f
         for index, f in enumerate(fills)
     }.values())
-    rebate_bills_by_inst: dict[str, list[dict[str, Any]]] = {}
-    consumed_bill_ids = okx_fill_credit_ids(fills)
-    for idx, b in enumerate(bills or []):
-        if not is_okx_trading_rebate(b):
-            continue
-        amt = max(0.0, float(b.get("balChg") or b.get("pnl") or 0.0))
-        if amt <= 0:
-            continue
-        inst = str(b.get("instId") or "").upper()
-        bid = str(b.get("billId") or f"idx_{idx}")
-        rebate_bills_by_inst.setdefault(inst, []).append({**b, "_bid": bid, "_amt": amt})
-
     records: list[dict[str, Any]] = []
     # Deduplicate intermediate partial snapshots superseded by a newer cumulative update of the same (instId, posId, cTime)
     dedup_pos_groups: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
@@ -862,7 +871,17 @@ def normalize_okx_closed_trades(
         key=lambda p: (int(p.get("uTime") or 0), int(p.get("cTime") or 0)),
     )
 
-    for pos, inst_fills in zip(sorted_positions, _match_position_fills(sorted_positions, fills)):
+    position_fills = _match_position_fills(sorted_positions, fills)
+    windows = []
+    for pos, rows in zip(sorted_positions, position_fills, strict=True):
+        direction = str(pos.get("direction") or pos.get("posSide") or "long").upper()
+        entry_side = "sell" if "SHORT" in direction else "buy"
+        entries = {str(f["ordId"]) for f in rows if f.get("ordId") and str(f.get("side")).lower() == entry_side}
+        exits = {str(f["ordId"]) for f in rows if f.get("ordId") and str(f.get("side")).lower() != entry_side}
+        windows.append(RebateWindow(str(pos.get("instId") or "").upper(), int(pos.get("cTime") or 0),
+                                    int(pos.get("_last_exit_ms") or pos.get("uTime") or 0), entries, exits))
+    receipts = match_receipts(windows, okx_rebate_receipts(bills or [], fills))
+    for index, (pos, inst_fills) in enumerate(zip(sorted_positions, position_fills, strict=True)):
         inst = str(pos.get("instId") or "").upper()
         if not inst:
             continue
@@ -939,34 +958,32 @@ def normalize_okx_closed_trades(
             total_fee = sum_fees((total_fee, max(0.0, -remainder)))
             embedded_rebate = sum_fees((embedded_rebate, max(0.0, remainder)))
 
-        matched_reb_amt = 0.0
-        settled_ts = 0
-        for rb in rebate_bills_by_inst.get(inst, []):
-            if rb["_bid"] in consumed_bill_ids:
-                continue
-            bts = int(rb.get("ts") or 0)
-            if open_ms - 5_000 <= bts <= close_ms + 86_400_000:
-                consumed_bill_ids.add(rb["_bid"])
-                matched_reb_amt = sum_fees((matched_reb_amt, float(rb["_amt"])))
-                settled_ts = max(settled_ts, bts)
-
+        matched = receipts[index]
+        matched_reb_amt = sum_fees(c.amount for c, _ in matched)
         leg_fees_known = all(leg["fee_known"] for leg in legs)
         total_fee_known = position_fee is not None or leg_fees_known
-        estimated_rebate = total_fee * max(0.0, min(1.0, rebate_ratio)) if total_fee_known else 0.0
-        external_rebate = matched_reb_amt or estimated_rebate
-        ratio = external_rebate / total_fee if total_fee else 0.0
-        for leg in legs:
+        estimate_ratio = max(0.0, min(1.0, rebate_ratio)) if total_fee_known and not matched else 0.0
+        estimated_rebate = total_fee * estimate_ratio
+        external_rebate = sum_fees((matched_reb_amt, estimated_rebate))
+        for leg, name in zip(legs, ("entry", "exit"), strict=True):
             paid = leg["gross_fee_usd"]
-            rebate = leg["fill_rebate_usd"] + paid * ratio
-            leg["rebate_usd"] = rebate
-            leg["net_fee_usd"] = sum_fees((paid, -rebate))
-            leg["rebate_pct"] = round(rebate / paid * 100, 2) if paid else 0.0
-            leg["rebate_status"] = ("PENDING" if paid * ratio and not matched_reb_amt
-                                    else "SETTLED" if rebate else "NONE")
-            credited_at = settled_ts if matched_reb_amt and paid else leg["time_ms"]
-            leg["settled_at"] = _fmt_bj_ms(credited_at) if leg["rebate_status"] == "SETTLED" else ""
+            cash = [c for c, leg_name in matched if leg_name == name]
+            settled = sum_fees((leg["fill_rebate_usd"], *(c.amount for c in cash)))
+            pending = paid * estimate_ratio
+            rebate = sum_fees((settled, pending))
+            leg.update(rebate_usd=rebate, settled_rebate_usd=settled, pending_rebate_usd=pending,
+                       net_fee_usd=sum_fees((paid, -rebate)), rebate_pct=round(rebate / paid * 100, 2) if paid else 0.0,
+                       rebate_status=rebate_state(settled, pending))
+            credited_at = max((c.time for c in cash), default=leg["time_ms"])
+            leg["settled_at"] = _fmt_bj_ms(credited_at) if settled else ""
+            # Embedded credits are observed per role. An order-level cash bill
+            # can be counted at a single-role leg without guessing a role split.
             for sample in leg["role_samples"].values():
-                sample["net"] = sample["paid"] * (1 - ratio) - sample["credit"]
+                sample["net"] = sample["paid"] - sample["credit"]
+            if len([v for v in leg["role_samples"].values() if v["notional"]]) == 1:
+                for sample in leg["role_samples"].values():
+                    if sample["notional"]:
+                        sample["net"] -= sum_fees(c.amount for c in cash)
 
         gross_pnl = pos_usd("pnl")
         funding_pnl = pos_usd("fundingFee")
@@ -979,8 +996,8 @@ def normalize_okx_closed_trades(
         # The UI's pre-rebate book amount plus all rebates must bridge to net.
         book_pnl = realized - embedded_rebate if net_pnl_known else 0.0
         net_pnl = realized + external_rebate if net_pnl_known else 0.0
-        rebate_status = ("PENDING" if external_rebate and not matched_reb_amt
-                         else "SETTLED" if total_rebate else "NONE")
+        settled_rebate = sum_fees((embedded_rebate, matched_reb_amt))
+        rebate_status = rebate_state(settled_rebate, estimated_rebate)
 
         fill_inputs, multiplier, linear = _okx_fill_inputs(inst_fills, inst, side, spec, settlement, okb_usd_price)
         partial_replay = bool(
@@ -1014,9 +1031,12 @@ def normalize_okx_closed_trades(
                 b_leg = build_fill_leg(g_fills, spec, inst, b_ts, b_px, okb_usd_price)
                 b_leg["fee_known"] &= exit_covered
                 b_paid = float(b_leg["gross_fee_usd"])
-                b_reb = float(b_leg["fill_rebate_usd"]) + b_paid * ratio
-                b_net_f = sum_fees((b_paid, -b_reb))
                 order_id = str(g_fills[0].get("ordId") or g_fills[0].get("clOrdId") or "")
+                b_settled = sum_fees((b_leg["fill_rebate_usd"], *(c.amount for c, leg in matched
+                                                                  if leg == "exit" and c.order == order_id)))
+                b_pending = b_paid * estimate_ratio
+                b_reb = sum_fees((b_settled, b_pending))
+                b_net_f = sum_fees((b_paid, -b_reb))
                 b_gpnl = order_pnl.get(order_id) if exit_covered else None
                 okx_exit_batches.append(
                     {
@@ -1035,7 +1055,8 @@ def normalize_okx_closed_trades(
                         "gross_fee_usd": b_paid,
                         "discount_saved_usd": float(b_leg["discount_saved_usd"]),
                         "discount_asset": b_leg["discount_asset"],
-                        "rebate_usd": b_reb,
+                        "settled_rebate_usd": b_settled, "pending_rebate_usd": b_pending,
+                        "rebate_status": rebate_state(b_settled, b_pending), "rebate_usd": b_reb,
                         "net_fee_usd": b_net_f,
                         "gross_pnl_usd": round(float(b_gpnl), 4) if b_gpnl is not None else None,
                         "net_pnl_usd": round(float(b_gpnl) - b_net_f, 4) if b_gpnl is not None and b_leg["fee_known"] else None,
@@ -1061,7 +1082,7 @@ def normalize_okx_closed_trades(
                 "side": side,
                 "qty": qty,
                 "contract_count": contracts,
-                "realized_pnl_usd": round(realized or 0.0, 4),
+                "realized_pnl_usd": realized or 0.0,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(gross_pnl or 0.0, 4),
@@ -1071,12 +1092,21 @@ def normalize_okx_closed_trades(
                 # Only the position's settlement date is evidenced when retained
                 # fills cannot allocate its native fee/net across days.
                 **({"statement_net_by_day": {}} if net_pnl_known and not leg_fees_known else {}),
-                "book_pnl_usd": round(book_pnl, 4),
+                "book_pnl_usd": book_pnl,
                 "total_fee_usd": total_fee,
                 "total_rebate_usd": total_rebate,
+                "settled_rebate_usd": settled_rebate,
+                "pending_rebate_usd": estimated_rebate,
+                "realized_net_pnl_usd": sum_fees((realized, matched_reb_amt)) if net_pnl_known else 0.0,
+                "rebates_by_day": dated_cash([(c.time, c.amount) for c, _ in matched]),
+                "_settled_rebate_bills": {c.id: leg for c, leg in matched},
+                "_embedded_rebate_legs": {
+                    "entry": entry["fill_rebate_usd"], "exit": exit_leg["fill_rebate_usd"],
+                    "": sum_fees((embedded_rebate, -entry["fill_rebate_usd"], -exit_leg["fill_rebate_usd"])),
+                },
                 "total_discount_saved_usd": sum_fees(leg["discount_saved_usd"] for leg in legs),
                 "net_fee_usd": sum_fees((total_fee, -total_rebate)),
-                "net_pnl_usd": round(net_pnl, 4),
+                "net_pnl_usd": net_pnl,
                 "rebate_status": rebate_status,
                 "is_partial_close": is_partial,
                 "entry_leg": entry,

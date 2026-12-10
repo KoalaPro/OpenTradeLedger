@@ -494,7 +494,110 @@ describe('Position lifecycle detail', () => {
     expect(screen.getByTestId('trade-settlement').textContent).toContain('含预估返佣的净盈亏')
     rerender(page([trade]))
     expect(screen.queryByRole('region', { name: '返佣收款明细' })).toBeNull()
-    expect(screen.getByText('尚无可核对的返佣记录。')).toBeTruthy()
+    expect(screen.getByText('本单未计入返佣。')).toBeTruthy()
+    expect(screen.queryByText('含返佣净盈亏')).toBeNull()
+    expect(screen.getByTestId('trade-settlement').textContent).not.toContain('计入本单的返佣')
+    for (const id of ['entry-leg-fee-card', 'exit-leg-fee-card']) {
+      expect(screen.getByTestId(id).textContent).not.toContain('返佣')
+    }
+  })
+
+  it('groups receipts by account and currency, preserving native precision and order-level evidence', () => {
+    const credit = { source_basis: 'order_matched' as const, recipient_account_id: 'fixture-alpha',
+      recipient_label: '测试账户甲', currency: 'USDT', leg: 'entry' as const, order_id: 'grouped', time_ms: first.time_ms }
+    const row: ClosedTrade = { ...trade, total_rebate_usd: 1, rebate_status: 'SETTLED',
+      rebate_attributions: [
+        ...Array.from({ length: 7 }, (_, i) => ({ ...credit, amount: i ? '0.1' : '0.10000000000000000001' })),
+        { ...credit, currency: 'USDC', amount: '0.12' },
+        { ...credit, recipient_account_id: 'fixture-beta', recipient_label: '测试账户乙', amount: '0.18' },
+      ],
+      entry_leg: { ...leg, rebate_usd: 0.7, net_fee_usd: 0.3 },
+      position_events: [{ ...first, order_id: 'grouped' }, { ...add, order_id: 'grouped', time_ms: first.time_ms + 2 }, reduce, close],
+    }
+    render(page([row]))
+    const evidence = within(screen.getByRole('region', { name: '返佣收款明细' }))
+    const total = evidence.getByText('0.70000000000000000001 USDT')
+    const group = within(total.closest('li')!)
+    expect(group.getAllByText('测试账户甲')).toHaveLength(1)
+    expect(group.getAllByText('按到账合计唯一匹配本单，未区分各笔成交。')).toHaveLength(1)
+    const details = group.getByText('7 条明细').closest('details')!
+    expect(details.open).toBe(false)
+    fireEvent.click(group.getByText('7 条明细'))
+    expect(details.open).toBe(true)
+    expect(within(details).getAllByRole('listitem')).toHaveLength(7)
+    expect(within(details).getByText('0.10000000000000000001 USDT').closest('.sensitive')).toBeTruthy()
+    expect(within(details).getAllByText(/到账时间/)).toHaveLength(7)
+    expect(details.textContent).toContain('进场')
+    expect(within(details).getAllByText('grouped').every(el => el.closest('.sensitive'))).toBe(true)
+    expect(details.textContent).toContain('(UTC+8)')
+    expect(evidence.getAllByText('测试账户甲')).toHaveLength(2)
+    expect(evidence.getByText('测试账户乙')).toBeTruthy()
+    const timeline = within(screen.getByRole('list', { name: '持仓时间线' }))
+    const entry = timeline.getAllByRole('listitem')[0]
+    expect(entry.textContent).toContain('返佣仅确认到订单合计')
+    expect(entry.textContent).not.toContain('返佣 +0.7000')
+  })
+
+  it.each([
+    ['fee_offset', 'MEXC', '手续费抵扣', '手续费抵扣后净盈亏', '直接抵扣本单手续费'],
+    ['account_allocation', 'Bitget', '分摊返佣', '含分摊返佣的净盈亏', '按手续费比例分摊'],
+    ['estimate', 'EasiCoin', '预估返佣', '含预估返佣的净盈亏', '尚无到账凭证'],
+  ] as const)('renders %s according to evidence from %s', (basis, venue, amountLabel, netLabel, hint) => {
+    const pending = basis === 'estimate'
+    const row: ClosedTrade = { ...trade, rebate_basis: basis, venue_name: venue, venue_id: venue.toLowerCase(),
+      total_rebate_usd: 0.32, rebate_status: pending ? 'PENDING' : 'SETTLED',
+      pending_rebate_usd: pending ? 0.32 : 0, settled_rebate_usd: pending ? 0 : 0.32,
+      entry_leg: { ...leg, rebate_usd: 0.32, rebate_pct: 80 },
+      rebate_attributions: [{ source_basis: 'unknown', amount: '0.32', currency: 'USD' }],
+    }
+    render(page([row]))
+    const section = screen.getByRole('region', { name: amountLabel })
+    expect(section.textContent).toContain(hint)
+    expect(section.querySelector('details')).toBeNull()
+    expect(section.textContent).not.toContain('收款账户未确认')
+    expect(screen.getByTestId('entry-leg-fee-card').textContent).toContain(amountLabel)
+    expect(screen.getByTestId('trade-settlement').textContent).toContain(netLabel)
+    if (basis === 'account_allocation') expect(within(section).getByText('Bitget').closest('.sensitive')).toBeTruthy()
+  })
+
+  it('keeps allocated cash distinct from an independently evidenced maker credit in the same trade', () => {
+    const row: ClosedTrade = { ...trade, venue_name: 'HTX', total_rebate_usd: 0.34,
+      settled_rebate_usd: 0.34, account_allocated_rebate_usd: 0.22, rebate_status: 'SETTLED',
+      rebate_attributions: [{ recipient_account_id: 'htx', recipient_label: '测试账户',
+        source_basis: 'receipt', amount: '0.12', currency: 'USDT' }] }
+    render(page([row]))
+    const section = within(screen.getByRole('region', { name: '返佣收款明细' }))
+    expect(section.getByText('+0.2200 U')).toBeTruthy()
+    expect(section.getByText('0.12 USDT')).toBeTruthy()
+    expect(section.queryByText('+0.3400 U')).toBeNull()
+    expect(screen.getByTestId('trade-settlement').textContent).toContain('含分摊返佣的净盈亏')
+  })
+
+  it('sorts and counts wins on settled PnL when an estimate would change the result', async () => {
+    const pending: ClosedTrade = { ...trade, trade_id: 'estimated', book_pnl_usd: -0.3,
+      net_pnl_usd: 2, realized_net_pnl_usd: -0.3, rebate_basis: 'estimate', rebate_status: 'PENDING',
+      total_rebate_usd: 2.3, pending_rebate_usd: 2.3, settled_rebate_usd: 0, total_fee_usd: 4, net_fee_usd: 1.7 }
+    const booked: ClosedTrade = { ...trade, trade_id: 'booked', realized_net_pnl_usd: 1, net_pnl_usd: 1 }
+    const data = [pending, booked]
+    const view = render(page(data))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), { target: { value: 'PNL_DESC' } })
+    const rows = screen.getAllByTestId(/^trade-row-/)
+    expect(rows.map(row => row.dataset.testid)).toEqual(['trade-row-booked', 'trade-row-estimated'])
+    expect(rows[1].textContent).toContain('-0.30预计 +2.00')
+    expect(rows[1].textContent).toContain('净 -4.00 U')
+    view.unmount()
+    const request = vi.spyOn(api, 'getDashboard').mockResolvedValue(makeBaseDashboard(data))
+    try {
+      render(<TradeDrilldownDrawer open venueId="okx" symbol="ETH_USDT" rangeKey="all"
+        onClose={() => {}} onOpenInTrades={() => {}} />)
+      const scope = within(await screen.findByRole('region', { name: '预估返佣' }))
+      expect(scope.getByText('+2.3000 U')).toBeTruthy()
+      const drawer = within(screen.getByRole('dialog'))
+      expect(drawer.getByText(/胜率.*50.0%/)).toBeTruthy()
+      expect(drawer.getByText('+0.70 U')).toBeTruthy()
+      expect(drawer.getByText('+3.00 U')).toBeTruthy()
+      expect(drawer.getByText('返佣与抵扣合计').parentElement?.textContent).toContain('0.00 U')
+    } finally { request.mockRestore() }
   })
 
   it('shows direct exchange evidence in the expanded symbol drawer', async () => {
@@ -603,8 +706,8 @@ describe('Position lifecycle detail', () => {
       gross_fee_usd: 0.3, rebate_usd: 0.05, net_fee_usd: 0.25, gross_pnl_usd: 20, net_pnl_usd: 19.4 }
     const view = render(page([{ ...trade, position_events: split, exit_batches: [batch] }]))
     const rows = screen.getAllByRole('listitem')
-    expect(rows[1].textContent).toContain('返 +0.0100 U (10%) · 净 -0.0900 U')
-    expect(rows[2].textContent).toContain('预估返 +0.0400 U (20%) · 净 -0.1600 U')
+    expect(rows[1].textContent).toContain('返佣 +0.0100 U (10%) · 净 -0.0900 U')
+    expect(rows[2].textContent).toContain('返佣（含预估） +0.0400 U (20%) · 净 -0.1600 U')
     view.unmount()
     render(page([{ ...trade, position_events: split.map(ev => ({ ...ev, rebate_usd: undefined, net_fee_usd: undefined })), exit_batches: [batch] }]))
     expect(screen.getAllByRole('listitem')[1].textContent).toContain('返佣未知 · 净 未知')

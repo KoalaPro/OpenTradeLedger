@@ -22,6 +22,7 @@ import httpx
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
+from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 
 from opentradeledger.security.readonly_guard import assert_readonly_request
@@ -769,22 +770,22 @@ def normalize_htx_closed_trades(
 ) -> list[dict[str, Any]]:
     """Reconstructs closed USDT-M swap trades on HTX from `swap_cross_matchresults` & `swap_financial_record`."""
     funding_by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    rebates_by_account: dict[str, float] = {}
+    rebate_rows_by_account: dict[str, list[dict[str, Any]]] = {}
     consumed_fund: set[str] = set()
     for rec in financials or []:
         if not isinstance(rec, dict):
             continue
-        tp = int(rec.get("type") or 0)
-        amt = float(rec.get("amount") or 0.0)
-        ts = int(rec.get("ts") or 0)
-        sym = normalize_htx_symbol(str(rec.get("contract_code") or ""))
-        # Official HTX financial_record types: 30/31 = funding fee; 29 = fee rebate (9/10 are delivery settlement, NOT rebates!)
-        if tp in {30, 31} and sym:
-            fid = htx_financial_key(rec)
-            funding_by_sym.setdefault((sym, _margin_account(rec)), []).append({"_id": fid, "ts": ts, "amt": amt})
-        elif tp == 29 and amt > 0:
-            account = _margin_account(rec)
-            rebates_by_account[account] = sum_fees((rebates_by_account.get(account, 0.0), amt))
+        # HTX financial_record types 30/31 are funding, 29 is a fee rebate.
+        kind = str(rec.get("type") or "")
+        if kind == "29":
+            rebate_rows_by_account.setdefault(_margin_account(rec), []).append(rec)
+        elif kind in {"30", "31"}:
+            sym = normalize_htx_symbol(str(rec.get("contract_code") or ""))
+            if sym:
+                fid = htx_financial_key(rec)
+                funding_by_sym.setdefault((sym, _margin_account(rec)), []).append({
+                    "_id": fid, "ts": int(rec.get("ts") or 0), "amt": float(rec.get("amount") or 0.0),
+                })
 
     dedup_matches: dict[str, dict[str, Any]] = {}
     for idx_m, m_row in enumerate(matches):
@@ -803,7 +804,9 @@ def normalize_htx_closed_trades(
         paid = max(0.0, -(usd_fee(row.get("trade_fee"), row.get("fee_asset") or "USDT") or 0.0))
         paid_by_account.setdefault(_margin_account(row), []).append(paid)
     rebate_ratios = {}
-    for account, rebate in rebates_by_account.items():
+    for account, rows in rebate_rows_by_account.items():
+        receipts = snapshot_rebate_receipts("htx", {"financials": rows})
+        rebate = sum_fees(float(r.amount) for r in receipts if r.currency in {"USDT", "USD", "USDC"})
         paid = sum_fees(paid_by_account.get(account, []))
         if paid > 0:
             rebate_ratios[account] = min(0.95, rebate / paid)
@@ -833,6 +836,7 @@ def normalize_htx_closed_trades(
         ex_fee: float,
         en_reb: float,
         ex_reb: float,
+        has_native_credit: bool,
         en_known: bool,
         ex_known: bool,
         entry_history_complete: bool,
@@ -859,9 +863,9 @@ def normalize_htx_closed_trades(
 
         total_fee = sum_fees((en_fee, ex_fee))
         total_rebate = sum_fees((en_reb, ex_reb))
+        allocated = sum_fees((en_fee * rebate_ratios.get(account, 0.0), ex_fee * rebate_ratios.get(account, 0.0)))
         book_pnl = round(offset_pl - total_fee + funding_pnl, 6)
         net_pnl = round(book_pnl + total_rebate, 6)
-        settled_str = _fmt_bj_ms(close_ms) if total_rebate > 0 else ""
         en_maker = en_makers and not en_takers
         ex_maker = ex_makers and not ex_takers
         en_mode = "MIXED" if (en_makers and en_takers) else ("LIMIT_MAKER" if en_makers else "MARKET_TAKER")
@@ -899,7 +903,9 @@ def normalize_htx_closed_trades(
                 "total_discount_saved_usd": 0.0,
                 "net_fee_usd": sum_fees((total_fee, -total_rebate)),
                 "net_pnl_usd": round(net_pnl, 4),
-                "rebate_status": "SETTLED",
+                **({"account_allocated_rebate_usd": allocated} if allocated > 0 else {}),
+                **({"rebate_basis": "account_allocation"} if allocated > 0 and not has_native_credit else {}),
+                "rebate_status": "SETTLED" if total_rebate > 0 else "NONE",
                 "is_partial_close": is_partial,
                 "entry_leg": {
                     "role": ("MAKER" if en_maker else "TAKER") if en_known else "UNKNOWN",
@@ -915,8 +921,8 @@ def normalize_htx_closed_trades(
                     "rebate_usd": en_reb,
                     "rebate_pct": round((en_reb / en_fee) * 100.0, 2) if en_fee > 0 else (100.0 if en_reb > 0 else 0.0),
                     "net_fee_usd": sum_fees((en_fee, -en_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_status": "SETTLED" if en_reb else "NONE",
+                    "settled_at": "",
                 },
                 "exit_leg": {
                     "role": "MAKER" if ex_maker else "TAKER",
@@ -932,8 +938,8 @@ def normalize_htx_closed_trades(
                     "rebate_usd": ex_reb,
                     "rebate_pct": round((ex_reb / ex_fee) * 100.0, 2) if ex_fee > 0 else (100.0 if ex_reb > 0 else 0.0),
                     "net_fee_usd": sum_fees((ex_fee, -ex_reb)),
-                    "rebate_status": "SETTLED",
-                    "settled_at": settled_str,
+                    "rebate_status": "SETTLED" if ex_reb else "NONE",
+                    "settled_at": "",
                 },
                 "exit_batches": list(exit_batches or []),
             }
@@ -1028,6 +1034,7 @@ def normalize_htx_closed_trades(
             ex_fee=ex_fee,
             en_reb=en_reb,
             ex_reb=ex_reb,
+            has_native_credit=bool(lot["rebate"] or any(x["maker_rebate"] for x in exits)),
             en_known=lot["entry_fees_known"],
             entry_history_complete=lot["entry_history_complete"],
             ex_known=all(x["fee_known"] for x in exits),
@@ -1163,6 +1170,7 @@ def normalize_htx_closed_trades(
                 ex_fee=fee_paid,
                 en_reb=0.0,
                 ex_reb=maker_rebate + (fee_paid * rebate_ratios.get(account, 0.0)),
+                has_native_credit=bool(maker_rebate),
                 en_known=False,
                 entry_history_complete=False,
                 ex_known=charged is not None,

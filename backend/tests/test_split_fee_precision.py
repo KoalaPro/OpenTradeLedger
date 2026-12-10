@@ -76,3 +76,19 @@ def test_aggregating_decimal_charges_introduces_no_binary_digits(tmp_path, venue
     assert [b['gross_fee_usd'] for b in trade['exit_batches']] == [.1, .2]
     assert trade['exit_leg']['gross_fee_usd'] == .3
     assert trade['total_fee_usd'] == .6
+
+
+@pytest.mark.parametrize("dominant", ["maker", "taker"])
+def test_mixed_leg_keeps_reported_zero_for_role_with_free_fills(dominant):
+    from opentradeledger.core.venue_primitives import normalize_internal_leg_to_public
+
+    paid = "maker" if dominant == "taker" else "taker"
+    leg = normalize_internal_leg_to_public({
+        "mode": "MIXED", "notional_usd": 300, "gross_fee_usd": 0.51, "rebate_usd": 0.21,
+        f"{dominant}_notional_usd": 200, f"{paid}_notional_usd": 100,
+        f"{dominant}_fee_usd": 0, f"{paid}_fee_usd": 0.51,
+        f"{dominant}_rebate_usd": 0, f"{paid}_rebate_usd": 0.21,
+    }, 0)
+    assert leg[f"{dominant}_fee_usd"] == leg[f"{dominant}_rebate_usd"] == 0
+    assert leg["maker_fee_usd"] + leg["taker_fee_usd"] == leg["gross_fee_usd"]
+    assert leg["maker_rebate_usd"] + leg["taker_rebate_usd"] == leg["rebate_usd"]

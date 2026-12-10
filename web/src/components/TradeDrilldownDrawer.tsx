@@ -6,6 +6,7 @@ import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
+import { sumAmounts } from '../lib/positionEvents'
 import { formatExecutionFee } from '../lib/executionFee'
 import { fmtContractQty, fmtLegRate, fmtDuration, fmtPositionRoi, fmtPrice, pnlTone } from '../lib/format'
 import type { ClosedTrade, OpenPosition, TradeLegFee } from '../lib/types'
@@ -13,7 +14,8 @@ import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
 import { isScaleOutTrade, PartialSettlement, PositionTimeline } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
-import { TradeRebateDetails } from './TradeRebateDetails'
+import { hasPendingRebate, realizedNetFee, realizedTradeNet, rebateAmountLabel, settledTradeRebate, tradeNetLabel } from '../lib/tradeRebate'
+import { SettlementRebateRows, TradeRebateDetails } from './TradeRebateDetails'
 
 interface TradeDrilldownDrawerProps {
   venueId: string
@@ -41,10 +43,12 @@ function modeText(code: string, t: (k: MessageKey) => string): string {
 function CompactLegRow({
   title,
   netLabel,
+  rebateBasis,
   leg,
 }: {
   title: string
   netLabel: string
+  rebateBasis?: ClosedTrade['rebate_basis']
   leg: TradeLegFee
 }) {
   const { locale, t } = useI18n()
@@ -76,25 +80,25 @@ function CompactLegRow({
             {feeUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -leg.gross_fee_usd, 3)}
           </div>
         </div>
-        <div>
-          <div className="text-[var(--fg-3)]">{t(leg.rebate_status === 'PENDING' ? 'rebate_estimated' : 'leg_rebate_disc')}</div>
-          <div className={`font-semibold sensitive ${!feeUnknown && leg.rebate_usd > 0 ? 'txt-pos' : 'text-[var(--fg-3)]'}`}>
-            {feeUnknown
-              ? '—'
-              : leg.rebate_usd > 0
-                ? `${formatExecutionFee(cur, leg.rebate_usd, 3)}${leg.gross_fee_usd > 0 ? ` (${leg.rebate_pct.toFixed(0)}%)` : ''}`
-                : leg.gross_fee_usd === 0 ? t('leg_zero_fee') : cur.money(0, 3)}
+        {!feeUnknown && (leg.rebate_usd > 0 || leg.discount_saved_usd > 0) && (
+          <div>
+            {leg.rebate_usd > 0 && <>
+              <div className="text-[var(--fg-3)]">{t(rebateAmountLabel(rebateBasis, leg.rebate_status === 'PENDING'))}</div>
+              <div className="font-semibold sensitive txt-pos">
+                {formatExecutionFee(cur, leg.rebate_usd, 3)}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
+              </div>
+            </>}
+            {leg.discount_saved_usd > 0 && (
+              <div className="txt-pos mt-0.5 sensitive">
+                {locale === 'en'
+                  ? `Pre-disc ${formatExecutionFee(cur, leg.discount_saved_usd, 3)}`
+                  : `抵扣已省 ${formatExecutionFee(cur, leg.discount_saved_usd, 3)}`}
+              </div>
+            )}
           </div>
-          {!feeUnknown && leg.discount_saved_usd > 0 && (
-            <div className="txt-pos mt-0.5 sensitive">
-              {locale === 'en'
-                ? `Pre-disc ${formatExecutionFee(cur, leg.discount_saved_usd, 3)}`
-                : `抵扣已省 ${formatExecutionFee(cur, leg.discount_saved_usd, 3)}`}
-            </div>
-          )}
-        </div>
+        )}
         <div className="text-right">
-          <div className="text-[var(--fg-3)]">{netLabel}</div>
+          <div className="text-[var(--fg-3)]">{leg.rebate_usd > 0 && (leg.rebate_status === 'PENDING' || rebateBasis === 'estimate') && (locale === 'en' ? 'Est. ' : '预计')}{netLabel}</div>
           <div className={`font-semibold sensitive ${feeUnknown ? 'text-[var(--fg-3)]' : ''}`}>
             {feeUnknown ? '—' : formatExecutionFee(cur, -leg.net_fee_usd, 3)}
           </div>
@@ -209,12 +213,14 @@ export function TradeDrilldownDrawer({
   if (!shouldRender) return null
 
   const isClosingVisual = !open || closing
-  const netsKnown = trades.every(tr => tr.net_pnl_known !== false)
-  const totalNet = trades.reduce((a, b) => a + b.net_pnl_usd, 0)
+  const realized = trades.map(realizedTradeNet)
+  const totalNet = sumAmounts(realized)
   const feesKnown = trades.every(tr => tr.total_fee_known !== false)
-  const totalFee = trades.reduce((a, b) => a + b.total_fee_usd, 0)
-  const totalReb = trades.reduce((a, b) => a + b.total_rebate_usd + b.total_discount_saved_usd, 0)
-  const wins = trades.filter(tr => tr.net_pnl_usd > 0).length
+  const totalFee = trades.reduce((sum, tr) => sum + tr.total_fee_usd, 0)
+  const includesEstimates = trades.some(hasPendingRebate)
+  const estimatedNet = sumAmounts(trades.map(tr => tr.net_pnl_known === false ? null : tr.net_pnl_usd))
+  const totalRelief = sumAmounts(trades.flatMap(tr => [settledTradeRebate(tr), tr.total_discount_saved_usd]))
+  const wins = realized.filter(net => net != null && net > 0).length
   const winRate = trades.length ? (wins / trades.length) * 100 : 0
 
   const drawerNode = (
@@ -244,7 +250,7 @@ export function TradeDrilldownDrawer({
             {trades.length > 0 && (
               <div className="text-[12px] text-[var(--fg-3)] mt-0.5 truncate">
                 {trades.length} {locale === 'en' ? 'trades' : '笔交割'} · {t('kpi_winrate')}{' '}
-                {netsKnown ? `${winRate.toFixed(1)}%` : t('lifecycle_unknown')}
+                {totalNet != null ? `${winRate.toFixed(1)}%` : t('lifecycle_unknown')}
               </div>
             )}
           </div>
@@ -309,10 +315,13 @@ export function TradeDrilldownDrawer({
           {trades.length > 0 && (
             <div className="px-6 py-3.5 border-b border-[var(--border)] bg-[var(--surface-2)] grid grid-cols-3 gap-3 text-[12px]">
               <div>
-                <div className="text-[var(--fg-3)]">{t('th_net_pnl')}</div>
-                <div className={`text-[15px] font-semibold mt-0.5 sensitive ${pnlTone(netsKnown ? totalNet : 0)}`}>
-                  {netsKnown ? cur.signedMoney(totalNet) : t('lifecycle_unknown')}
+                <div className="text-[var(--fg-3)]">{t('trade_net')}</div>
+                <div className={`text-[15px] font-semibold mt-0.5 sensitive ${pnlTone(totalNet ?? 0)}`}>
+                  {totalNet != null ? cur.signedMoney(totalNet) : t('lifecycle_unknown')}
                 </div>
+                {includesEstimates && <div className="mt-1 text-[var(--fg-3)]">
+                  {t('detail_net_pending')}{' '}<span className="sensitive">{estimatedNet != null ? cur.signedMoney(estimatedNet) : t('lifecycle_unknown')}</span>
+                </div>}
               </div>
               <div>
                 <div className="text-[var(--fg-3)]">{t('wf_total_fee')}</div>
@@ -323,7 +332,7 @@ export function TradeDrilldownDrawer({
               <div className="text-right">
                 <div className="text-[var(--fg-3)]">{t('wf_total_rebate')}</div>
                 <div className="text-[14px] font-semibold mt-0.5 sensitive txt-pos">
-                  {feesKnown ? formatExecutionFee(cur, totalReb, 2) : t('lifecycle_unknown')}
+                  {feesKnown && totalRelief != null ? formatExecutionFee(cur, totalRelief, 2) : t('lifecycle_unknown')}
                 </div>
               </div>
             </div>
@@ -353,6 +362,8 @@ export function TradeDrilldownDrawer({
               <div className="py-12 text-center text-[13px] text-[var(--fg-3)]">{t('empty_trades')}</div>
             ) : (
               trades.map(tr => {
+                const net = realizedTradeNet(tr)
+                const netFee = realizedNetFee(tr)
                 const isExp = expandedId === tr.trade_id
                 return (
                   <div key={tr.trade_id}>
@@ -383,19 +394,28 @@ export function TradeDrilldownDrawer({
                         <div className="text-[12px] text-[var(--fg-3)] mt-0.5 sensitive">
                           {t('fee_entry_short')} {tr.entry_leg.fee_known === false ? t('leg_fee_unknown') : cur.signedPlainMoney(-tr.entry_leg.gross_fee_usd, 2)} ·{' '}
                           {t('fee_exit_short')} {tr.exit_leg.fee_known === false ? t('leg_fee_unknown') : cur.signedPlainMoney(-tr.exit_leg.gross_fee_usd, 2)} ·{' '}
-                          {t('fee_net_short')} {tr.total_fee_known === false ? t('lifecycle_unknown') : cur.signedMoney(-tr.net_fee_usd, 2)}
+                          {t('fee_net_short')} {netFee == null ? t('lifecycle_unknown') : cur.signedMoney(-netFee, 2)}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2.5 max-w-[50%] min-w-0">
                         <div className="text-right">
-                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(tr.net_pnl_known === false ? 0 : tr.net_pnl_usd)}`}>
-                            {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedMoney(tr.net_pnl_usd)}
+                          {tr.total_rebate_usd > 0 && (
+                            <div className="text-[12px] text-[var(--fg-3)]">{t(tradeNetLabel(tr, Boolean(tr.position_events?.length && tr.position_events.at(-1)?.action !== 'CLOSE')))}</div>
+                          )}
+                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
+                            {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
                           </div>
-                          <div className="text-[12px] text-[var(--fg-3)] sensitive">
-                            {locale === 'en' ? 'Pre-rebate ' : '返佣前 '}
-                            {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
-                          </div>
+                          {hasPendingRebate(tr) ? (
+                            <div className="text-[12px] text-[var(--fg-3)]">
+                              {locale === 'en' ? 'Est. ' : '预计 '}<span className="sensitive">{tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}</span>
+                            </div>
+                          ) : (tr.total_rebate_usd > 0 || tr.net_pnl_known === false) && (
+                            <div className="text-[12px] text-[var(--fg-3)] sensitive">
+                              {t(tr.rebate_basis === 'fee_offset' ? 'pre_offset' : 'pre_rebate')}{' '}
+                              {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
+                            </div>
+                          )}
                         </div>
                         <ChevronDown
                           size={15}
@@ -408,16 +428,19 @@ export function TradeDrilldownDrawer({
 
                     <AnimatedCollapse
                       open={isExp}
+                      className="grid-cols-[minmax(0,1fr)]"
                       innerClassName="px-6 pb-4 bg-[var(--surface-2)]"
                     >
                       <CompactLegRow
                         title={t('leg_entry')}
                         netLabel={t('leg_entry_net')}
+                        rebateBasis={tr.rebate_basis}
                         leg={tr.entry_leg}
                       />
                       <CompactLegRow
                         title={t('leg_exit')}
                         netLabel={t('leg_exit_net')}
+                        rebateBasis={tr.rebate_basis}
                         leg={tr.exit_leg}
                       />
                       {isScaleOutTrade(tr) && <PositionTimeline trade={tr} />}
@@ -449,12 +472,7 @@ export function TradeDrilldownDrawer({
                             {tr.total_fee_known === false ? t('lifecycle_unknown') : formatExecutionFee(cur, -tr.total_fee_usd, tr.exit_batches && tr.exit_batches.length > 1 ? 4 : 3)}
                           </span>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--fg-2)]">{t('wf_total_rebate')}</span>
-                          <span className="txt-pos sensitive">
-                            {tr.total_fee_known === false ? t('lifecycle_unknown') : formatExecutionFee(cur, tr.total_rebate_usd, tr.exit_batches && tr.exit_batches.length > 1 ? 4 : 3)}
-                          </span>
-                        </div>
+                        <SettlementRebateRows trade={tr} decimals={tr.exit_batches && tr.exit_batches.length > 1 ? 4 : 3} />
                         {Boolean(tr.settlement_adjustment_usd) && (
                           <div className="flex justify-between">
                             <span>{locale === 'en' ? 'Unattributed settlement adjustment' : '未归因结算差额'}</span>

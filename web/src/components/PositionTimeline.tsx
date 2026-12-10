@@ -2,6 +2,7 @@ import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, Plus } from 'lucide-re
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
+import { rebateAmountLabel } from '../lib/tradeRebate'
 import { formatExecutionFee } from '../lib/executionFee'
 import { fmtContractQty, fmtLegRate, fmtPrice, pnlTone } from '../lib/format'
 import { isPositionExit, positionOrders, sumAmounts, sumKnown } from '../lib/positionEvents'
@@ -152,7 +153,7 @@ function orderFeeSource(order: PositionEvent, peers: PositionEvent[], trade: Clo
   return matches.length === 1 && unambiguous ? matches[0] : undefined
 }
 
-function ExecutionTerms({ event, source }: { event: PositionEvent; source?: FeeSource }) {
+function ExecutionTerms({ event, source, trade }: { event: PositionEvent; source?: FeeSource; trade: ClosedTrade }) {
   const { locale, t } = useI18n()
   const cur = useCurrency()
   const en = locale === 'en'
@@ -164,6 +165,9 @@ function ExecutionTerms({ event, source }: { event: PositionEvent; source?: FeeS
     : role === 'TAKER' ? (en ? 'Taker' : '吃单 Taker')
     : role === 'MIXED' ? t('mode_MIXED') : t('mode_UNKNOWN')
   const feeSource = source?.fee_known === false || event.fee_usd == null ? undefined : source
+  const leg = isPositionExit(event) ? 'exit' : 'entry'
+  const orderOnly = event.order_id && trade.rebate_attributions?.some(row =>
+    row.source_basis === 'order_matched' && row.order_id === event.order_id && (!row.leg || row.leg === leg))
   const rebate = event.rebate_usd ?? feeSource?.rebate_usd
   const net = event.net_fee_usd ?? feeSource?.net_fee_usd
   const rate = event.fee_bps ?? feeSource?.fee_bps ?? null
@@ -172,16 +176,17 @@ function ExecutionTerms({ event, source }: { event: PositionEvent; source?: FeeS
   return (
     <div className="otl-position-mode">
       <span>{mode} · {fmtLegRate(rate, locale)}</span>
-      <span className="sensitive">
-        {rebate == null ? (en ? 'Rebate unknown' : '返佣未知') : (
-          <span className={rebate > 0 ? 'txt-pos' : undefined}>
-            {pending ? (en ? 'Est. rebate ' : '预估返 ') : (en ? 'Reb ' : '返 ')}{formatExecutionFee(cur, rebate)}
-            {rebate > 0 && gross != null && gross > 0 ? ` (${(rebate / gross * 100).toFixed(0)}%)` : ''}
+      {orderOnly ? <span>{t('rebate_order_only')}</span> : <span className="sensitive">
+        {rebate == null && (en ? 'Rebate unknown · ' : '返佣未知 · ')}
+        {rebate != null && rebate > 0 && <>
+          <span className="txt-pos">
+            {t(rebateAmountLabel(trade.rebate_basis, pending))}{' '}{formatExecutionFee(cur, rebate)}
+            {gross != null && gross > 0 ? ` (${(rebate / gross * 100).toFixed(0)}%)` : ''}
           </span>
-        )}
-        {' · '}
+          {' · '}
+        </>}
         {en ? 'Net ' : '净 '}{net == null ? t('lifecycle_unknown') : formatExecutionFee(cur, -net)}
-      </span>
+      </span>}
     </div>
   )
 }
@@ -236,17 +241,13 @@ function BatchOnlyTimelineStrip({
             </div>
             <dl>
               <Metric label={t('leg_gross_fee')} value={enUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -en.gross_fee_usd)} />
-              <Metric
-                label={t('leg_rebate_disc')}
-                value={
-                  enUnknown
-                    ? '—'
-                    : en.rebate_usd > 0
-                      ? `${formatExecutionFee(cur, en.rebate_usd)}${en.gross_fee_usd > 0 ? ` (${en.rebate_pct.toFixed(0)}%)` : ''}`
-                      : cur.money(0, 4)
-                }
-                tone={!enUnknown && en.rebate_usd > 0 ? 'txt-pos' : ''}
-              />
+              {!enUnknown && en.rebate_usd > 0 && (
+                <Metric
+                  label={t(rebateAmountLabel(trade.rebate_basis, en.rebate_status === 'PENDING'))}
+                  value={`${formatExecutionFee(cur, en.rebate_usd)}${en.gross_fee_usd > 0 ? ` (${en.rebate_pct.toFixed(0)}%)` : ''}`}
+                  tone="txt-pos"
+                />
+              )}
               <Metric label={t('leg_entry_net')} value={enUnknown ? '—' : formatExecutionFee(cur, -en.net_fee_usd)} />
             </dl>
           </div>
@@ -284,17 +285,13 @@ function BatchOnlyTimelineStrip({
                 </div>
                 <dl>
                   <Metric label={t('leg_gross_fee')} value={bUnknown ? t('leg_fee_unknown') : formatExecutionFee(cur, -b.gross_fee_usd)} />
-                  <Metric
-                    label={t('leg_rebate_disc')}
-                    value={
-                      bUnknown
-                        ? '—'
-                        : b.rebate_usd > 0
-                          ? `${formatExecutionFee(cur, b.rebate_usd)}${b.gross_fee_usd > 0 ? ` (${rebPct.toFixed(0)}%)` : ''}`
-                          : cur.money(0, 4)
-                    }
-                    tone={!bUnknown && b.rebate_usd > 0 ? 'txt-pos' : ''}
-                  />
+                  {!bUnknown && b.rebate_usd > 0 && (
+                    <Metric
+                      label={t(rebateAmountLabel(trade.rebate_basis, b.rebate_status === 'PENDING'))}
+                      value={`${formatExecutionFee(cur, b.rebate_usd)}${b.gross_fee_usd > 0 ? ` (${rebPct.toFixed(0)}%)` : ''}`}
+                      tone="txt-pos"
+                    />
+                  )}
                   <Metric label={t('leg_exit_net')} value={bUnknown ? '—' : formatExecutionFee(cur, -b.net_fee_usd)} />
                 </dl>
                 <dl className="otl-position-realized">
@@ -372,7 +369,7 @@ export function PositionTimeline({
                   </div>
                   <time title="UTC+8">{eventTime(order)}</time>
                 </div>
-                <ExecutionTerms event={order} source={source} />
+                <ExecutionTerms trade={trade} event={order} source={source} />
                 <EventMetrics event={order} trade={trade} />
                 {fills.length > 1 && (
                   <details className="otl-position-fills">
@@ -384,7 +381,7 @@ export function PositionTimeline({
                             <span className="sensitive">{quantity(fill.qty, fill, trade, locale)} @ {fmtPrice(fill.price)}</span>
                             <time title="UTC+8">{eventTime(fill, true)}</time>
                           </div>
-                          <ExecutionTerms event={fill} />
+                          <ExecutionTerms trade={trade} event={fill} />
                           <EventMetrics event={fill} trade={trade} />
                         </div>
                       ))}

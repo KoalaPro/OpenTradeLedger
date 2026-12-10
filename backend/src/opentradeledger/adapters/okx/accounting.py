@@ -18,7 +18,7 @@ from opentradeledger.adapters.base import (
     VenueStockBundle,
 )
 from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
-from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids
+from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids, okx_funding_rebate_receipts, okx_rebate_receipts
 from opentradeledger.adapters.okx.client import validate_snapshot_funding
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
@@ -196,7 +196,17 @@ def build_okx_venue_ledger(
     # Trading-account and funding-account bill types use different code tables.
     daily_comp: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     bill_totals: dict[str, Decimal] = defaultdict(Decimal)
-    seen_cash_bills = okx_fill_credit_ids(snap.get("fills") or [])
+    fills = snap.get("fills") or []
+    seen_cash_bills = okx_fill_credit_ids(fills)
+    trading_cash = okx_rebate_receipts(snap.get("bills") or [], fills)
+    seen_cash_bills.update(c.id for c in trading_cash)
+    funding_cash = okx_funding_rebate_receipts(snap.get("asset_bills") or [], seen_cash_bills)
+    for receipts, component in ((trading_cash, "okx_futures"), (funding_cash, "okx_fee_rebates")):
+        for cash in receipts:
+            amount = dec(_coin_usd(cash.currency, float(cash.amount)))
+            bill_totals[component] += amount
+            daily_comp[fmt_ms(cash.time, "%Y-%m-%d")][component] += amount
+            seen_cash_bills.add(cash.id)
     for stream in ("bills", "asset_bills"):
         for bill in snap.get(stream) or []:
             bill_id = str(bill.get("billId") or "")
@@ -205,10 +215,10 @@ def build_okx_venue_ledger(
             bill_type = str(bill.get("type") or "")
             subtype = str(bill.get("subType") or "").lower()
             if stream == "bills":
-                is_rebate = is_okx_trading_rebate(bill)
+                is_rebate = is_okx_trading_rebate(bill) and dec(bill.get("balChg")) < 0
                 is_interest = subtype in {"interest", "earn_interest", "saving_interest"} or bool(dec(bill.get("earnAmt")))
             else:
-                is_rebate = bill_type in {"68", "173", "300"}
+                is_rebate = bill_type in {"68", "173", "299", "300"} and dec(bill.get("balChg")) < 0
                 is_interest = bill_type in {"83", "89", "139", "307", "308", "309", "343", "344", "350", "400", "408", "516", "523"}
             if not (is_rebate or is_interest):
                 continue
@@ -319,7 +329,7 @@ def build_okx_venue_ledger(
         trades.append(rt)
         if rt["close_date"]:
             # Fill credits are already included in exchange realized PnL; separate cash bills post on their settlement day.
-            for day, amount in trade_daily_amounts(rt, dec(rt["realized_pnl_usd"])).items():
+            for day, amount in trade_daily_amounts(rt, dec(rt["realized_pnl_usd"]), include_rebates=False).items():
                 daily_comp[day]["okx_futures"] += amount
 
     equity_2dp = round(equity_usd, 2)
@@ -501,9 +511,9 @@ def build_okx_fee_matrix_row(
         return None
     ex = bundle.exchange_card
     v_gross = round(sum(float(t["total_fee_usd"]) for t in range_trades), 2)
-    v_reb = round(sum(float(t["total_rebate_usd"]) for t in range_trades), 2)
+    v_reb = round(sum(float(t.get("settled_rebate_usd") or 0) for t in range_trades), 2)
     v_disc = round(sum(float(t["total_discount_saved_usd"]) for t in range_trades), 2)
-    v_net = round(sum(float(t["net_fee_usd"]) for t in range_trades), 2)
+    v_net = round(sum(float(t["total_fee_usd"]) - float(t.get("settled_rebate_usd") or 0) for t in range_trades), 2)
     v_reb_pct = round((v_reb / v_gross) * 100.0, 1) if v_gross > 0 else float(ex["rebate_rate_pct"])
     v_base_fee = v_gross + v_disc
     v_relief_pct = round(((v_reb + v_disc) / v_base_fee) * 100.0, 1) if v_base_fee > 0 else 0.0

@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 
+from opentradeledger.adapters.bitget.rebate_receipts import bitget_rebate_receipts
 from opentradeledger.core.position_batch_pnl import reported_amount
 from opentradeledger.core.venue_primitives import norm_ms, normalize_contract_symbol
 
@@ -42,28 +43,21 @@ def _snapshot_rows(snapshot, stream):
 
 
 def _bitget(scope):
-    for row in scope.load_records("bills"):
-        # The tax export can mirror a funding bill without providing its ID.
-        if row.get("_source") != "v3_funding_fin" or str(row.get("type")).lower() != "rebate_rewards":
-            continue
+    for row in bitget_rebate_receipts(scope.load_records("bills")):
         yield _cash(row, row.get("id"), row.get("ts"), row.get("coin"), "amount")
 
 
 def _okx(snap):
-    embedded = {str(f["billId"]) for f in _snapshot_rows(snap, "fills") if f.get("billId")
-                and (reported_amount(f.get("fee")) or 0) > 0}
-    for row in _snapshot_rows(snap, "asset_bills"):
-        if str(row.get("type")) in {"68", "173", "299", "300"}:
-            yield _cash(row, row.get("billId"), row.get("ts"), row.get("ccy"), "balChg")
-    for row in _snapshot_rows(snap, "bills"):
-        if str(row.get("billId")) in embedded:
-            continue
-        # Trading-account subtype 173 is funding, while funding-account type 173 is an affiliate rebate.
-        if str(row.get("subType") or "").lower() not in {"commission_rebate", "fee_rebate", "rebate"}:
-            continue
-        inst = str(row.get("instId") or "").removesuffix("-SWAP").replace("-", "_")
-        yield _cash(row, row.get("billId"), row.get("ts"), row.get("ccy"), "balChg",
-                    symbol=inst, order_id=row.get("ordId"))
+    from opentradeledger.adapters.okx.client import okx_fill_credit_ids, okx_funding_rebate_receipts, okx_rebate_receipts
+    fills = list(_snapshot_rows(snap, "fills"))
+    embedded = okx_fill_credit_ids(fills)
+    trading = okx_rebate_receipts(_snapshot_rows(snap, "bills"), fills)
+    for cash in trading:
+        symbol = cash.symbol.removesuffix("-SWAP").replace("-", "_")
+        yield _Cash(cash.id, cash.time, cash.currency, cash.amount, symbol, cash.order)
+    seen = embedded.union(c.id for c in trading)
+    for cash in okx_funding_rebate_receipts(_snapshot_rows(snap, "asset_bills"), seen):
+        yield _Cash(cash.id, cash.time, cash.currency, cash.amount)
 
 
 def _bybit(snap):
@@ -75,10 +69,9 @@ def _bybit(snap):
             yield _cash(row, row.get("id"), row.get("transactionTime"), row.get("currency"), "fee",
                         symbol=normalize_contract_symbol(row.get("symbol") or ""), order_id=row.get("orderId"),
                         fill_time_ms=norm_ms(timestamp), fill_fee=True)
-        elif row.get("type") in {"REBATE", "FEE_REFUND", "FEE_REBATE"}:
-            yield _cash(row, row.get("id"), row.get("transactionTime"), row.get("currency"),
-                        "change" if row.get("change") not in (None, "") else "cashFlow",
-                        symbol=normalize_contract_symbol(row.get("symbol") or ""), order_id=row.get("orderId"))
+    from opentradeledger.adapters.bybit.client import bybit_rebate_receipts
+    for cash in bybit_rebate_receipts(_snapshot_rows(snap, "tx_logs")):
+        yield _Cash(cash.id, cash.time, cash.currency, cash.amount, normalize_contract_symbol(cash.symbol), cash.order)
 
 
 def _htx(snap):
@@ -112,19 +105,24 @@ _CREDITS_IN_REBATE_TOTAL = {"bingx", "htx", "hyperliquid", "okx"}
 _SIGNED_EVENTS = _CREDITS_IN_REBATE_TOTAL | {"bybit", "kucoin", "bitget", "easicoin", "mexc"}
 
 
-def _cash_receipts(venue, scope):
-    if venue in _RECORD_READERS:
-        source = _RECORD_READERS[venue](scope)
-    elif venue in _SNAPSHOT_READERS:
-        source = _SNAPSHOT_READERS[venue](scope.get_kv("snapshot") or {})
-    else:
-        return []
+def _deduplicate_receipts(source):
     grouped = defaultdict(set)
     for row in source:
         if row:
             grouped[row.receipt_id].add(row)
     # Repeated copies collapse. Conflicting versions of one bill cannot prove an amount.
     return [next(iter(group)) for group in grouped.values() if len(group) == 1]
+
+
+def snapshot_rebate_receipts(venue, snapshot):
+    reader = _SNAPSHOT_READERS.get(venue)
+    return _deduplicate_receipts(reader(snapshot)) if reader else []
+
+
+def _cash_receipts(venue, scope):
+    if venue in _RECORD_READERS:
+        return _deduplicate_receipts(_RECORD_READERS[venue](scope))
+    return snapshot_rebate_receipts(venue, scope.get_kv("snapshot") or {})
 
 
 def _wire(amount, currency, basis, owner=None):
@@ -157,9 +155,32 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
     # A private TRADE bill and its execution are two views of the same fee.
     billed_fills = defaultdict(list)
     covered = defaultdict(Decimal)
+    position_claims = defaultdict(list)
+    native_bills = False
+    for i, trade in enumerate(bundle.trades):
+        if "_settled_rebate_bills" in trade:
+            native_bills = True
+            for ref, leg in trade.pop("_settled_rebate_bills").items():
+                position_claims[ref].append((i, leg))
     for bill in _cash_receipts(venue_id, scope):
         key = (bill.symbol, bill.order_id)
         trades = order_trades.get(key, set())
+        if native_bills and not bill.fill_fee:
+            # Use the same unique source decision as the normalizer, including
+            # bill-only trades that lack enough fills to build position events.
+            claims = position_claims.get(bill.receipt_id, [])
+            if len(claims) == 1:
+                i, leg = claims[0]
+                origin = _wire(bill.amount, bill.currency, "receipt" if bill.order_id else "position_window", owner)
+                origin["time_ms"] = bill.time_ms
+                if leg:
+                    origin["leg"] = leg
+                if bill.order_id:
+                    origin["order_id"] = bill.order_id
+                evidence[i].append(origin)
+                covered[i] += bill.amount
+                continue
+            trades = set()
         # Native valuation is required before combining a payment with a USD trade estimate.
         if len(trades) == 1 and (bill.fill_fee or bill.currency in {"USD", "USDC", "USDT"}) and (
             not bill.fill_time_ms or bill.fill_time_ms in events_by_order[key]
@@ -176,7 +197,17 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
             bundle.fee_context.setdefault("unassigned_rebate_receipts", []).append(entry)
 
     for i, trade in enumerate(bundle.trades):
-        if venue_id in _SIGNED_EVENTS:
+        embedded_legs = trade.pop("_embedded_rebate_legs", None)
+        if embedded_legs is not None:
+            for leg, value in embedded_legs.items():
+                credit = reported_amount(value)
+                if credit and credit > 0:
+                    origin = {**_wire(credit, "USD", "receipt", owner), "valuation": "usd_equivalent"}
+                    if leg:
+                        origin["leg"] = leg
+                    evidence[i].append(origin)
+                    covered[i] += credit
+        elif venue_id in _SIGNED_EVENTS:
             for event in trade.get("position_events") or []:
                 oid = str(event.get("order_id") or "")
                 cost = reported_amount(event.get("fee_usd"))
@@ -197,8 +228,10 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
                 if venue_id in _CREDITS_IN_REBATE_TOTAL:
                     covered[i] -= cost
         total = reported_amount(trade.get("total_rebate_usd")) or Decimal(0)
-        if total > covered[i]:
-            evidence[i].append(_wire(total - covered[i], "USD", "unknown"))
+        allocated = reported_amount(trade.get("account_allocated_rebate_usd")) or Decimal(0)
+        remainder = total - covered[i] - allocated
+        if remainder > 0 and trade.get("rebate_basis") != "fee_offset":
+            evidence[i].append(_wire(remainder, "USD", "unknown"))
         if evidence[i]:
             trade["rebate_attributions"] = evidence[i]
     bundle.fee_context["_rebates_annotated"] = True

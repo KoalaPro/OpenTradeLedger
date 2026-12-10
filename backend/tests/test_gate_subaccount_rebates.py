@@ -55,3 +55,12 @@ def test_historical_gate_rebates_use_available_account_identity(tmp_path, live, 
     add_partner_rebate(scope, "one", ".04", 70, source_uid)
     trade, = ledger(scoped).trades
     assert trade["settled_rebate_usd"] == expected
+
+
+def test_unmatched_gate_trade_does_not_report_a_settled_rebate(tmp_path):
+    scoped = LedgerStore(tmp_path).for_account("gate")
+    add_position(scoped, "gate", [(0, 1, 100, "open", None), (1000, -1, 110, "close", 10)])
+    trade, = ledger(scoped).trades
+    assert trade["rebate_status"] == "NONE"
+    assert trade["entry_leg"]["rebate_status"] == trade["exit_leg"]["rebate_status"] == "NONE"
+    assert [e.get("rebate_status") for e in trade["position_events"]] == ["NONE", "NONE"]
