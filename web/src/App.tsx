@@ -1062,6 +1062,9 @@ export default function App() {
                           await api.deleteExchange(vid, keepData, expectedRevision)
                           await loadAll()
                         }}
+                        onImportChanged={async () => {
+                          await loadAll()
+                        }}
                         onTestExchange={async (vid, isRetry = false) => {
                           try {
                             await api.testExchange(vid)

@@ -10,6 +10,60 @@ import type {
   VersionCheckPayload,
 } from './types'
 
+export interface ExchangeImportFileItem {
+  name: string
+  content_b64: string
+}
+
+export interface ExchangeImportFileSummary {
+  filename: string
+  status: 'parsed' | 'skipped' | 'error'
+  category: string
+  category_zh: string
+  total_rows: number
+  parsed_rows: number
+  new_rows: number
+  duplicate_rows: number
+  skipped_rows: number
+  reason: string
+  detected_uid: string
+  min_time_bj: string
+  max_time_bj: string
+}
+
+export interface ExchangeImportBatch {
+  batch_id: string
+  created_at_sec: number
+  created_at_bj: string
+  file_count: number
+  new_count: number
+  duplicate_count: number
+  categories: Record<string, { label_zh: string; new: number; duplicates: number }>
+  source_files: string[]
+}
+
+export interface ExchangeImportPreviewResponse {
+  account_id: string
+  adapter_id: string
+  account_uid: string
+  detected_uids: string[]
+  uid_mismatch: boolean
+  uid_error: string
+  tz_offset_hours: number
+  totals: {
+    files: number
+    parsed: number
+    new: number
+    duplicates: number
+    skipped_files: number
+  }
+  categories: Record<string, { label_zh: string; new: number; duplicates: number }>
+  files: ExchangeImportFileSummary[]
+  committed?: boolean
+  batch_id?: string
+  batches?: ExchangeImportBatch[]
+}
+
 export interface ExchangeUpsertPayload {
   venue_id: string
   account_id?: string
@@ -213,6 +267,39 @@ export const api = {
     venueId: string,
   ): Promise<{ ok: boolean; venue_id?: string; health?: VenueHealthState; [k: string]: unknown }> {
     return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/test`, { method: 'POST' })
+  },
+  listExchangeImports(
+    venueId: string,
+  ): Promise<{ account_id: string; adapter_id: string; batches: ExchangeImportBatch[] }> {
+    return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/imports`)
+  },
+  previewExchangeImport(
+    venueId: string,
+    body: { tz_offset_hours: number; files: ExchangeImportFileItem[] },
+  ): Promise<ExchangeImportPreviewResponse> {
+    return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/imports/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  },
+  commitExchangeImport(
+    venueId: string,
+    body: { tz_offset_hours: number; files: ExchangeImportFileItem[] },
+  ): Promise<ExchangeImportPreviewResponse> {
+    return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/imports/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  },
+  rollbackExchangeImport(
+    venueId: string,
+    batchId: string,
+  ): Promise<{ batch_id: string; deleted_count: number; remaining_batches: number; batches: ExchangeImportBatch[] }> {
+    return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/imports/${encodeURIComponent(batchId)}`, {
+      method: 'DELETE',
+    })
   },
   triggerSync(
     venueId?: string,

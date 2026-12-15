@@ -44,9 +44,20 @@ async def sync_bitget_venue(
         )
     bg_mode = str(live.get("account_mode") or "UTA")
 
-    pos_hist = await client.fetch_history_positions(since_sec=since_sec, account_mode=bg_mode)
-    fills = await client.fetch_fills(since_sec=since_sec, account_mode=bg_mode)
-    orders = await client.fetch_orders_history(since_sec=since_sec, account_mode=bg_mode)
+    trade_history_backfill = do_full or (
+        bg_mode == "UTA" and not scope.get_kv("trade_history_90d_v1")
+    )
+    trade_since_sec = now_s - 90 * 86400 if trade_history_backfill else since_sec
+    history_warnings: list[str] = []
+    pos_hist = await client.fetch_history_positions(
+        since_sec=trade_since_sec, account_mode=bg_mode, warnings_out=history_warnings,
+    )
+    fills = await client.fetch_fills(
+        since_sec=trade_since_sec, account_mode=bg_mode, warnings_out=history_warnings,
+    )
+    orders = await client.fetch_orders_history(
+        since_sec=trade_since_sec, account_mode=bg_mode, warnings_out=history_warnings,
+    )
     # Older snapshots have no coverage evidence for external transfers.
     transfer_warnings: list[str] = []
     coverage = scope.get_kv("transfer_history_v1", {})
@@ -96,7 +107,7 @@ async def sync_bitget_venue(
     prev_live = scope.get_kv("live_bundle")
     live = dict(live) if isinstance(live, dict) else {}
     failed_fields = [str(x) for x in (live.pop("_failed_fields", None) or ()) if x]
-    warnings = [str(w) for w in (live.get("_warnings") or ()) if w] + transfer_warnings
+    warnings = [str(w) for w in (live.get("_warnings") or ()) if w] + history_warnings + transfer_warnings
     warnings.extend(await archive_stock_history(scope, client, live, prev_live or {}, now_s, do_full))
     if warnings:
         live["_warnings"] = warnings
@@ -119,6 +130,8 @@ async def sync_bitget_venue(
     if financial_backfill:
         scope.set_kv("financial_history_attempt_sec", now_s)
         scope.set_kv("financial_history_v2", not transfer_warnings)
+    if trade_history_backfill and bg_mode == "UTA" and not history_warnings:
+        scope.set_kv("trade_history_90d_v1", True)
     scope.set_kv("backfill_completed", True)
 
     eq_val = float(bitget_classic_equity(live) if bg_mode == "CLASSIC" else bitget_uta_equity(live.get("uta_assets")))

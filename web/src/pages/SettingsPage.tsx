@@ -13,6 +13,10 @@ import {
   ExchangeDeleteModal,
   type DeletingExchangeTarget,
 } from '../components/settings/ExchangeDeleteModal'
+import {
+  ExchangeImportModal,
+  type ImportingExchangeTarget,
+} from '../components/settings/ExchangeImportModal'
 import { AccountFamilyList, familyChildren } from '../components/settings/AccountFamilyList'
 import { ExchangeSubaccounts } from '../components/settings/ExchangeSubaccounts'
 import { PreferencesAndGoalSection } from '../components/settings/PreferencesAndGoalSection'
@@ -59,6 +63,7 @@ interface SettingsPageProps {
   } | void>
   onDeleteExchange: (venueId: string, keepData?: boolean, expectedRevision?: string) => Promise<void>
   onTestExchange: (venueId: string, isRetry?: boolean) => Promise<void>
+  onImportChanged?: () => Promise<void>
   onToggleDemo: (enabled: boolean) => Promise<void>
 }
 
@@ -78,6 +83,7 @@ export function SettingsPage({
   onUpsertExchange,
   onDeleteExchange,
   onTestExchange,
+  onImportChanged,
   onToggleDemo,
 }: SettingsPageProps) {
   const { locale, t } = useI18n()
@@ -85,6 +91,7 @@ export function SettingsPage({
 
   const [connectSession, setConnectSession] = useState<ExchangeConnectSession | null>(null)
   const [deletingTarget, setDeletingTarget] = useState<DeletingExchangeTarget | null>(null)
+  const [importingTarget, setImportingTarget] = useState<ImportingExchangeTarget | null>(null)
   const [busyVenue, setBusyVenue] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
@@ -213,6 +220,24 @@ export function SettingsPage({
 
           <button
             type="button"
+            data-testid={`import-adapter-${aid}`}
+            onClick={() => {
+              modalSeqRef.current += 1
+              setImportingTarget({
+                seq: modalSeqRef.current,
+                adapter: ad,
+                accountId: aid,
+                accountLabel: acctDisplayLabel,
+              })
+            }}
+            title={isZh ? '导入交易所网页端导出的历史 CSV / ZIP 账单' : 'Import historical CSV / ZIP exports'}
+            className="otl-btn"
+          >
+            {isZh ? '导入账单' : 'Import'}
+          </button>
+
+          <button
+            type="button"
             data-testid={`edit-adapter-${aid}`}
             onClick={() => openAccountForm(ad, { account: acct, createNew: false })}
             title={
@@ -255,6 +280,22 @@ export function SettingsPage({
     if (vStatus === 'archived') {
       return (
         <>
+          <button
+            type="button"
+            data-testid={`import-adapter-${aid}`}
+            onClick={() => {
+              modalSeqRef.current += 1
+              setImportingTarget({
+                seq: modalSeqRef.current,
+                adapter: ad,
+                accountId: aid,
+                accountLabel: acctDisplayLabel,
+              })
+            }}
+            className="otl-btn"
+          >
+            {isZh ? '导入账单' : 'Import'}
+          </button>
           <button
             type="button"
             data-testid={`configure-adapter-${aid}`}
@@ -677,6 +718,14 @@ export function SettingsPage({
           setStatusMsg('')
           setErrorMsg('')
         }}
+        flashOk={flashOk}
+        setErrorMsg={setErrorMsg}
+      />
+
+      <ExchangeImportModal
+        target={importingTarget}
+        onClose={() => setImportingTarget(null)}
+        onImportChanged={onImportChanged}
         flashOk={flashOk}
         setErrorMsg={setErrorMsg}
       />

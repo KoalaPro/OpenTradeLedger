@@ -29,7 +29,9 @@ from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 logger = logging.getLogger("gate_manual.bitget")
 
 BG_WINDOW_MS = 29 * 86400 * 1000
+BG_HISTORY_MAX_LOOKBACK_MS = 90 * 86400 * 1000 - 60_000
 BG_TAX_WINDOW_MS = 7 * 86400 * 1000 - 1000
+BG_FUTURES_CATEGORIES = ("USDT-FUTURES", "USDC-FUTURES", "COIN-FUTURES")
 _MISSING = object()
 
 
@@ -797,29 +799,123 @@ class BitgetReadOnlyClient:
                 break
         return out
 
+    async def _fetch_uta_windowed_cursor(
+        self,
+        path: str,
+        *,
+        category: str,
+        start_ms: int,
+        end_ms: int,
+        warnings: list[str],
+        limit: int = 100,
+        max_pages_per_window: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Query UTA cursor-paginated history in <=29d windows within Bitget's 90d retention."""
+        out: list[dict[str, Any]] = []
+        width = BG_WINDOW_MS
+        cur_end = end_ms
+        while cur_end >= start_ms:
+            cur_start = max(start_ms, cur_end - width)
+            base: list[tuple[str, Any]] = [
+                ("category", category),
+                ("startTime", cur_start),
+                ("endTime", cur_end),
+                ("limit", limit),
+            ]
+            cursor = ""
+            seen: set[str] = set()
+            pages = 0
+            try:
+                while pages < max_pages_per_window:
+                    pages += 1
+                    params = [*base, ("cursor", cursor)] if cursor else base
+                    data = await self.get(path, params)
+                    if isinstance(data, dict) and "list" in data and data["list"] is None and not data.get("cursor"):
+                        break
+                    page = data.get("list") if isinstance(data, dict) else data
+                    if not isinstance(page, list):
+                        warnings.append(f"{path}[{category}]: missing list payload")
+                        return out
+                    out.extend(dict(r) for r in page if isinstance(r, dict))
+                    next_cursor = str(data.get("cursor") or "") if isinstance(data, dict) else ""
+                    if not page or not next_cursor:
+                        break
+                    if next_cursor in seen:
+                        warnings.append(f"{path}[{category}]: cursor repeated")
+                        return out
+                    seen.add(next_cursor)
+                    cursor = next_cursor
+                else:
+                    warnings.append(f"{path}[{category}]: reached page limit ({max_pages_per_window})")
+            except BitgetApiError as exc:
+                msg = str(exc.detail).lower()
+                is_cutoff = exc.code == "25200" or (
+                    exc.code == "00001" and ("90" in msg or "time range" in msg)
+                )
+                if not cursor and is_cutoff:
+                    if cur_end - cur_start < 60_000:
+                        break
+                    width = max(60_000, (cur_end - cur_start) // 2)
+                    continue
+                if _is_fatal_bitget_error(exc):
+                    raise
+                warnings.append(f"{path}[{category}]: Bitget {exc.code}")
+                return out
+            except Exception as exc:
+                warnings.append(f"{path}[{category}]: {exc}")
+                return out
+            cur_end = cur_start - 1
+        return out
+
     async def fetch_history_positions(
         self,
         *,
         since_sec: int,
         account_mode: str = "UTA",
+        warnings_out: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        if account_mode == "UTA":
-            return await self._paginate_uta_cursor(
-                "/api/v3/position/history-position",
-                [("category", "USDT-FUTURES"), ("limit", 100)],
-            )
         now_ms = self._clock_ms()
+        if account_mode == "UTA":
+            start_ms = max(int(since_sec) * 1000, now_ms - BG_HISTORY_MAX_LOOKBACK_MS)
+            warns: list[str] = []
+            out: list[dict[str, Any]] = []
+            for cat in BG_FUTURES_CATEGORIES:
+                out.extend(
+                    await self._fetch_uta_windowed_cursor(
+                        "/api/v3/position/history-position",
+                        category=cat,
+                        start_ms=start_ms,
+                        end_ms=now_ms,
+                        warnings=warns,
+                    )
+                )
+            if warnings_out is not None:
+                warnings_out.extend(warns)
+            return out
         t_cur = max(0, int(since_sec) * 1000)
-        out: list[dict[str, Any]] = []
+        out = []
         while t_cur < now_ms:
             t_end = min(now_ms, t_cur + BG_WINDOW_MS)
-            res = await self._safe_get(
-                "/api/v2/mix/position/history-position",
-                [("productType", "USDT-FUTURES"), ("startTime", t_cur), ("endTime", t_end), ("limit", 100)],
-                default={},
-            )
-            rows = (res.get("list") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
-            out.extend(dict(r) for r in (rows or []) if isinstance(r, dict))
+            id_less: str | None = None
+            seen_ids: set[str] = set()
+            for _ in range(50):
+                params: list[tuple[str, Any]] = [
+                    ("productType", "USDT-FUTURES"),
+                    ("startTime", t_cur),
+                    ("endTime", t_end),
+                    ("limit", 100),
+                ]
+                if id_less:
+                    params.append(("idLessThan", id_less))
+                res = await self._safe_get("/api/v2/mix/position/history-position", params, default={})
+                rows = (res.get("list") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                dict_rows = [dict(r) for r in (rows or []) if isinstance(r, dict)]
+                out.extend(dict_rows)
+                end_id = str(res.get("endId") or "") if isinstance(res, dict) else ""
+                if len(dict_rows) < 100 or not end_id or end_id in seen_ids:
+                    break
+                seen_ids.add(end_id)
+                id_less = end_id
             t_cur = t_end + 1
         return out
 
@@ -828,24 +924,50 @@ class BitgetReadOnlyClient:
         *,
         since_sec: int,
         account_mode: str = "UTA",
+        warnings_out: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        if account_mode == "UTA":
-            return await self._paginate_uta_cursor(
-                "/api/v3/trade/fills",
-                [("category", "USDT-FUTURES"), ("limit", 100)],
-            )
         now_ms = self._clock_ms()
+        if account_mode == "UTA":
+            start_ms = max(int(since_sec) * 1000, now_ms - BG_HISTORY_MAX_LOOKBACK_MS)
+            warns: list[str] = []
+            out: list[dict[str, Any]] = []
+            for cat in BG_FUTURES_CATEGORIES:
+                out.extend(
+                    await self._fetch_uta_windowed_cursor(
+                        "/api/v3/trade/fills",
+                        category=cat,
+                        start_ms=start_ms,
+                        end_ms=now_ms,
+                        warnings=warns,
+                    )
+                )
+            if warnings_out is not None:
+                warnings_out.extend(warns)
+            return out
         t_cur = max(0, int(since_sec) * 1000)
-        out: list[dict[str, Any]] = []
+        out = []
         while t_cur < now_ms:
             t_end = min(now_ms, t_cur + BG_WINDOW_MS)
-            res = await self._safe_get(
-                "/api/v2/mix/order/fills",
-                [("productType", "USDT-FUTURES"), ("startTime", t_cur), ("endTime", t_end), ("limit", 100)],
-                default={},
-            )
-            rows = (res.get("fillList") or res.get("list") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
-            out.extend(dict(r) for r in (rows or []) if isinstance(r, dict))
+            id_less: str | None = None
+            seen_ids: set[str] = set()
+            for _ in range(50):
+                params: list[tuple[str, Any]] = [
+                    ("productType", "USDT-FUTURES"),
+                    ("startTime", t_cur),
+                    ("endTime", t_end),
+                    ("limit", 100),
+                ]
+                if id_less:
+                    params.append(("idLessThan", id_less))
+                res = await self._safe_get("/api/v2/mix/order/fills", params, default={})
+                rows = (res.get("fillList") or res.get("list") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                dict_rows = [dict(r) for r in (rows or []) if isinstance(r, dict)]
+                out.extend(dict_rows)
+                end_id = str(res.get("endId") or "") if isinstance(res, dict) else ""
+                if len(dict_rows) < 100 or not end_id or end_id in seen_ids:
+                    break
+                seen_ids.add(end_id)
+                id_less = end_id
             t_cur = t_end + 1
         return out
 
@@ -854,12 +976,26 @@ class BitgetReadOnlyClient:
         *,
         since_sec: int,
         account_mode: str = "UTA",
+        warnings_out: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        now_ms = self._clock_ms()
         if account_mode == "UTA":
-            return await self._paginate_uta_cursor(
-                "/api/v3/trade/history-orders",
-                [("category", "USDT-FUTURES"), ("limit", 100)],
-            )
+            start_ms = max(int(since_sec) * 1000, now_ms - BG_HISTORY_MAX_LOOKBACK_MS)
+            warns: list[str] = []
+            out: list[dict[str, Any]] = []
+            for cat in BG_FUTURES_CATEGORIES:
+                out.extend(
+                    await self._fetch_uta_windowed_cursor(
+                        "/api/v3/trade/history-orders",
+                        category=cat,
+                        start_ms=start_ms,
+                        end_ms=now_ms,
+                        warnings=warns,
+                    )
+                )
+            if warnings_out is not None:
+                warnings_out.extend(warns)
+            return out
         return []
 
     async def _fetch_uta_financial_history(

@@ -197,6 +197,22 @@ class VenueDataScope:
             )
         return len(batch)
 
+    def delete_records(self, stream: str, record_ids: Sequence[str]) -> int:
+        ids = [str(rid).strip() for rid in record_ids if str(rid).strip()]
+        if not ids:
+            return 0
+        deleted = 0
+        with self._store._connect() as conn:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"DELETE FROM otl_venue_records WHERE venue_id = ? AND stream = ? AND record_id IN ({placeholders})",
+                    (self.venue_id, stream, *chunk),
+                )
+                deleted += max(0, int(cur.rowcount or 0))
+        return deleted
+
     def count_records(self, stream: str) -> int:
         with self._store._connect() as conn:
             row = conn.execute(
