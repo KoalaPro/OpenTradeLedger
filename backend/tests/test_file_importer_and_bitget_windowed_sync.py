@@ -225,3 +225,207 @@ def test_exchange_import_api_endpoints(tmp_path: Path) -> None:
     r_del = client.delete(f"/api/v1/exchanges/bitget/imports/{batch_id}")
     assert r_del.status_code == 200
     assert r_del.json()["deleted_count"] == 1
+
+
+def _build_minimal_xlsx(rows_by_col: list[dict[str, str]]) -> bytes:
+    """Create a valid minimal .xlsx archive in memory without openpyxl."""
+    from xml.sax.saxutils import escape
+
+    sheet_rows: list[str] = []
+    for r_idx, col_map in enumerate(rows_by_col, start=1):
+        cells: list[str] = []
+        for col_letter, val in col_map.items():
+            cells.append(f'<c r="{col_letter}{r_idx}" t="inlineStr"><is><t>{escape(str(val))}</t></is></c>')
+        sheet_rows.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(sheet_rows)}</sheetData>'
+        "</worksheet>"
+    )
+    wb_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+        "</workbook>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        "</Relationships>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/workbook.xml", wb_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buf.getvalue()
+
+
+def test_binance_xlsx_fills_and_statement_zero_dep_and_dedup(tmp_path: Path) -> None:
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope("binance")
+    scope.set_kv("account_uid", "9988776655")
+    # Seed 1 existing API fill & 1 existing API cashflow
+    scope.upsert_records(
+        "fills",
+        [
+            {
+                "symbol": "ETHUSDT",
+                "id": 10001,
+                "orderId": 888001,
+                "side": "BUY",
+                "price": "3000",
+                "qty": "1",
+                "quoteQty": "3000",
+                "commission": "0.6",
+                "commissionAsset": "USDT",
+                "realizedPnl": "0",
+                "time": 1782466334000,
+                "positionSide": "BOTH",
+                "maker": False,
+                "buyer": True,
+            }
+        ],
+        key_fn=lambda r: f"{r['symbol']}_{r['id']}",
+        ts_fn=lambda r: float(r["time"]),
+    )
+    scope.upsert_records(
+        "cashflows",
+        [
+            {
+                "cf_key": "c2c_22900000000000000001",
+                "cf_type": "C2C_BUY",
+                "time_ms": 1782217969000,
+                "asset": "USDT",
+                "amount": "100",
+                "fee": "0",
+            }
+        ],
+        key_fn=lambda r: r["cf_key"],
+        ts_fn=lambda r: float(r["time_ms"]),
+    )
+
+    # Binance futures fills export with 9-row banner + offset columns (C..O)
+    # Two fills share the same orderId 888001: 10001 is duplicate, 10002 must be imported!
+    fills_xlsx = _build_minimal_xlsx(
+        [
+            {"C": "合约交易历史记录"},
+            {"C": "姓名", "D": "TestUser", "F": "邮箱", "G": "test@example.com"},
+            {"C": "用户 ID", "D": "9988776655", "F": "周期(UTC+8)", "G": "2026-06-26"},
+            {},
+            {
+                "C": "用户ID", "D": "时间", "E": "代币名称/币种名称/币对", "F": "方向",
+                "G": "价格", "H": "数量", "I": "金额", "J": "手续费",
+                "K": "已实现利润", "L": "买家", "M": "做市商", "N": "交易 ID", "O": "订单编号",
+            },
+            {
+                "C": "9988776655", "D": "2026-06-26 17:32:14", "E": "ETHUSDT", "F": "BUY",
+                "G": "3000", "H": "1", "I": "3000", "J": "0.6 USDT",
+                "K": "0", "L": "true", "M": "false", "N": "10001", "O": "888001",
+            },
+            {
+                "C": "9988776655", "D": "2026-06-26 17:32:15", "E": "ETHUSDT", "F": "BUY",
+                "G": "3000", "H": "0.5", "I": "1500", "J": "0.0005 BNB",
+                "K": "0", "L": "true", "M": "true", "N": "10002", "O": "888001",
+            },
+        ]
+    )
+
+    # Binance mixed statement export (P2P + Deposit + Fee + Funding Fee + internal Transfer)
+    stmt_xlsx = _build_minimal_xlsx(
+        [
+            {"C": "交易流水"},
+            {"C": "用户 ID", "D": "9988776655"},
+            {"C": "用户 ID", "D": "时间", "E": "账户", "F": "操作", "G": "币种", "H": "变更", "I": "备注"},
+            {"C": "9988776655", "D": "2026-06-23 20:32:49", "E": "Funding", "F": "P2P Trading", "G": "USDT", "H": "100", "I": "P2P - 22900000000000000001"},
+            {"C": "9988776655", "D": "2026-07-04 10:00:25", "E": "Spot", "F": "Deposit", "G": "USDT", "H": "50.5", "I": ""},
+            {"C": "9988776655", "D": "2026-06-26 20:00:00", "E": "USD-M Futures", "F": "Funding Fee", "G": "USDT", "H": "-0.12", "I": ""},
+            {"C": "9988776655", "D": "2026-06-26 20:01:00", "E": "Spot", "F": "Transfer Between Spot and UM Futures", "G": "USDT", "H": "-100", "I": ""},
+        ]
+    )
+
+    res = commit_venue_import(
+        store,
+        "binance",
+        [("Binance-合约交易历史记录.xlsx", fills_xlsx), ("Binance-交易流水.xlsx", stmt_xlsx)],
+        tz_offset_hours=8,
+    )
+    assert res["uid_mismatch"] is False
+    assert res["detected_uids"] == ["9988776655"]
+    # 1 new fill (10002), 1 dup fill (10001); 2 new statement rows (Deposit + Funding Fee), 1 dup P2P, 1 skipped internal transfer
+    assert res["totals"]["new"] == 3
+    assert res["totals"]["duplicates"] == 2
+    fills = scope.load_records("fills")
+    assert len(fills) == 2
+    new_fill = next(f for f in fills if str(f["id"]) == "10002")
+    assert new_fill["positionSide"] == "BOTH"
+    assert new_fill["commissionAsset"] == "BNB"
+    assert new_fill["maker"] is True
+    assert len(scope.load_records("cashflows")) == 2
+    assert len(scope.load_records("income")) == 1
+
+
+def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> None:
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope("mexc")
+    scope.set_kv("account_uid", "55667788")
+    # Seed 1 existing API short position (positionType=2, symbol=BTC_USDT)
+    scope.upsert_records(
+        "positions_history",
+        [
+            {
+                "positionId": 1524532446,
+                "symbol": "BTC_USDT",
+                "positionType": 2,
+                "openType": 1,
+                "closeVol": 17,
+                "openAvgPrice": 83506.7,
+                "closeAvgPrice": 80703,
+                "realised": 4.6931,
+                "createTime": 1792584151000,
+                "updateTime": 1792797441000,
+            }
+        ],
+        key_fn=lambda r: str(r["positionId"]),
+        ts_fn=lambda r: float(r["updateTime"]),
+    )
+
+    mexc_xlsx = _build_minimal_xlsx(
+        [
+            {
+                "A": "UID", "B": "合约", "C": "开仓时间(UTC+08:00)", "D": "平仓时间",
+                "E": "保证金模式", "F": "开仓均价", "G": "平仓均价", "H": "方向",
+                "I": "平仓数量（张）", "J": "手续费", "K": "已实现盈亏", "L": "状态",
+            },
+            {
+                "A": "55667788", "B": "BTCUSDT", "C": "2026-10-21 20:02:31", "D": "2026-10-24 07:17:21",
+                "E": "逐仓", "F": "83506.7", "G": "80703", "H": "空",
+                "I": "17", "J": "0.1116USDT", "K": "4.6931USDT", "L": "全部平仓",
+            },
+            {
+                "A": "55667788", "B": "ETHUSDT", "C": "2026-07-01 10:00:00", "D": "2026-07-01 11:00:00",
+                "E": "全仓", "F": "3000", "G": "3100", "H": "多",
+                "I": "10", "J": "0.5USDT", "K": "100USDT", "L": "全部平仓",
+            },
+        ]
+    )
+
+    # Filename contains 8-digit dates 20260619-20261216; in-file UID 55667788 must win!
+    res = commit_venue_import(
+        store,
+        "mexc",
+        [("历史仓位-20260619-20261216_1797393588031.xlsx", mexc_xlsx)],
+        tz_offset_hours=8,
+    )
+    assert res["uid_mismatch"] is False
+    assert res["detected_uids"] == ["55667788"]
+    assert res["totals"]["new"] == 1
+    assert res["totals"]["duplicates"] == 1
+    rows = scope.load_records("positions_history")
+    assert len(rows) == 2
+    eth_row = next(r for r in rows if r["symbol"] == "ETH_USDT")
+    assert eth_row["positionType"] == 1
+    assert eth_row["openType"] == 2

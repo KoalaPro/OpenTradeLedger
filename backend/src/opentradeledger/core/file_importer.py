@@ -20,6 +20,7 @@ import re
 import time
 from typing import Any, Mapping, Sequence
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 
 from opentradeledger.core.account_partition import parse_adapter_id
@@ -131,36 +132,54 @@ _SKIP_FILENAME_TOKENS = (
 )
 
 # Header alias normalization helpers (lowercase stripped)
-_H_SYMBOL = ("交易对", "币对", "合约", "symbol", "instid", "contract", "market", "pair", "futures")
+_H_UID = ("uid", "用户 id", "用户id", "user id", "userid")
+_H_SYMBOL = ("交易对", "币对", "合约", "代币名称/币种名称/币对", "symbol", "instid", "contract", "market", "pair", "futures")
 _H_SIDE = ("持仓方向", "方向", "买卖方向", "posside", "holdside", "side", "direction", "position side")
-_H_OPEN_TIME = ("开仓时间", "open time", "created time", "ctime", "entry time")
-_H_CLOSE_TIME = ("平仓时间", "close time", "updated time", "utime", "exit time")
+_H_OPEN_TIME = ("开仓时间", "开仓时间(utc+08:00)", "开仓时间(utc+8)", "开仓时间(utc)", "open time", "created time", "ctime", "entry time")
+_H_CLOSE_TIME = ("平仓时间", "平仓时间(utc+08:00)", "平仓时间(utc+8)", "平仓时间(utc)", "close time", "updated time", "utime", "exit time")
 _H_TIME = ("时间", "成交时间", "下单时间", "日期", "time", "timestamp", "date", "date(utc)", "createdtime", "create time", "fill time", "exec time")
 _H_OPEN_PX = ("开仓均价", "开仓价", "entry price", "open price", "avg entry price", "openpriceavg")
 _H_CLOSE_PX = ("平仓均价", "平仓价", "exit price", "close price", "avg close price", "closepriceavg")
 _H_EXEC_PX = ("成交价", "成交均价", "price", "exec price", "fill price", "avg price", "avgprice", "average price")
 _H_ORDER_PX = ("价格", "委托价", "委托价格", "order price", "limit price")
-_H_QTY = ("平仓数量", "成交量", "成交数量", "数量", "qty", "quantity", "size", "amount", "filled", "executed", "closed qty", "close qty", "volume")
+_H_QTY = ("平仓数量", "平仓数量（张）", "平仓数量(张)", "成交量", "成交数量", "数量", "qty", "quantity", "size", "amount", "filled", "executed", "closed qty", "close qty", "volume")
 _H_ORDER_QTY = ("委托量", "委托数量", "order qty", "order quantity", "origqty")
-_H_VALUE = ("平仓价值", "成交额", "成交金额", "notional", "value", "quote qty", "total", "turnover", "execvalue")
-_H_PNL = ("仓位盈亏", "已实现盈亏", "实现盈亏", "盈亏", "净盈亏", "realized pnl", "realised pnl", "closed pnl", "pnl", "net profit", "profit")
+_H_VALUE = ("平仓价值", "成交额", "成交金额", "金额", "notional", "value", "quote qty", "total", "turnover", "execvalue")
+_H_PNL = ("仓位盈亏", "已实现盈亏", "已实现利润", "实现盈亏", "盈亏", "净盈亏", "realized pnl", "realised pnl", "closed pnl", "pnl", "net profit", "profit")
 _H_FUNDING = ("资金费用", "资金费", "funding", "funding fee", "totalfunding")
 _H_OPEN_FEE = ("开仓手续费", "open fee", "openfeetotal")
 _H_CLOSE_FEE = ("平仓手续费", "close fee", "closefeetotal")
 _H_FEE = ("手续费", "交易手续费", "fee", "commission", "trading fee")
-_H_ORDER_ID = ("订单号", "委托号", "order id", "orderid", "ordid", "order no")
-_H_EXEC_ID = ("成交号", "成交id", "trade id", "tradeid", "exec id", "execid", "fill id", "match id")
+_H_ORDER_ID = ("订单号", "订单编号", "委托号", "order id", "orderid", "ordid", "order no")
+_H_EXEC_ID = ("成交号", "成交id", "交易 id", "交易id", "trade id", "tradeid", "exec id", "execid", "fill id", "match id")
 _H_POS_ID = ("仓位id", "position id", "positionid", "posid")
 _H_STATUS = ("状态", "订单状态", "status", "state")
-_H_TYPE = ("流水类型", "类型", "业务", "type", "bill type", "business type", "category", "action")
+_H_TYPE = ("流水类型", "类型", "业务", "操作", "operation", "type", "bill type", "business type", "category", "action")
 _H_TRADE_TYPE = ("交易类型", "产品类型", "product type", "trade type", "account type")
 _H_ORDER_TYPE = ("委托类型", "订单类型", "order type", "exec type")
 _H_COIN = ("币种", "资产", "currency", "coin", "asset", "ccy")
 _H_BALANCE = ("账户余额", "余额", "balance", "bal")
-_H_CHANGE = ("余额变动", "变动", "change", "cashflow", "delta")
-_H_TX_ID = ("交易id", "txid", "tx id", "txhash", "hash", "transaction id")
+_H_CHANGE = ("余额变动", "变动", "变更", "change", "cashflow", "delta")
+_H_TX_ID = ("txid", "tx id", "txhash", "hash", "transaction id")
 _H_MARGIN_MODE = ("保证金模式", "margin mode", "mgnmode")
 _H_ROLE = ("角色", "maker/taker", "role", "liquidity", "tradescope", "execscope")
+_H_MAKER = ("做市商", "is maker", "ismaker", "maker")
+_H_BUYER = ("买家", "is buyer", "isbuyer", "buyer")
+_H_ACCOUNT = ("账户", "account", "钱包", "wallet")
+_H_REMARK = ("备注", "remark", "note", "memo")
+
+_KNOWN_HEADER_SET = frozenset(
+    h.lower()
+    for group in (
+        _H_UID, _H_SYMBOL, _H_SIDE, _H_OPEN_TIME, _H_CLOSE_TIME, _H_TIME,
+        _H_OPEN_PX, _H_CLOSE_PX, _H_EXEC_PX, _H_ORDER_PX, _H_QTY, _H_ORDER_QTY,
+        _H_VALUE, _H_PNL, _H_FUNDING, _H_OPEN_FEE, _H_CLOSE_FEE, _H_FEE,
+        _H_ORDER_ID, _H_EXEC_ID, _H_POS_ID, _H_STATUS, _H_TYPE, _H_TRADE_TYPE,
+        _H_ORDER_TYPE, _H_COIN, _H_BALANCE, _H_CHANGE, _H_TX_ID, _H_MARGIN_MODE,
+        _H_ROLE, _H_MAKER, _H_BUYER, _H_ACCOUNT, _H_REMARK,
+    )
+    for h in group
+)
 
 
 @dataclass
@@ -295,11 +314,18 @@ def _fmt_bj_ms(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz).strftime("%Y-%m-%d %H:%M")
 
 
+_DATE_8_RE = re.compile(r"^20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$")
+_TS_MS_RE = re.compile(r"^1[6-9]\d{11}$")
+
+
 def _detect_uid_from_filename(filename: str) -> str:
     stem = Path(filename).stem
     m = _UID_RE.search(stem)
     if m:
-        return m.group(1)
+        cand = m.group(1)
+        if _DATE_8_RE.match(cand) or _TS_MS_RE.match(cand):
+            return ""
+        return cand
     return ""
 
 
@@ -335,57 +361,211 @@ def _parse_csv_bytes(raw: bytes, source_name: str, detected_uid: str = "") -> Ex
         row_obj = {headers[i]: _clean_cell(raw_r[i]) if i < len(raw_r) else "" for i in range(len(headers)) if headers[i]}
         if row_obj:
             dict_rows.append(row_obj)
+    in_file_uid = ""
+    if dict_rows:
+        uid_cand = _pick(dict_rows[0], _H_UID)
+        if re.fullmatch(r"\d{6,15}", uid_cand):
+            in_file_uid = uid_cand
+    uid_found = in_file_uid or detected_uid or _detect_uid_from_filename(source_name)
     return ExtractedTable(
         source_name=source_name,
         headers=[h for h in headers if h],
         rows=dict_rows,
-        detected_uid=detected_uid or _detect_uid_from_filename(source_name),
+        detected_uid=uid_found,
         raw_row_count=len(dict_rows),
     )
 
 
-def _parse_xlsx_bytes(raw: bytes, source_name: str, detected_uid: str = "") -> list[ExtractedTable]:
-    try:
-        import openpyxl  # type: ignore[import-untyped]
-    except ImportError:
+_XLSX_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_XLSX_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_XLSX_COL_RE = re.compile(r"^([A-Za-z]+)")
+
+
+def _xlsx_col_to_index(cell_ref: str) -> int:
+    m = _XLSX_COL_RE.match(cell_ref)
+    if not m:
+        return -1
+    idx = 0
+    for ch in m.group(1).upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def _xlsx_read_shared_strings(zf: zipfile.ZipFile) -> list[str]:
+    if "xl/sharedStrings.xml" not in zf.namelist():
         return []
-    wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    ns = f"{{{_XLSX_MAIN_NS}}}"
+    try:
+        root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    except ET.ParseError:
+        return []
+    out: list[str] = []
+    for si in root.findall(f"{ns}si"):
+        out.append("".join(t.text or "" for t in si.iter(f"{ns}t")))
+    return out
+
+
+def _xlsx_list_sheets(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """Return list of (sheet_name, xml_path_in_zip) without third-party dependencies."""
+    names = set(zf.namelist())
+    ns = f"{{{_XLSX_MAIN_NS}}}"
+    rel_attr = f"{{{_XLSX_REL_NS}}}id"
+    rels_map: dict[str, str] = {}
+    if "xl/_rels/workbook.xml.rels" in names:
+        try:
+            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rroot:
+                rid = rel.attrib.get("Id")
+                target = rel.attrib.get("Target", "")
+                if rid and target:
+                    if target.startswith("/"):
+                        rels_map[rid] = target.lstrip("/")
+                    elif target.startswith("xl/"):
+                        rels_map[rid] = target
+                    else:
+                        rels_map[rid] = f"xl/{target.lstrip('./')}"
+        except ET.ParseError:
+            pass
+    sheets: list[tuple[str, str]] = []
+    if "xl/workbook.xml" in names:
+        try:
+            wroot = ET.fromstring(zf.read("xl/workbook.xml"))
+            for sh in wroot.findall(f".//{ns}sheets/{ns}sheet"):
+                sname = sh.attrib.get("name") or "Sheet1"
+                rid = sh.attrib.get(rel_attr, "")
+                path = rels_map.get(rid, "")
+                if path in names:
+                    sheets.append((sname, path))
+        except ET.ParseError:
+            pass
+    if not sheets:
+        for p in sorted(names):
+            if p.startswith("xl/worksheets/sheet") and p.endswith(".xml"):
+                sheets.append((Path(p).stem, p))
+    return sheets
+
+
+def _xlsx_extract_rows(xml_bytes: bytes, shared_strings: Sequence[str]) -> list[list[str]]:
+    """Parse a worksheet XML into a list of dense string rows preserving column indices."""
+    ns = f"{{{_XLSX_MAIN_NS}}}"
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return []
+    rows_out: list[list[str]] = []
+    for row_el in root.findall(f".//{ns}sheetData/{ns}row"):
+        cells: dict[int, str] = {}
+        fallback_col = 0
+        for c_el in row_el.findall(f"{ns}c"):
+            ref = c_el.attrib.get("r", "")
+            col_idx = _xlsx_col_to_index(ref) if ref else fallback_col
+            if col_idx < 0:
+                col_idx = fallback_col
+            fallback_col = col_idx + 1
+            ctype = c_el.attrib.get("t", "")
+            if ctype == "s":
+                v_el = c_el.find(f"{ns}v")
+                if v_el is not None and v_el.text:
+                    try:
+                        val = shared_strings[int(v_el.text)]
+                    except (ValueError, IndexError):
+                        val = ""
+                else:
+                    val = ""
+            elif ctype == "inlineStr":
+                val = "".join(t.text or "" for t in c_el.iter(f"{ns}t"))
+            elif ctype == "b":
+                v_el = c_el.find(f"{ns}v")
+                val = "true" if (v_el is not None and v_el.text == "1") else "false"
+            else:
+                v_el = c_el.find(f"{ns}v")
+                val = v_el.text if (v_el is not None and v_el.text is not None) else ""
+            cleaned = _clean_cell(val)
+            if cleaned:
+                cells[col_idx] = cleaned
+        if not cells:
+            continue
+        max_col = max(cells.keys())
+        dense = [cells.get(i, "") for i in range(max_col + 1)]
+        rows_out.append(dense)
+    return rows_out
+
+
+def _find_header_and_uid_in_rows(rows: Sequence[Sequence[str]]) -> tuple[int, str]:
+    """Locate the real table header row (skipping multi-row banners) and extract UID if present."""
+    detected_uid = ""
+    best_idx = -1
+    best_score = 0
+    fallback_idx = -1
+
+    for idx, row in enumerate(rows[:25]):
+        non_empty = [c for c in row if c]
+        # Look for metadata UID pairs like ("用户 ID", "1253220893")
+        if not detected_uid:
+            for ci, cell in enumerate(non_empty):
+                if cell.lower() in _H_UID and ci + 1 < len(non_empty):
+                    cand = non_empty[ci + 1]
+                    if re.fullmatch(r"\d{6,15}", cand):
+                        detected_uid = cand
+                        break
+        if len(non_empty) < 3:
+            continue
+        if fallback_idx < 0:
+            fallback_idx = idx
+        score = sum(1 for c in non_empty if c.lower() in _KNOWN_HEADER_SET)
+        if score >= 2 and score > best_score:
+            best_score = score
+            best_idx = idx
+
+    header_idx = best_idx if best_idx >= 0 else fallback_idx
+    return header_idx, detected_uid
+
+
+def _parse_xlsx_bytes(raw: bytes, source_name: str, detected_uid: str = "") -> list[ExtractedTable]:
+    """Zero-dependency pure-stdlib XLSX parser supporting multi-row headers & merged spacer cells."""
     tables: list[ExtractedTable] = []
     try:
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            iter_rows = ws.iter_rows(values_only=True)
-            header_raw = None
-            for row in iter_rows:
-                cleaned = [_clean_cell(c) for c in row]
-                if sum(1 for c in cleaned if c) >= 3:
-                    header_raw = cleaned
-                    break
-            if not header_raw:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        return []
+    with zf:
+        shared_strings = _xlsx_read_shared_strings(zf)
+        sheets = _xlsx_list_sheets(zf)
+        for sheet_name, sheet_path in sheets:
+            raw_rows = _xlsx_extract_rows(zf.read(sheet_path), shared_strings)
+            if not raw_rows:
+                continue
+            header_idx, meta_uid = _find_header_and_uid_in_rows(raw_rows)
+            if header_idx < 0 or header_idx >= len(raw_rows):
+                continue
+            header_raw = raw_rows[header_idx]
+            col_indices = [i for i, h in enumerate(header_raw) if h]
+            if not col_indices:
                 continue
             dict_rows: list[dict[str, str]] = []
-            for row in iter_rows:
-                if not any(c is not None and str(c).strip() for c in row):
-                    continue
+            for r in raw_rows[header_idx + 1 :]:
                 row_obj = {
-                    header_raw[i]: _clean_cell(row[i]) if i < len(row) else ""
-                    for i in range(len(header_raw))
-                    if header_raw[i]
+                    header_raw[i]: (r[i] if i < len(r) else "")
+                    for i in col_indices
                 }
-                if row_obj:
+                if any(row_obj.values()):
                     dict_rows.append(row_obj)
-            label = f"{source_name}::{sheet_name}" if len(wb.sheetnames) > 1 else source_name
+            row_uid = ""
+            if dict_rows:
+                uid_cand = _pick(dict_rows[0], _H_UID)
+                if re.fullmatch(r"\d{6,15}", uid_cand):
+                    row_uid = uid_cand
+            uid_found = row_uid or meta_uid or detected_uid or _detect_uid_from_filename(source_name)
+            label = f"{source_name}::{sheet_name}" if len(sheets) > 1 else source_name
             tables.append(
                 ExtractedTable(
                     source_name=label,
-                    headers=[h for h in header_raw if h],
+                    headers=[header_raw[i] for i in col_indices],
                     rows=dict_rows,
-                    detected_uid=detected_uid or _detect_uid_from_filename(source_name),
+                    detected_uid=uid_found,
                     raw_row_count=len(dict_rows),
                 )
             )
-    finally:
-        wb.close()
     return tables
 
 
@@ -514,7 +694,11 @@ def _classify_table(table: ExtractedTable) -> tuple[str, str]:
     # 1. External deposits & withdrawals
     if (
         any(k in name_l for k in ("充提", "充值", "提现", "提币", "deposit", "withdraw"))
-        or (_has_any_header(table.headers, ("充提账户", "txid", "交易id", "address", "地址")) and _has_any_header(table.headers, _H_COIN))
+        or (
+            _has_any_header(table.headers, ("充提账户", "txid", "tx id", "address", "地址"))
+            and _has_any_header(table.headers, _H_COIN)
+            and not _has_any_header(table.headers, _H_PNL)
+        )
     ):
         return "transfers", ""
 
@@ -540,10 +724,10 @@ def _classify_table(table: ExtractedTable) -> tuple[str, str]:
     # 4. Trade fills / executions
     if (
         _has_any_header(table.headers, _H_SYMBOL)
-        and _has_any_header(table.headers, _H_EXEC_PX)
+        and (_has_any_header(table.headers, _H_EXEC_PX) or _has_any_header(table.headers, _H_ORDER_PX))
         and _has_any_header(table.headers, _H_QTY)
         and _has_any_header(table.headers, _H_TIME)
-        and not _has_any_header(table.headers, ("流水类型", "余额变动", "账户余额"))
+        and not _has_any_header(table.headers, ("流水类型", "余额变动", "账户余额", "操作"))
     ):
         return "fills", ""
 
@@ -699,7 +883,39 @@ def _build_venue_record(
             }
             return ParsedRecord("positions", "closed_pnl", rec_id, float(t_close_ms), payload, fp, source_file)
 
-        if adapter_id in ("mexc", "easicoin", "kucoin", "htx"):
+        if adapter_id == "mexc":
+            if "_" in raw_sym:
+                mexc_sym = raw_sym.strip().upper()
+            elif sym.endswith("USDT") and len(sym) > 4:
+                mexc_sym = f"{sym[:-4]}_USDT"
+            elif sym.endswith("USDC") and len(sym) > 4:
+                mexc_sym = f"{sym[:-4]}_USDC"
+            else:
+                mexc_sym = sym
+            m_mode = _pick(row, _H_MARGIN_MODE).lower()
+            open_type = 1 if ("逐仓" in m_mode or "isolated" in m_mode) else 2
+            payload = {
+                "positionId": rec_id,
+                "symbol": mexc_sym,
+                "positionType": 1 if pos_side == "long" else 2,
+                "openType": open_type,
+                "state": 3,
+                "posSide": pos_side,
+                "createTime": t_open_ms,
+                "updateTime": t_close_ms,
+                "openAvgPrice": _dec_str(open_px),
+                "closeAvgPrice": _dec_str(close_px),
+                "closeVol": float(qty),
+                "realised": _dec_str(pnl_raw + funding),
+                "fee": _dec_str(-(abs_open_fee + abs_close_fee)),
+                "holdFee": _dec_str(funding),
+                "_import_source": "file",
+                "_import_batch_id": batch_id,
+                "_import_file": source_file,
+            }
+            return ParsedRecord("positions", "positions_history", rec_id, float(t_close_ms), payload, fp, source_file)
+
+        if adapter_id in ("easicoin", "kucoin", "htx"):
             payload = {
                 "positionId": rec_id,
                 "order_id": rec_id,
@@ -754,7 +970,7 @@ def _build_venue_record(
         if ts_ms <= 0:
             return None
         pos_side, ord_side, trade_side = _normalize_side_and_action(_pick(row, _H_SIDE))
-        px, _ = _parse_amount_unit(_pick(row, _H_EXEC_PX))
+        px, _ = _parse_amount_unit(_pick(row, _H_EXEC_PX) or _pick(row, _H_ORDER_PX))
         qty, _ = _parse_amount_unit(_pick(row, _H_QTY))
         qty = abs(qty)
         if qty <= 0:
@@ -768,8 +984,20 @@ def _build_venue_record(
         order_id = _pick(row, _H_ORDER_ID)
         exec_id = _pick(row, _H_EXEC_ID)
         role_raw = _pick(row, _H_ROLE).lower()
+        maker_raw = _pick(row, _H_MAKER).lower()
+        buyer_raw = _pick(row, _H_BUYER).lower()
         order_type_raw = _pick(row, _H_ORDER_TYPE).lower()
-        is_maker = "maker" in role_raw or ("limit" in order_type_raw and "taker" not in role_raw)
+        if maker_raw in ("true", "1", "yes", "是"):
+            is_maker = True
+        elif maker_raw in ("false", "0", "no", "否"):
+            is_maker = False
+        else:
+            is_maker = "maker" in role_raw or ("limit" in order_type_raw and "taker" not in role_raw)
+        is_buyer = (
+            buyer_raw in ("true", "1", "yes", "是")
+            if buyer_raw in ("true", "false", "1", "0", "yes", "no", "是", "否")
+            else (ord_side == "buy")
+        )
         rec_id = exec_id or f"imp_fill_{order_id or sym}_{ts_ms}_{_stable_hash(sym, ord_side, ts_ms, qty, px, fee_abs, row_idx)}"
         fp = ("fill", order_id or sym, sym, ord_side, int(ts_ms // 1000), round(float(qty), 6), round(float(px), 6))
 
@@ -794,12 +1022,14 @@ def _build_venue_record(
             return ParsedRecord("fills", "fills", rec_id, float(ts_ms), payload, fp, source_file)
 
         if adapter_id == "binance":
+            bn_rec_id = f"{sym}_{exec_id}" if exec_id else rec_id
+            bn_pos_side = pos_side.upper() if trade_side in ("open_long", "close_long", "open_short", "close_short") else "BOTH"
             payload = {
-                "id": rec_id,
-                "orderId": order_id,
+                "id": int(exec_id) if exec_id.isdigit() else bn_rec_id,
+                "orderId": int(order_id) if order_id.isdigit() else order_id,
                 "symbol": sym,
                 "side": ord_side.upper(),
-                "positionSide": pos_side.upper(),
+                "positionSide": bn_pos_side,
                 "price": _dec_str(px),
                 "qty": _dec_str(qty),
                 "quoteQty": _dec_str(val),
@@ -807,11 +1037,13 @@ def _build_venue_record(
                 "commissionAsset": fee_coin,
                 "realizedPnl": _dec_str(pnl),
                 "maker": is_maker,
+                "buyer": is_buyer,
                 "time": ts_ms,
                 "_import_source": "file",
                 "_import_batch_id": batch_id,
+                "_import_file": source_file,
             }
-            return ParsedRecord("fills", "fills", rec_id, float(ts_ms), payload, fp, source_file)
+            return ParsedRecord("fills", "fills", bn_rec_id, float(ts_ms), payload, fp, source_file)
 
         if adapter_id == "gate":
             contract = f"{sym[:-4]}_USDT" if sym.endswith("USDT") and "_" not in raw_sym else raw_sym.upper().replace("-", "_")
@@ -1040,6 +1272,100 @@ def _build_venue_record(
             }
             return ParsedRecord("bills", "bills", rec_id, float(ts_ms), payload, fp, source_file)
 
+        if adapter_id == "binance":
+            op_l = b_type.strip().lower()
+            remark = _pick(row, _H_REMARK)
+            # Binance「交易流水」contains external cashflows + futures income + internal transfers
+            if "p2p" in op_l:
+                cf_type = "C2C_BUY" if amt > 0 else "C2C_SELL"
+                m_p2p = re.search(r"(\d{15,24})", remark)
+                cf_key = f"c2c_{m_p2p.group(1)}" if m_p2p else f"imp_c2c_{coin}_{ts_ms}_{_stable_hash(amt, row_idx)}"
+                cf_fp = ("bn_cf", cf_type, coin, int(ts_ms // 60000), round(float(abs(amt)), 6))
+                payload = {
+                    "cf_key": cf_key,
+                    "cf_type": cf_type,
+                    "time_ms": ts_ms,
+                    "asset": coin,
+                    "amount": _dec_str(abs(amt)),
+                    "fee": "0",
+                    "raw": {"remark": remark, "account": _pick(row, _H_ACCOUNT)},
+                    "_import_source": "file",
+                    "_import_batch_id": batch_id,
+                    "_import_file": source_file,
+                }
+                return ParsedRecord("transfers", "cashflows", cf_key, float(ts_ms), payload, cf_fp, source_file)
+
+            if op_l in ("deposit", "withdraw", "充值", "提现", "提币"):
+                cf_type = "DEPOSIT" if (op_l in ("deposit", "充值") or amt > 0) else "WITHDRAW"
+                cf_key = f"imp_{cf_type.lower()}_{coin}_{ts_ms}_{_stable_hash(cf_type, coin, ts_ms, _dec_str(abs(amt)))}"
+                cf_fp = ("bn_cf", cf_type, coin, int(ts_ms // 60000), round(float(abs(amt)), 6))
+                payload = {
+                    "cf_key": cf_key,
+                    "cf_type": cf_type,
+                    "time_ms": ts_ms,
+                    "asset": coin,
+                    "amount": _dec_str(abs(amt)),
+                    "fee": "0",
+                    "raw": {"remark": remark, "account": _pick(row, _H_ACCOUNT)},
+                    "_import_source": "file",
+                    "_import_batch_id": batch_id,
+                    "_import_file": source_file,
+                }
+                return ParsedRecord("transfers", "cashflows", cf_key, float(ts_ms), payload, cf_fp, source_file)
+
+            if "merchant acquiring" in op_l or "binance pay" in remark.lower():
+                if "crypto box" in op_l:
+                    return None
+                m_pay = re.search(r"(P_[A-Za-z0-9]+)", remark)
+                cf_key = f"pay_{m_pay.group(1)}" if m_pay else f"imp_pay_{coin}_{ts_ms}_{_stable_hash(amt, row_idx)}"
+                cf_fp = ("bn_cf", "PAY", coin, int(ts_ms // 60000), round(float(abs(amt)), 6))
+                payload = {
+                    "cf_key": cf_key,
+                    "cf_type": "PAY",
+                    "time_ms": ts_ms,
+                    "asset": coin,
+                    "amount": _dec_str(amt),
+                    "fee": "0",
+                    "raw": {"remark": remark, "account": _pick(row, _H_ACCOUNT)},
+                    "_import_source": "file",
+                    "_import_batch_id": batch_id,
+                    "_import_file": source_file,
+                }
+                return ParsedRecord("transfers", "cashflows", cf_key, float(ts_ms), payload, cf_fp, source_file)
+
+            inc_map = {
+                "realized profit and loss": "REALIZED_PNL",
+                "fee": "COMMISSION",
+                "funding fee": "FUNDING_FEE",
+                "referee commission": "COMMISSION_REBATE",
+            }
+            inc_type = inc_map.get(op_l)
+            if inc_type:
+                m_tid = re.search(r"TradeID\s*-\s*(\d+)", remark, flags=re.IGNORECASE)
+                trade_id = m_tid.group(1) if m_tid else ""
+                inc_key = f"imp_{inc_type}_{ts_ms}_{coin}_{_dec_str(amt)}_{trade_id or _stable_hash(inc_type, ts_ms, coin, _dec_str(amt), remark)}"
+                inc_fp = ("bn_inc", inc_type, coin, int(ts_ms // 1000), round(float(amt), 6))
+                payload = {
+                    "symbol": sym,
+                    "incomeType": inc_type,
+                    "income": _dec_str(amt),
+                    "asset": coin,
+                    "time": ts_ms,
+                    "info": b_type,
+                    "tradeId": trade_id,
+                    "_import_source": "file",
+                    "_import_batch_id": batch_id,
+                    "_import_file": source_file,
+                }
+                return ParsedRecord("bills", "income", inc_key, float(ts_ms), payload, inc_fp, source_file)
+
+            # Skip internal wallet transfers / copy portfolio / convert / crypto box to avoid double-counting
+            if any(
+                k in op_l
+                for k in ("transfer", "copy portfolio", "binance convert", "crypto box", "small assets", "划转", "闪兑")
+            ):
+                return None
+
         payload = {
             "id": bill_id,
             "billId": bill_id,
@@ -1119,16 +1445,30 @@ def _index_payload_fingerprints(
     fingerprints: set[tuple[Any, ...]],
     id_set: set[str],
 ) -> None:
-    """Register fuzzy/semantic fingerprints so CSV rows matching existing API rows are skipped."""
-    for id_k in ("positionId", "posId", "execId", "tradeId", "orderId", "ordId", "billId", "id", "txId", "txID"):
+    """Register fuzzy/semantic fingerprints so CSV/XLSX rows matching existing API rows are skipped."""
+    is_fill_bucket = bucket in ("fills", "futures_trades", "executions", "deals", "match_results")
+    id_keys = (
+        ("execId", "tradeId", "id")
+        if is_fill_bucket
+        else ("positionId", "posId", "execId", "tradeId", "orderId", "ordId", "billId", "cf_key", "id", "txId", "txID")
+    )
+    for id_k in id_keys:
         v = p.get(id_k)
         if v:
             id_set.add(str(v))
     sym = _normalize_symbol(str(p.get("symbol") or p.get("contract") or p.get("instId") or ""))
 
     if bucket in ("positions_history", "futures_closes", "closed_pnl", "history_positions", "closed_positions"):
-        side_raw = str(p.get("posSide") or p.get("holdSide") or p.get("side") or "long")
-        pos_side, _, _ = _normalize_side_and_action(side_raw)
+        raw_side = p.get("posSide") or p.get("holdSide") or p.get("side")
+        if raw_side is not None and str(raw_side).strip():
+            pos_side, _, _ = _normalize_side_and_action(str(raw_side))
+        elif p.get("positionType") is not None:
+            try:
+                pos_side = "short" if int(float(p["positionType"])) == 2 else "long"
+            except (TypeError, ValueError):
+                pos_side = "long"
+        else:
+            pos_side = "long"
         ts_raw = p.get("updatedTime") or p.get("uTime") or p.get("utime") or p.get("closeTime") or p.get("time") or p.get("updateTime") or 0
         try:
             t_sec = int(float(ts_raw) / 1000.0) if float(ts_raw) > 1e11 else int(float(ts_raw))
@@ -1145,7 +1485,7 @@ def _index_payload_fingerprints(
                 fingerprints.add(("pos", sym, pos_side, t_sec + dt, qty))
         return
 
-    if bucket in ("fills", "futures_trades", "executions", "deals", "match_results"):
+    if is_fill_bucket:
         ord_id = str(p.get("orderId") or p.get("ordId") or p.get("order_id") or "")
         side_raw = str(p.get("side") or "buy").lower()
         ord_side = "sell" if "sell" in side_raw else "buy"
@@ -1172,10 +1512,46 @@ def _index_payload_fingerprints(
             fingerprints.add(("order", oid))
         return
 
+    # Binance cashflows & income
+    if bucket == "cashflows" or p.get("cf_type"):
+        cf_type = str(p.get("cf_type") or "").upper()
+        asset = str(p.get("asset") or p.get("coin") or "USDT").upper()
+        ts_raw = p.get("time_ms") or p.get("ts") or p.get("time") or 0
+        try:
+            t_sec = int(float(ts_raw) / 1000.0) if float(ts_raw) > 1e11 else int(float(ts_raw))
+        except (TypeError, ValueError):
+            t_sec = 0
+        try:
+            amt = round(abs(float(p.get("amount") or 0)), 6)
+        except (TypeError, ValueError):
+            amt = 0.0
+        if cf_type and t_sec > 0:
+            t_min = t_sec // 60
+            for dm in (-2, -1, 0, 1, 2):
+                fingerprints.add(("bn_cf", cf_type, asset, t_min + dm, amt))
+        return
+
+    if bucket == "income" or p.get("incomeType"):
+        inc_type = str(p.get("incomeType") or "").upper()
+        asset = str(p.get("asset") or "USDT").upper()
+        ts_raw = p.get("time") or p.get("ts") or 0
+        try:
+            t_sec = int(float(ts_raw) / 1000.0) if float(ts_raw) > 1e11 else int(float(ts_raw))
+        except (TypeError, ValueError):
+            t_sec = 0
+        try:
+            amt = round(float(p.get("income") or p.get("amount") or 0), 6)
+        except (TypeError, ValueError):
+            amt = 0.0
+        if inc_type and t_sec > 0:
+            for dt in (-2, -1, 0, 1, 2):
+                fingerprints.add(("bn_inc", inc_type, asset, t_sec + dt, amt))
+        return
+
     # Transfers & bills
     src = str(p.get("_source") or "")
-    coin = str(p.get("coin") or p.get("currency") or p.get("ccy") or "USDT").upper()
-    ts_raw = p.get("createdTime") or p.get("ts") or p.get("cTime") or p.get("time") or p.get("createTime") or p.get("successAt") or 0
+    coin = str(p.get("coin") or p.get("currency") or p.get("ccy") or p.get("asset") or "USDT").upper()
+    ts_raw = p.get("createdTime") or p.get("ts") or p.get("cTime") or p.get("time") or p.get("time_ms") or p.get("createTime") or p.get("successAt") or 0
     try:
         t_sec = int(float(ts_raw) / 1000.0) if float(ts_raw) > 1e11 else int(float(ts_raw))
     except (TypeError, ValueError):
@@ -1281,13 +1657,24 @@ def _analyze_import(
 
             bucket_existing = existing_ids.get(rec.target_bucket, set())
             bucket_seen = seen_batch_ids.setdefault(rec.target_bucket, set())
-            raw_inner_id = str(
-                rec.payload.get("orderId")
-                or rec.payload.get("execId")
-                or rec.payload.get("positionId")
-                or rec.payload.get("txId")
-                or ""
-            )
+            if rec.category == "fills":
+                raw_inner_id = str(
+                    rec.payload.get("execId")
+                    or rec.payload.get("tradeId")
+                    or rec.payload.get("id")
+                    or ""
+                )
+            elif rec.category == "orders":
+                raw_inner_id = str(rec.payload.get("orderId") or rec.payload.get("ordId") or "")
+            elif rec.category == "positions":
+                raw_inner_id = str(rec.payload.get("positionId") or rec.payload.get("posId") or "")
+            else:
+                raw_inner_id = str(
+                    rec.payload.get("cf_key")
+                    or rec.payload.get("txId")
+                    or rec.payload.get("billId")
+                    or ""
+                )
 
             is_dup = (
                 rec.record_id in bucket_existing
@@ -1306,6 +1693,7 @@ def _analyze_import(
         totals["parsed"] += f_parsed
         totals["new"] += f_new
         totals["duplicates"] += f_dup
+        # Note: mixed files (e.g. Binance 交易流水) may emit both bills and transfers
         cat_stat = category_counts.setdefault(cat, {"label_zh": _CATEGORY_ZH.get(cat, cat), "new": 0, "duplicates": 0})
         cat_stat["new"] += f_new
         cat_stat["duplicates"] += f_dup
