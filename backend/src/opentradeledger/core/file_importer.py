@@ -131,35 +131,87 @@ _SKIP_FILENAME_TOKENS = (
     "shark-fin",
 )
 
-# Header alias normalization helpers (lowercase stripped)
+# Header alias normalization helpers (lowercase stripped, with trailing (UTC...)/(USDT)/(张) auto-stripped)
+_HEADER_PARENS_RE = re.compile(r"\s*[\(（]\s*(?:utc[^\)）]*|usdt|usdc|usd|张|币|contracts?)\s*[\)）]\s*$", re.IGNORECASE)
+
+
+def _norm_header_key(h: str) -> str:
+    s = h.strip().lower()
+    s = _HEADER_PARENS_RE.sub("", s).strip()
+    return s
+
+
 _H_UID = ("uid", "用户 id", "用户id", "user id", "userid")
-_H_SYMBOL = ("交易对", "币对", "合约", "代币名称/币种名称/币对", "symbol", "instid", "contract", "market", "pair", "futures")
-_H_SIDE = ("持仓方向", "方向", "买卖方向", "posside", "holdside", "side", "direction", "position side")
-_H_OPEN_TIME = ("开仓时间", "开仓时间(utc+08:00)", "开仓时间(utc+8)", "开仓时间(utc)", "open time", "created time", "ctime", "entry time")
-_H_CLOSE_TIME = ("平仓时间", "全部平仓时间", "平仓时间(utc+08:00)", "平仓时间(utc+8)", "平仓时间(utc)", "close time", "updated time", "utime", "exit time")
-_H_TIME = ("时间", "成交时间", "下单时间", "日期", "time", "timestamp", "date", "date(utc)", "createdtime", "create time", "fill time", "exec time")
-_H_OPEN_PX = ("开仓均价", "开仓价", "entry price", "open price", "avg entry price", "openpriceavg")
-_H_CLOSE_PX = ("平仓均价", "平仓价", "exit price", "close price", "avg close price", "closepriceavg")
-_H_EXEC_PX = ("成交价", "成交均价", "price", "exec price", "fill price", "avg price", "avgprice", "average price")
+_H_SYMBOL = (
+    "交易对", "币对", "合约", "合约代码", "交易品种", "代币名称/币种名称/币对",
+    "symbol", "instid", "instrument", "contract", "contracts", "contract code",
+    "market", "pair", "futures",
+)
+_H_SIDE = (
+    "持仓方向", "方向", "买卖方向", "平仓方向",
+    "posside", "holdside", "side", "direction", "dir", "position side", "closing direction",
+)
+_H_OFFSET = ("开平", "开平方向", "offset", "close type")
+_H_OPEN_TIME = (
+    "开仓时间", "创建时间",
+    "open time", "created time", "creation time", "ctime", "entry time",
+)
+_H_CLOSE_TIME = (
+    "平仓时间", "全部平仓时间", "更新时间",
+    "close time", "updated time", "utime", "exit time",
+)
+_H_TIME = (
+    "时间", "成交时间", "下单时间", "交易时间", "日期",
+    "time", "timestamp", "date", "createdtime", "create time", "created time",
+    "creation time", "fill time", "exec time", "trade time",
+)
+_H_OPEN_PX = (
+    "开仓均价", "开仓价",
+    "entry price", "open price", "avg entry price", "average open price", "openpriceavg",
+)
+_H_CLOSE_PX = (
+    "平仓均价", "平仓价",
+    "exit price", "close price", "avg close price", "average close price", "closepriceavg",
+)
+_H_EXEC_PX = (
+    "成交价", "成交价格", "成交均价",
+    "price", "px", "exec price", "fill price", "filled price", "deal price",
+    "trade price", "avg price", "avgprice", "average price",
+)
 _H_ORDER_PX = ("价格", "委托价", "委托价格", "order price", "limit price")
-_H_QTY = ("平仓数量", "平仓数量（张）", "平仓数量(张)", "累计平均量", "累计平仓量", "最大持仓量", "成交量", "成交数量", "数量", "qty", "quantity", "size", "amount", "filled", "executed", "closed qty", "close qty", "volume")
+_H_QTY = (
+    "平仓数量", "累计平均量", "累计平仓量", "最大持仓量", "成交量", "成交数量", "数量",
+    "qty", "quantity", "size", "sz", "amount", "filled", "filled amount", "filled size",
+    "executed", "closed qty", "close qty", "closed volume", "trade volume", "volume",
+)
 _H_ORDER_QTY = ("委托量", "委托数量", "order qty", "order quantity", "origqty")
-_H_VALUE = ("平仓价值", "成交额", "成交金额", "金额", "notional", "value", "quote qty", "total", "turnover", "execvalue")
-_H_PNL = ("仓位盈亏", "已实现盈亏", "已实现收益", "已实现利润", "实现盈亏", "盈亏", "净盈亏", "realized pnl", "realised pnl", "closed pnl", "pnl", "net profit", "profit")
+_H_VALUE = (
+    "平仓价值", "成交额", "成交金额", "金额",
+    "notional", "ntl", "value", "quote qty", "total", "turnover", "execvalue", "funds",
+)
+_H_PNL = (
+    "仓位盈亏", "已实现盈亏", "已实现收益", "已实现利润", "实现盈亏", "收益", "盈亏", "净盈亏",
+    "realized pnl", "realised pnl", "realized profit and loss", "closed pnl", "closed p&l",
+    "closedpnl", "pnl", "net profit", "profit",
+)
 _H_FUNDING = ("资金费用", "资金费", "funding", "funding fee", "totalfunding")
 _H_OPEN_FEE = ("开仓手续费", "open fee", "openfeetotal")
 _H_CLOSE_FEE = ("平仓手续费", "close fee", "closefeetotal")
-_H_FEE = ("手续费", "交易手续费", "fee", "commission", "trading fee")
-_H_ORDER_ID = ("订单号", "订单编号", "委托号", "order id", "orderid", "ordid", "order no")
+_H_FEE = ("手续费", "交易手续费", "fee", "commission", "trading fee", "transaction fee")
+_H_FEE_COIN = ("手续费币种", "手续费单位", "佣金币种", "fee currency", "fee unit", "fee coin", "commission asset")
+_H_ORDER_ID = ("订单号", "订单id", "订单编号", "委托号", "委托id", "order id", "orderid", "ordid", "order no")
 _H_EXEC_ID = ("成交号", "成交id", "交易 id", "交易id", "trade id", "tradeid", "exec id", "execid", "fill id", "match id")
 _H_POS_ID = ("仓位id", "position id", "positionid", "posid")
 _H_STATUS = ("状态", "订单状态", "status", "state")
-_H_TYPE = ("流水类型", "类型", "业务", "操作", "operation", "type", "bill type", "business type", "category", "action")
+_H_TYPE = (
+    "流水类型", "账单类型", "类型", "业务", "操作",
+    "operation", "type", "bill type", "business type", "category", "action",
+)
 _H_TRADE_TYPE = ("交易类型", "产品类型", "product type", "trade type", "account type")
-_H_ORDER_TYPE = ("委托类型", "订单类型", "order type", "exec type")
+_H_ORDER_TYPE = ("委托类型", "订单类型", "order type", "exec type", "exit type")
 _H_COIN = ("币种", "资产", "currency", "coin", "asset", "ccy")
 _H_BALANCE = ("账户余额", "余额", "balance", "bal")
-_H_CHANGE = ("余额变动", "变动", "变更", "change", "cashflow", "delta")
+_H_CHANGE = ("余额变动", "变动", "变更", "change", "cashflow", "delta", "payment")
 _H_TX_ID = ("txid", "tx id", "txhash", "hash", "transaction id")
 _H_MARGIN_MODE = ("保证金模式", "margin mode", "mgnmode")
 _H_ROLE = ("角色", "maker/taker", "role", "liquidity", "tradescope", "execscope")
@@ -169,11 +221,11 @@ _H_ACCOUNT = ("账户", "account", "钱包", "wallet")
 _H_REMARK = ("备注", "remark", "note", "memo")
 
 _KNOWN_HEADER_SET = frozenset(
-    h.lower()
+    _norm_header_key(h)
     for group in (
-        _H_UID, _H_SYMBOL, _H_SIDE, _H_OPEN_TIME, _H_CLOSE_TIME, _H_TIME,
+        _H_UID, _H_SYMBOL, _H_SIDE, _H_OFFSET, _H_OPEN_TIME, _H_CLOSE_TIME, _H_TIME,
         _H_OPEN_PX, _H_CLOSE_PX, _H_EXEC_PX, _H_ORDER_PX, _H_QTY, _H_ORDER_QTY,
-        _H_VALUE, _H_PNL, _H_FUNDING, _H_OPEN_FEE, _H_CLOSE_FEE, _H_FEE,
+        _H_VALUE, _H_PNL, _H_FUNDING, _H_OPEN_FEE, _H_CLOSE_FEE, _H_FEE, _H_FEE_COIN,
         _H_ORDER_ID, _H_EXEC_ID, _H_POS_ID, _H_STATUS, _H_TYPE, _H_TRADE_TYPE,
         _H_ORDER_TYPE, _H_COIN, _H_BALANCE, _H_CHANGE, _H_TX_ID, _H_MARGIN_MODE,
         _H_ROLE, _H_MAKER, _H_BUYER, _H_ACCOUNT, _H_REMARK,
@@ -512,7 +564,7 @@ def _find_header_and_uid_in_rows(rows: Sequence[Sequence[str]]) -> tuple[int, st
             continue
         if fallback_idx < 0:
             fallback_idx = idx
-        score = sum(1 for c in non_empty if c.lower() in _KNOWN_HEADER_SET)
+        score = sum(1 for c in non_empty if _norm_header_key(c) in _KNOWN_HEADER_SET)
         if score >= 2 and score > best_score:
             best_score = score
             best_idx = idx
@@ -631,16 +683,23 @@ def extract_tabular_files(
 
 
 def _pick(row: Mapping[str, str], aliases: Sequence[str]) -> str:
-    lower_map = {k.strip().lower(): v for k, v in row.items()}
+    lower_map: dict[str, str] = {}
+    for k, v in row.items():
+        if v == "":
+            continue
+        kl = k.strip().lower()
+        lower_map.setdefault(kl, v)
+        kn = _norm_header_key(k)
+        lower_map.setdefault(kn, v)
     for a in aliases:
         al = a.lower()
-        if al in lower_map and lower_map[al] != "":
+        if al in lower_map:
             return lower_map[al]
     return ""
 
 
 def _has_any_header(headers: Sequence[str], aliases: Sequence[str]) -> bool:
-    hset = {h.strip().lower() for h in headers}
+    hset = {h.strip().lower() for h in headers} | {_norm_header_key(h) for h in headers}
     return any(a.lower() in hset for a in aliases)
 
 
@@ -649,6 +708,10 @@ def _normalize_symbol(raw: str) -> str:
     for suffix in ("PERP", "SWAP", "UMCBL", "DMCBL", "CMCBL"):
         if s.endswith(suffix) and len(s) > len(suffix):
             s = s[: -len(suffix)]
+    if s.endswith("USDTM") and len(s) > 5:
+        s = s[:-1]
+    if s.startswith("XBT") and len(s) > 3:
+        s = "BTC" + s[3:]
     return s
 
 
@@ -708,13 +771,17 @@ def _classify_table(table: ExtractedTable) -> tuple[str, str]:
     ):
         return "transfers", ""
 
-    # 2. Futures historical positions
+    # 2. Futures historical positions (including Bybit Closed P&L: Contracts + Entry Price + Exit Price + Closed P&L)
     if (
         _has_any_header(table.headers, _H_OPEN_TIME)
         and _has_any_header(table.headers, _H_CLOSE_TIME)
         and _has_any_header(table.headers, _H_PNL)
     ) or (
-        any(k in name_l for k in ("历史仓位", "position history", "closed_pnl", "closed-pnl", "closedpnl"))
+        _has_any_header(table.headers, _H_OPEN_PX)
+        and _has_any_header(table.headers, _H_CLOSE_PX)
+        and _has_any_header(table.headers, _H_PNL)
+    ) or (
+        any(k in name_l for k in ("历史仓位", "position history", "closed_pnl", "closed-pnl", "closedpnl", "closed p&l"))
         and _has_any_header(table.headers, _H_PNL)
     ):
         return "positions", ""
@@ -727,9 +794,9 @@ def _classify_table(table: ExtractedTable) -> tuple[str, str]:
     ):
         return "orders", ""
 
-    # 4. Trade fills / executions
+    # 4. Trade fills / executions (also covers Hyperliquid: time, coin, dir, px, sz, ntl, fee, closedPnl)
     if (
-        _has_any_header(table.headers, _H_SYMBOL)
+        (_has_any_header(table.headers, _H_SYMBOL) or (_has_any_header(table.headers, _H_COIN) and _has_any_header(table.headers, ("px", "sz", "ntl", "closedpnl"))))
         and (_has_any_header(table.headers, _H_EXEC_PX) or _has_any_header(table.headers, _H_ORDER_PX))
         and _has_any_header(table.headers, _H_QTY)
         and _has_any_header(table.headers, _H_TIME)
@@ -776,7 +843,15 @@ def _build_venue_record(
         sym = _normalize_symbol(raw_sym)
         if not sym:
             return None
-        pos_side, _, _ = _normalize_side_and_action(_pick(row, _H_SIDE))
+        raw_side_str = _pick(row, _H_SIDE)
+        offset_str = _pick(row, _H_OFFSET)
+        combined_side = f"{offset_str} {raw_side_str}".strip() if offset_str else raw_side_str
+        # Bybit "Closing Direction": Sell closes a Long position, Buy closes a Short position
+        if _has_any_header(list(row.keys()), ("closing direction", "平仓方向")):
+            cs = raw_side_str.strip().lower()
+            pos_side = "long" if ("sell" in cs or "卖" in cs) else "short"
+        else:
+            pos_side, _, _ = _normalize_side_and_action(combined_side)
         t_open_ms = _parse_timestamp_ms(_pick(row, _H_OPEN_TIME) or _pick(row, _H_TIME), tz_offset_hours)
         t_close_ms = _parse_timestamp_ms(_pick(row, _H_CLOSE_TIME) or _pick(row, _H_TIME), tz_offset_hours)
         if t_close_ms <= 0:
@@ -969,14 +1044,17 @@ def _build_venue_record(
     if category == "fills":
         if trade_type and not _is_futures_trade_type(trade_type):
             return None
-        raw_sym = _pick(row, _H_SYMBOL)
+        raw_sym = _pick(row, _H_SYMBOL) or _pick(row, _H_COIN)
         sym = _normalize_symbol(raw_sym)
         if not sym:
             return None
         ts_ms = _parse_timestamp_ms(_pick(row, _H_TIME), tz_offset_hours)
         if ts_ms <= 0:
             return None
-        pos_side, ord_side, trade_side = _normalize_side_and_action(_pick(row, _H_SIDE))
+        raw_side_str = _pick(row, _H_SIDE)
+        offset_str = _pick(row, _H_OFFSET)
+        combined_side = f"{offset_str} {raw_side_str}".strip() if offset_str else raw_side_str
+        pos_side, ord_side, trade_side = _normalize_side_and_action(combined_side)
         px, _ = _parse_amount_unit(_pick(row, _H_EXEC_PX) or _pick(row, _H_ORDER_PX))
         qty, _ = _parse_amount_unit(_pick(row, _H_QTY))
         qty = abs(qty)
@@ -985,7 +1063,8 @@ def _build_venue_record(
         val, _ = _parse_amount_unit(_pick(row, _H_VALUE))
         if val <= 0 and px > 0:
             val = qty * px
-        fee, fee_coin = _parse_amount_unit(_pick(row, _H_FEE))
+        fee_coin_col = _pick(row, _H_FEE_COIN).upper()
+        fee, fee_coin = _parse_amount_unit(_pick(row, _H_FEE), fee_coin_col or "USDT")
         fee_abs = abs(fee)
         pnl, _ = _parse_amount_unit(_pick(row, _H_PNL))
         order_id = _pick(row, _H_ORDER_ID)
@@ -1104,6 +1183,26 @@ def _build_venue_record(
                 "_import_batch_id": batch_id,
             }
             return ParsedRecord("fills", "executions", rec_id, float(ts_ms), payload, fp, source_file)
+
+        if adapter_id == "hyperliquid":
+            hl_coin = raw_sym.strip().upper().replace("USDT", "").replace("USDC", "").replace("-PERP", "") or sym
+            payload = {
+                "tid": rec_id,
+                "oid": order_id,
+                "coin": hl_coin,
+                "symbol": hl_coin,
+                "side": "B" if ord_side == "buy" else "A",
+                "dir": raw_side_str or trade_side,
+                "px": _dec_str(px),
+                "sz": _dec_str(qty),
+                "closedPnl": _dec_str(pnl),
+                "fee": _dec_str(fee_abs),
+                "feeToken": fee_coin,
+                "time": ts_ms,
+                "_import_source": "file",
+                "_import_batch_id": batch_id,
+            }
+            return ParsedRecord("fills", "fills", rec_id, float(ts_ms), payload, fp, source_file)
 
         payload = {
             "id": rec_id,

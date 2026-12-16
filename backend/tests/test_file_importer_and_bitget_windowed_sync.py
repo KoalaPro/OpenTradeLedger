@@ -482,3 +482,75 @@ def test_gate_csv_futures_positions_chinese_unit_and_dedup(tmp_path: Path) -> No
     eth = next(r for r in rows if r["contract"] == "ETH_USDT")
     assert eth["accum_size"] == "1490.9"
     assert eth["pnl"] == "-318.08"
+
+
+@pytest.mark.parametrize(
+    ("venue_id", "filename", "csv_text", "expected_cat"),
+    [
+        (
+            "okx",
+            "okx_fills_en.csv",
+            "Instrument,Order ID,Trade ID,Time(UTC+0),Side,Filled Price,Filled Amount,Fee,Fee Currency,Realized PnL\n"
+            "BTC-USDT-SWAP,5001,9001,2026-09-01 10:00:00,buy,60000,0.5,-15,USDT,0\n",
+            "fills",
+        ),
+        (
+            "okx",
+            "okx_fills_zh.csv",
+            "交易品种,订单ID,成交ID,成交时间,方向,成交价格,成交数量,手续费,手续费币种,收益\n"
+            "ETH-USDT-SWAP,5002,9002,2026-09-01 11:00:00,卖出,3000,2,-3,USDT,50\n",
+            "fills",
+        ),
+        (
+            "bybit",
+            "Bybit_Closed_PnL.csv",
+            "Contracts,Closing Direction,Qty,Entry Price,Exit Price,Closed P&L,Exit Type,Trade Time(UTC+0)\n"
+            "BTCUSDT,Sell,0.2,60000,62000,395.5,Trade,2026-09-02 12:00:00\n",
+            "positions",
+        ),
+        (
+            "kucoin",
+            "kucoin_futures_trades.csv",
+            "Trade ID,Order ID,Symbol,Side,Deal Price,Filled Size,Funds,Fee,Fee Currency,Realized PNL,Trade Time(UTC+8)\n"
+            "kc1,kco1,XBTUSDTM,Buy,61000,10,6100,3.05,USDT,0,2026-09-03 08:00:00\n",
+            "fills",
+        ),
+        (
+            "bingx",
+            "bingx_positions.csv",
+            "Position ID,Symbol,Side,Average Open Price,Average Close Price,Closed Volume,Realized PnL,Transaction Fee,Creation Time,Close Time\n"
+            "bx1,ETH-USDT,Open Long,3000,3100,5,495,-5,2026-09-04 08:00:00,2026-09-04 09:00:00\n",
+            "positions",
+        ),
+        (
+            "htx",
+            "htx_futures_fills.csv",
+            "Order ID,Contract Code,Direction,Offset,Trade Price,Trade Volume,Realized Profit and Loss,Fee,Created Time\n"
+            "htx1,BTC-USDT,sell,close,63000,2,120,-2.5,2026-09-05 14:00:00\n",
+            "fills",
+        ),
+        (
+            "hyperliquid",
+            "hyperliquid_trade_history.csv",
+            "time,coin,dir,px,sz,ntl,fee,closedPnl\n"
+            "2026-09-06 15:00:00,HYPE,Close Long,25.5,100,2550,0.89,142.3\n",
+            "fills",
+        ),
+    ],
+)
+def test_public_exchange_csv_formats_parse_and_dedup(
+    tmp_path: Path,
+    venue_id: str,
+    filename: str,
+    csv_text: str,
+    expected_cat: str,
+) -> None:
+    store = LedgerStore(tmp_path)
+    files = [(filename, csv_text.encode("utf-8-sig"))]
+    res1 = commit_venue_import(store, venue_id, files, tz_offset_hours=8)
+    assert res1["totals"]["new"] == 1
+    assert res1["files"][0]["category"] == expected_cat
+    # Re-importing the exact same file is 100% deduplicated
+    res2 = preview_venue_import(store, venue_id, files, tz_offset_hours=8)
+    assert res2["totals"]["new"] == 0
+    assert res2["totals"]["duplicates"] == 1
