@@ -652,6 +652,12 @@ def _normalize_symbol(raw: str) -> str:
     return s
 
 
+def _fingerprint_symbol(raw: str) -> str:
+    """Canonical symbol used only for cross-source dedup fingerprints (e.g. SPCXSTOCK_USDT == SPCXUSDT)."""
+    s = _normalize_symbol(raw)
+    return re.sub(r"STOCK(USDT|USDC)$", r"\1", s)
+
+
 def _normalize_side_and_action(raw_side: str) -> tuple[str, str, str]:
     """Return (pos_side: 'long'|'short', order_side: 'buy'|'sell', trade_side: str)."""
     s = raw_side.strip().lower()
@@ -794,7 +800,7 @@ def _build_venue_record(
         abs_close_fee = abs(close_fee)
         pos_id = _pick(row, _H_POS_ID) or _pick(row, _H_ORDER_ID)
         rec_id = pos_id or f"imp_pos_{sym}_{pos_side}_{t_close_ms}_{_stable_hash(t_open_ms, t_close_ms, qty, pnl_raw, row_idx)}"
-        fp = ("pos", sym, pos_side, int(t_close_ms // 1000), round(float(qty), 6))
+        fp = ("pos", _fingerprint_symbol(sym), pos_side, int(t_close_ms // 1000), round(float(qty), 6))
 
         if adapter_id == "bitget":
             # Verified against live Bitget API:
@@ -999,7 +1005,7 @@ def _build_venue_record(
             else (ord_side == "buy")
         )
         rec_id = exec_id or f"imp_fill_{order_id or sym}_{ts_ms}_{_stable_hash(sym, ord_side, ts_ms, qty, px, fee_abs, row_idx)}"
-        fp = ("fill", order_id or sym, sym, ord_side, int(ts_ms // 1000), round(float(qty), 6), round(float(px), 6))
+        fp = ("fill", order_id or _fingerprint_symbol(sym), _fingerprint_symbol(sym), ord_side, int(ts_ms // 1000), round(float(qty), 6), round(float(px), 6))
 
         if adapter_id == "bitget":
             payload = {
@@ -1456,7 +1462,7 @@ def _index_payload_fingerprints(
         v = p.get(id_k)
         if v:
             id_set.add(str(v))
-    sym = _normalize_symbol(str(p.get("symbol") or p.get("contract") or p.get("instId") or ""))
+    sym = _fingerprint_symbol(str(p.get("symbol") or p.get("contract") or p.get("instId") or ""))
 
     if bucket in ("positions_history", "futures_closes", "closed_pnl", "history_positions", "closed_positions"):
         raw_side = p.get("posSide") or p.get("holdSide") or p.get("side")

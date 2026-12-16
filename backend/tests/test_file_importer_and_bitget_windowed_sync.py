@@ -372,7 +372,7 @@ def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> Non
     store = LedgerStore(tmp_path)
     scope = store.venue_scope("mexc")
     scope.set_kv("account_uid", "55667788")
-    # Seed 1 existing API short position (positionType=2, symbol=BTC_USDT)
+    # Seed 1 existing API short position (BTC_USDT) and 1 stock-futures long position (SPCXSTOCK_USDT)
     scope.upsert_records(
         "positions_history",
         [
@@ -387,7 +387,19 @@ def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> Non
                 "realised": 4.6931,
                 "createTime": 1792584151000,
                 "updateTime": 1792797441000,
-            }
+            },
+            {
+                "positionId": 1498029813,
+                "symbol": "SPCXSTOCK_USDT",
+                "positionType": 1,
+                "openType": 2,
+                "closeVol": 1300,
+                "openAvgPrice": 100.0,
+                "closeAvgPrice": 99.0,
+                "realised": -10.53,
+                "createTime": 1789479868000,
+                "updateTime": 1789480234000,
+            },
         ],
         key_fn=lambda r: str(r["positionId"]),
         ts_fn=lambda r: float(r["updateTime"]),
@@ -404,6 +416,11 @@ def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> Non
                 "A": "55667788", "B": "BTCUSDT", "C": "2026-10-21 20:02:31", "D": "2026-10-24 07:17:21",
                 "E": "逐仓", "F": "83506.7", "G": "80703", "H": "空",
                 "I": "17", "J": "0.1116USDT", "K": "4.6931USDT", "L": "全部平仓",
+            },
+            {
+                "A": "55667788", "B": "SPCXUSDT", "C": "2026-09-15 21:44:28", "D": "2026-09-15 21:50:34",
+                "E": "全仓", "F": "100.0", "G": "99.0", "H": "多",
+                "I": "1300", "J": "0.2USDT", "K": "-10.53USDT", "L": "全部平仓",
             },
             {
                 "A": "55667788", "B": "ETHUSDT", "C": "2026-07-01 10:00:00", "D": "2026-07-01 11:00:00",
@@ -423,9 +440,9 @@ def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> Non
     assert res["uid_mismatch"] is False
     assert res["detected_uids"] == ["55667788"]
     assert res["totals"]["new"] == 1
-    assert res["totals"]["duplicates"] == 1
+    assert res["totals"]["duplicates"] == 2
     rows = scope.load_records("positions_history")
-    assert len(rows) == 2
+    assert len(rows) == 3
     eth_row = next(r for r in rows if r["symbol"] == "ETH_USDT")
     assert eth_row["positionType"] == 1
     assert eth_row["openType"] == 2
