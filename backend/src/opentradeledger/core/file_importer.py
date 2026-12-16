@@ -136,16 +136,16 @@ _H_UID = ("uid", "用户 id", "用户id", "user id", "userid")
 _H_SYMBOL = ("交易对", "币对", "合约", "代币名称/币种名称/币对", "symbol", "instid", "contract", "market", "pair", "futures")
 _H_SIDE = ("持仓方向", "方向", "买卖方向", "posside", "holdside", "side", "direction", "position side")
 _H_OPEN_TIME = ("开仓时间", "开仓时间(utc+08:00)", "开仓时间(utc+8)", "开仓时间(utc)", "open time", "created time", "ctime", "entry time")
-_H_CLOSE_TIME = ("平仓时间", "平仓时间(utc+08:00)", "平仓时间(utc+8)", "平仓时间(utc)", "close time", "updated time", "utime", "exit time")
+_H_CLOSE_TIME = ("平仓时间", "全部平仓时间", "平仓时间(utc+08:00)", "平仓时间(utc+8)", "平仓时间(utc)", "close time", "updated time", "utime", "exit time")
 _H_TIME = ("时间", "成交时间", "下单时间", "日期", "time", "timestamp", "date", "date(utc)", "createdtime", "create time", "fill time", "exec time")
 _H_OPEN_PX = ("开仓均价", "开仓价", "entry price", "open price", "avg entry price", "openpriceavg")
 _H_CLOSE_PX = ("平仓均价", "平仓价", "exit price", "close price", "avg close price", "closepriceavg")
 _H_EXEC_PX = ("成交价", "成交均价", "price", "exec price", "fill price", "avg price", "avgprice", "average price")
 _H_ORDER_PX = ("价格", "委托价", "委托价格", "order price", "limit price")
-_H_QTY = ("平仓数量", "平仓数量（张）", "平仓数量(张)", "成交量", "成交数量", "数量", "qty", "quantity", "size", "amount", "filled", "executed", "closed qty", "close qty", "volume")
+_H_QTY = ("平仓数量", "平仓数量（张）", "平仓数量(张)", "累计平均量", "累计平仓量", "最大持仓量", "成交量", "成交数量", "数量", "qty", "quantity", "size", "amount", "filled", "executed", "closed qty", "close qty", "volume")
 _H_ORDER_QTY = ("委托量", "委托数量", "order qty", "order quantity", "origqty")
 _H_VALUE = ("平仓价值", "成交额", "成交金额", "金额", "notional", "value", "quote qty", "total", "turnover", "execvalue")
-_H_PNL = ("仓位盈亏", "已实现盈亏", "已实现利润", "实现盈亏", "盈亏", "净盈亏", "realized pnl", "realised pnl", "closed pnl", "pnl", "net profit", "profit")
+_H_PNL = ("仓位盈亏", "已实现盈亏", "已实现收益", "已实现利润", "实现盈亏", "盈亏", "净盈亏", "realized pnl", "realised pnl", "closed pnl", "pnl", "net profit", "profit")
 _H_FUNDING = ("资金费用", "资金费", "funding", "funding fee", "totalfunding")
 _H_OPEN_FEE = ("开仓手续费", "open fee", "openfeetotal")
 _H_CLOSE_FEE = ("平仓手续费", "close fee", "closefeetotal")
@@ -227,7 +227,7 @@ _CATEGORY_ZH = {
     "transfers": "外部充提记录",
 }
 
-_UNIT_NUM_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9_-]*)\s*$")
+_UNIT_NUM_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9_\-\u4e00-\u9fff]*)\s*$")
 _UID_RE = re.compile(r"(?:^|[\s_-])(\d{7,14})(?:[\s_-]20\d{2}-\d{2}-\d{2}|$)")
 
 
@@ -833,14 +833,15 @@ def _build_venue_record(
             return ParsedRecord("positions", "positions_history", rec_id, float(t_close_ms), payload, fp, source_file)
 
         if adapter_id == "gate":
-            contract = f"{sym[:-4]}_USDT" if sym.endswith("USDT") and "_" not in raw_sym else raw_sym.upper().replace("-", "_")
+            contract = f"{sym[:-4]}_USDT" if sym.endswith("USDT") and "_" not in raw_sym else raw_sym.upper().replace("-", "_").replace("/", "_")
             net_p = pnl_raw + funding
             payload = {
                 "contract": contract,
                 "side": pos_side,
                 "first_open_time": int(t_open_ms // 1000),
                 "time": int(t_close_ms // 1000),
-                "max_size": _dec_str(qty),
+                "accum_size": _dec_str(qty),
+                "max_size": _dec_str(qty if pos_side == "long" else -qty),
                 "long_price": _dec_str(open_px if pos_side == "long" else close_px),
                 "short_price": _dec_str(close_px if pos_side == "long" else open_px),
                 "pnl_pnl": _dec_str(pnl_raw + abs_open_fee + abs_close_fee),
@@ -1480,7 +1481,7 @@ def _index_payload_fingerprints(
             t_sec = int(float(ts_raw) / 1000.0) if float(ts_raw) > 1e11 else int(float(ts_raw))
         except (TypeError, ValueError):
             t_sec = 0
-        qty_raw = p.get("closeTotalPos") or p.get("openTotalPos") or p.get("closedSize") or p.get("closed_size") or p.get("max_size") or p.get("closeVol") or p.get("size") or 0
+        qty_raw = p.get("closeTotalPos") or p.get("openTotalPos") or p.get("closedSize") or p.get("closed_size") or p.get("accum_size") or p.get("max_size") or p.get("closeVol") or p.get("size") or 0
         try:
             qty = round(abs(float(qty_raw)), 6)
         except (TypeError, ValueError):

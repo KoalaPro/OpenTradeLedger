@@ -446,3 +446,39 @@ def test_mexc_xlsx_positions_uid_priority_and_short_dedup(tmp_path: Path) -> Non
     eth_row = next(r for r in rows if r["symbol"] == "ETH_USDT")
     assert eth_row["positionType"] == 1
     assert eth_row["openType"] == 2
+
+
+def test_gate_csv_futures_positions_chinese_unit_and_dedup(tmp_path: Path) -> None:
+    store = LedgerStore(tmp_path)
+    scope = store.venue_scope("gate")
+    scope.upsert_records(
+        "futures_closes",
+        [
+            {
+                "contract": "BTC_USDT",
+                "side": "long",
+                "first_open_time": 1796275256,
+                "time": 1796275974,
+                "accum_size": "2116",
+                "max_size": "2116",
+                "long_price": "58149.5",
+                "short_price": "57684.0",
+                "pnl": "-107.07",
+            }
+        ],
+        key_fn=lambda r: f"{r['contract']}_{r['first_open_time']}_{r['time']}_{r['side']}",
+        ts_fn=lambda r: float(r["time"]),
+    )
+    gate_csv = (
+        "合约,保证金模式,杠杆倍数,方向,状态,开仓时间,开仓均价,平仓均价,累计平均量,最大持仓量,已实现收益,已实现收益率,全部平仓时间\n"
+        "BTC/USDT,全仓,200\t,多,全部平仓,2026-12-03 13:20:56,58149.5\t,57684.0\t,2116 张,2116 张,-107.07USDT,-151.34%,2026-12-03 13:32:54\n"
+        "ETH/USDT,全仓,200\t,空,全部平仓,2026-11-27 23:11:31,1650.00\t,1670.17\t,1490.9 张,-1490.9 张,-318.08USDT,-224.72%,2026-11-27 23:36:16\n"
+    ).encode("utf-8-sig")
+    res = commit_venue_import(store, "gate", [("Futures_Position_2026-12-16 12_28_43.csv", gate_csv)], tz_offset_hours=8)
+    assert res["totals"]["parsed"] == 2
+    assert res["totals"]["new"] == 1
+    assert res["totals"]["duplicates"] == 1
+    rows = scope.load_records("futures_closes")
+    eth = next(r for r in rows if r["contract"] == "ETH_USDT")
+    assert eth["accum_size"] == "1490.9"
+    assert eth["pnl"] == "-318.08"
