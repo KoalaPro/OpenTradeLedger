@@ -1,6 +1,7 @@
 import type {
   AuthStatusPayload,
   CopyWatcherStatusPayload,
+  LeadPerformance,
   DashboardData,
   DiscoveredSubaccount,
   ExchangeAdapterInfo,
@@ -368,6 +369,9 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ base_url: baseUrl, api_key: apiKey }),
     })
+  },
+  getLeadPerformance(id: string, days: number, summary: boolean): Promise<LeadPerformance> {
+    return req(`/api/v1/extensions/copy-watcher/performance/${encodeURIComponent(id)}?days=${days}&summary=${summary}`)
   },
   getCopyWatcher(refresh = false): Promise<CopyWatcherStatusPayload> {
     const qs = refresh ? '?refresh=true' : ''

@@ -25,6 +25,7 @@ from opentradeledger.api.http_helpers import (
     build_monogram_svg,
     resolve_client_key,
 )
+from opentradeledger.core.lead_performance import PERIODS
 from opentradeledger.api.routes_exchanges import register_exchange_routes
 from opentradeledger.api.schemas import (
     AiModelsRequest,
@@ -587,6 +588,17 @@ def create_app(
         if enable_background_sync and st["items"] and all(it["status"] == "PENDING" for it in st["items"]):
             return await copy_watcher.poll_once(force_trades=True)
         return st
+
+    @app.get("/api/v1/extensions/copy-watcher/performance/{portfolio_id}")
+    async def watcher_performance(portfolio_id: str, days: int = 30, summary: bool = False) -> dict[str, Any]:
+        if days not in PERIODS:
+            raise HTTPException(422, "Unsupported time range")
+        if ledger_service.demo_mode or portfolio_id not in copy_watcher.get_status()["configured_targets"]:
+            raise HTTPException(404, "Unknown watch target")
+        result = await copy_watcher.performance.get(portfolio_id, days, summary)
+        if "roi" not in result:
+            raise HTTPException(503, "Public performance data unavailable")
+        return result
 
     @app.post("/api/v1/extensions/copy-watcher/targets")
     async def add_copy_watcher_targets(body: WatcherAddRequest) -> Response:

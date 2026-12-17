@@ -486,6 +486,7 @@ export interface DashboardData {
         rebate_usd: number
         combined_pnl_usd: number
         rebate_count: number
+        book_pnl_usd?: number
       }>
       transfers: Array<{
         venue_id: string
@@ -628,6 +629,15 @@ export interface CopyWatcherClosedPosition {
   pnl_usd: number | null
   orders_complete: boolean
   orders: { at_ms: number; qty: number; price: number | null; pnl_usd: number | null }[]
+}
+
+export interface LeadPerformance {
+  roi: number
+  pnl: number
+  mdd: number
+  stale: boolean
+  fetched_at_ms: number
+  points?: [number, number, number][]
 }
 
 export interface CopyWatcherTargetItem {

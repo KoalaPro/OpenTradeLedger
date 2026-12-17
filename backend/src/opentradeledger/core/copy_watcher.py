@@ -30,6 +30,7 @@ import httpx
 
 from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings
 from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
+from opentradeledger.core.lead_performance import PerformanceCache
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
 from opentradeledger.core.notifier import bark_configured, bark_destination, bark_number, dispatch_notification, with_order_details
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
@@ -1096,6 +1097,7 @@ class CopyWatcherService:
         self._last_error_zh: str = ""
         self._updated_at_ms: int = 0
 
+        self.performance = PerformanceCache(self._make_client)
         self._bootstrap_legacy_targets()
 
     def _effective_timings(self) -> tuple[float, float, float]:

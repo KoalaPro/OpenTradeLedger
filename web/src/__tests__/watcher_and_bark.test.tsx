@@ -258,7 +258,7 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
       <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
     </CurrencyProvider></I18nProvider>)
     const card = await screen.findByTestId('watcher-card-margin-test')
-    const row = (symbol: string) => within(card).getByText(symbol, { selector: 'b' }).parentElement?.textContent
+    const row = (symbol: string) => within(card).getByText(symbol, { selector: 'b' }).closest('details')?.textContent
     expect(row('ETHUSDT')).toMatch(/推算浮盈亏 \+12\.34 U.*保证金收益率 ≈\+24\.68%/)
     expect(row('BTCUSDT')).toMatch(/推算浮盈亏 -12\.34 U.*保证金收益率 ≈-6\.17%/)
     expect(row('SOLUSDT')).toContain('保证金收益率 ≈+2.47%')
@@ -283,25 +283,23 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
       <ExtensionsPage data={emptyDash} enableWatcher enableCopy enableStocks requestedTab="watcher" />
     </CurrencyProvider></I18nProvider>)
-    const first = await screen.findByRole('article', { name: 'First' })
-    const second = screen.getByRole('article', { name: 'Second' })
-    expect(first.querySelector('summary')?.textContent).toContain('杠杆 8×')
-    for (const [card, name] of [[first, 'First'], [second, 'Second']] as const) {
-      expect(screen.getAllByRole('heading', { name })).toHaveLength(1)
+    for (const [name, value] of [['First', '+8.25 U'], ['Second', '-3.25 U']] as const) {
+      fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
+      const card = screen.getByRole('article', { name })
+      expect(screen.getAllByRole('article')).toHaveLength(1)
       expect(card.querySelector('dl')?.textContent).toContain('带单保证金余额')
       expect(card.textContent).toContain('当前持仓')
       expect(card.querySelector('h4')?.textContent).toBe('近 14 天平仓记录')
+      fireEvent.click(card.querySelector('details > summary')!)
+      const detail = card.querySelector<HTMLDetailsElement>('details details')!
+      expect(detail.querySelector('summary')?.textContent).toContain('杠杆 8×')
+      expect(detail.querySelector('summary')?.textContent).toContain(value)
+      expect(detail.querySelector('summary')?.textContent).toContain('明细未齐')
+      expect(detail.open).toBe(false)
+      fireEvent.click(detail.querySelector('summary')!)
+      expect(detail.open).toBe(true)
+      expect(detail.querySelector('tbody tr td:last-child')!.textContent).toBe('未知')
     }
-    const a = first.querySelector('details')!
-    const b = second.querySelector('details')!
-    expect(a.querySelector('summary')!.textContent).toContain('+8.25 U')
-    expect(b.querySelector('summary')!.textContent).toContain('-3.25 U')
-    expect(a.querySelector('summary')!.textContent).toContain('明细未齐')
-    expect(a.open).toBe(false)
-    fireEvent.click(a.querySelector('summary')!)
-    expect(a.open).toBe(true)
-    expect(b.open).toBe(false)
-    expect(a.querySelector('tbody tr td:last-child')!.textContent).toBe('未知')
   })
 
   it('labels unavailable history, one-way positions and pending Bark delivery', async () => {

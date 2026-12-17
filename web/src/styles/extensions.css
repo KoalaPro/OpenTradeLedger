@@ -1,0 +1,518 @@
+[data-testid='extensions-page'] {
+  container: extensions / inline-size;
+}
+.ext-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 20px;
+  gap: 14px;
+}
+.ext-card,
+.lead-choice,
+.ext-tip {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ext-head,
+.ext-controls,
+.ext-link,
+.ext-more,
+.ext-composition,
+.ext-extra {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ext-head,
+.ext-composition {
+  justify-content: space-between;
+}
+.ext-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ext-head select,
+.ext-switch {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12px;
+  border-radius: 7px;
+  padding: 3px;
+  max-width: 100%;
+}
+.ext-head select {
+  padding: 6px 9px;
+  color: var(--fg-2);
+}
+.ext-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.ext-switch button {
+  padding: 4px 10px;
+  border-radius: 4px;
+  color: var(--fg-2);
+}
+.ext-switch button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.ext-link,
+.ext-more {
+  color: var(--accent);
+  font-size: 12px;
+  gap: 5px;
+}
+.ext-more {
+  margin: 12px auto 0;
+}
+.ext-card small,
+.ext-head small,
+.lead-choice small {
+  font-size: 12px;
+  color: var(--fg-2);
+  font-weight: 400;
+}
+.ext-card p {
+  padding: 32px 0;
+  color: var(--fg-3);
+  text-align: center;
+}
+.ext-stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  margin: 14px 0;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.ext-page .ext-stats {
+  margin: 2px 0 18px;
+}
+.ext-stats > div {
+  padding: 0 16px;
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ext-stats > div:first-child {
+  border: none;
+  padding-left: 0;
+}
+.ext-stats > div:last-child {
+  padding-right: 0;
+}
+.ext-stats b,
+.ext-composition b {
+  display: block;
+  font-size: clamp(16px, 2cqi, 23px);
+  font-weight: 600;
+  line-height: 1.5;
+  margin: 3px 0;
+  letter-spacing: -0.025em;
+}
+.ext-stats b:not(.txt-pos, .txt-neg),
+.ext-composition b:not(.txt-pos, .txt-neg) {
+  color: var(--fg);
+}
+.ext-stats small,
+.ext-table small {
+  display: block;
+}
+.ext-stats small.txt-pos,
+.ext-table small.txt-pos {
+  color: var(--pos);
+}
+.ext-stats small.txt-neg,
+.ext-table small.txt-neg {
+  color: var(--neg);
+}
+.ext-composition,
+.ext-allocation,
+.ext-fees {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.ext-composition b {
+  font-size: 16px;
+}
+.ext-composition > div:last-child {
+  text-align: right;
+}
+.ext-strip {
+  flex: 1;
+  margin: 10px 0 3px;
+  min-width: 0;
+}
+.ext-composition .ext-strip {
+  margin: 0 4%;
+  max-width: 550px;
+}
+.ext-strip > div {
+  display: flex;
+  gap: 2px;
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ext-strip > div:last-child {
+  height: auto;
+  margin-top: 9px;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+}
+.ext-composition .ext-strip > div:last-child {
+  justify-content: space-between;
+}
+.ext-strip span i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+.ext-scroll {
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.ext-table {
+  width: 100%;
+  text-align: right;
+  font-size: 13px;
+  white-space: nowrap;
+  border-collapse: collapse;
+}
+.ext-table :is(td, th) {
+  padding: 12px 9px;
+}
+.ext-table :is(td, th):first-child {
+  padding-left: 0;
+}
+.ext-table :is(td, th):last-child {
+  padding-right: 0;
+}
+.ext-table :is(td, th):nth-child(-n + 2),
+.ext-flow :is(td, th):nth-child(3),
+.ext-table button {
+  text-align: left;
+}
+.ext-table th,
+.lead-labels {
+  font-weight: 400;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+.ext-table tbody tr,
+.lead-positions details {
+  border-top: 1px solid var(--border);
+}
+.ext-table tbody tr:hover,
+.lead-positions summary:hover,
+.ext-switch button:hover,
+.lead-choice:hover {
+  background: var(--surface-hover);
+}
+.ext-fees {
+  margin-top: 5px;
+}
+.ext-fees summary,
+.lead-positions summary {
+  cursor: pointer;
+}
+.ext-extra {
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: 6px;
+  color: var(--fg-2);
+  font-size: 12px;
+  gap: 8px 22px;
+  white-space: normal;
+}
+.ext-fees .ext-extra {
+  margin-top: 10px;
+}
+.ext-extra b:not(.txt-pos, .txt-neg) {
+  color: var(--fg);
+}
+.lead-choices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.lead-choice {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  text-align: left;
+}
+.lead-choice[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.lead-choice > span,
+.lead-funds > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+.lead-choice b {
+  font-size: 14px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.lead-choice small {
+  white-space: nowrap;
+}
+.lead-choice small[class] {
+  color: var(--warn);
+}
+.lead-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(290px, 29%, 360px);
+  gap: 12px;
+}
+.lead-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.lead-meta > div:last-child {
+  margin-top: auto;
+}
+.lead-funds {
+  border-block: 1px solid var(--border);
+  padding: 10px 0;
+  display: grid;
+  gap: 10px;
+}
+.lead-funds > div {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.lead-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lead-chart > p {
+  margin: auto;
+}
+.lead-chart .ext-stats b,
+.lead-positions .ext-stats b {
+  font-size: clamp(15px, 1.8cqi, 20px);
+}
+.lead-positions .ext-stats {
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: 7px;
+}
+.lead-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.6fr) 0.7fr 1.15fr 1.25fr 1fr 16px;
+  text-align: right;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 2px;
+}
+.lead-row > :first-child {
+  text-align: left;
+}
+.lead-symbol {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.lead-symbol em {
+  font-size: 11px;
+  font-weight: 600;
+  font-style: normal;
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.lead-row::-webkit-details-marker {
+  display: none;
+}
+.lead-positions details[open] summary svg:last-child,
+.ext-holdings button[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.lead-positions .ext-extra {
+  margin-bottom: 10px;
+}
+.basis-full {
+  flex-basis: 100%;
+}
+@container watcher (width < 875px) {
+  .lead-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lead-funds {
+    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    gap: 12px 24px;
+  }
+}
+@container extensions (width < 890px) {
+  .lead-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ext-page .ext-stats {
+    grid-auto-flow: row;
+    grid-template-columns: 1fr 1fr;
+    row-gap: 16px;
+  }
+  .ext-page .ext-stats > div:nth-child(odd) {
+    padding-left: 0;
+    border: none;
+  }
+}
+@container extensions (width < 720px) {
+  .ext-page {
+    padding: 12px;
+  }
+  .ext-card,
+  .lead-choice {
+    padding: 12px;
+  }
+  .ext-composition .ext-strip {
+    order: 3;
+    flex-basis: 100%;
+    margin: 0;
+  }
+  .lead-row {
+    grid-template-columns: 1.65fr 1fr 1fr 14px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .lead-row > :is(:nth-child(2), :nth-child(3)) {
+    display: none;
+  }
+  .ext-holdings > :is(thead, tbody) > tr > :is(:nth-child(2), :nth-child(3), :nth-child(4)) {
+    display: none;
+  }
+  .ext-table:not(.ext-flow) td[colspan] {
+    display: table-cell;
+  }
+  .ext-table :is(td, th) {
+    padding: 10px 5px;
+    font-size: 12px;
+  }
+  .ext-switch button {
+    padding: 5px 8px;
+  }
+  .ext-stats > div {
+    padding: 0 7px;
+  }
+}
+@container extensions (width < 530px) {
+  .lead-choices {
+    display: flex;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .lead-choice {
+    min-width: 170px;
+  }
+  .lead-row {
+    grid-template-columns: 1.5fr 1fr 14px;
+  }
+  .lead-row > :nth-child(5) {
+    display: none;
+  }
+  .lead-symbol {
+    gap: 4px;
+  }
+  .lead-positions .ext-stats,
+  .lead-chart .ext-stats {
+    grid-auto-flow: row;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 0;
+  }
+  .lead-positions .ext-stats > div:last-child,
+  .lead-chart .ext-stats > div:last-child {
+    grid-column: 1/-1;
+    border: none;
+    padding-left: 0;
+  }
+}
+.lead-choice {
+  grid-template-columns: minmax(0, 1fr);
+}
+.lead-choice > span {
+  min-width: 0;
+}
+.lead-choice > span:last-child {
+  flex-wrap: wrap;
+}
+.lead-choice span:first-child b {
+  min-width: 0;
+}
+.ext-platform .ext-compact,
+.ext-flow .ext-mobile {
+  display: none;
+}
+@container extensions (width < 720px) {
+  .ext-flow .ext-mobile {
+    display: inline;
+    margin-right: 6px;
+  }
+  .ext-platform .ext-compact {
+    display: block;
+    font-size: 11px;
+  }
+  .ext-platform tr > :is(:nth-child(2), :nth-child(4), :nth-child(5)) {
+    display: none;
+  }
+  .ext-platform td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ext-platform td.sensitive {
+    white-space: nowrap;
+  }
+  .ext-platform .ext-compact {
+    white-space: normal;
+  }
+  .ext-flow,
+  .ext-flow tbody {
+    display: block;
+  }
+  .ext-flow thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .ext-flow tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 8px;
+    padding: 10px 0;
+  }
+  .ext-flow tbody td {
+    min-width: 0;
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ext-flow tbody td:nth-child(even) {
+    text-align: right;
+  }
+  .ext-flow tbody td:nth-child(5) {
+    grid-column: 1/-1;
+  }
+}
