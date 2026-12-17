@@ -217,7 +217,11 @@ describe('v1.3.1 Public Copy Watcher & Bark Onboarding UX', () => {
     expect(card.textContent).toMatch(/资产管理规模.*1,234,567.89 U/)
     expect(card.textContent).toMatch(/跟单者总资产.*987,654.32 U/)
     expect(card.textContent).toMatch(/带单保证金余额.*0.00 U/)
-    expect(card.textContent).toMatch(/BTCUSDT多.*推算均价.*90,000.*杠杆.*未公开/)
+    const [long, short] = card.querySelectorAll<HTMLDetailsElement>('.lead-positions details')
+    expect(long.open).toBe(false)
+    expect(long.querySelector('summary .lead-entry .sensitive')?.textContent).toBe('90,000.00')
+    expect(short.querySelector('summary .lead-entry .sensitive')?.textContent).toBe('—')
+    expect(long.textContent).toMatch(/BTCUSDT多.*杠杆.*未公开/)
     expect(card.textContent).toMatch(/BTCUSDT空.*杠杆.*7×/)
   })
 

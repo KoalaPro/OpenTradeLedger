@@ -94,6 +94,7 @@ function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: Co
   const total = known.reduce((sum, p) => sum + p.unrealized_pnl_usd, 0)
   const capital = known.reduce((sum, p) => sum + p.notional_usd, 0)
   const closed = item.close_summary?.pnl_usd
+  const entryLabel = isZh ? '持仓均价' : 'Avg. entry'
   return (
     <div className="lead-positions">
       <div className="ext-stats">
@@ -119,8 +120,9 @@ function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: Co
       )}
       <div className="lead-row lead-labels">
         <span>{isZh ? '合约 / 方向' : 'Symbol / Side'}</span>
-        <span>{isZh ? '杠杆' : 'Leverage'}</span>
-        <span>{isZh ? '开仓名义价值' : 'Entry notional'}</span>
+        <span className="lead-leverage">{isZh ? '杠杆' : 'Leverage'}</span>
+        <span className="lead-entry">{entryLabel}</span>
+        <span className="lead-notional">{isZh ? '开仓名义价值' : 'Entry notional'}</span>
         <span>{isZh ? '推算浮盈亏' : 'Est. PnL'}</span>
         <span>{isZh ? '名义收益率' : 'Return'}</span>
         <span />
@@ -138,8 +140,12 @@ function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: Co
                 <b>{pos.symbol}</b>
                 <em className={long ? 'txt-pos' : 'txt-neg'}>{isZh ? (long ? '多' : '空') : pos.position_side}</em>
               </span>
-              <span className="sensitive">{lev ? (pos.leverage && !pos.basis ? '' : '≈') + lev + '×' : '—'}</span>
-              <span className="sensitive">{p ? cur.plainMoney(p.notional_usd, 0) : '—'}</span>
+              <span className="lead-leverage sensitive">{lev ? (pos.leverage && !pos.basis ? '' : '≈') + lev + '×' : '—'}</span>
+              <span className="lead-entry">
+                <small>{entryLabel}</small>
+                <span className="sensitive">{p && p.avg_entry_price > 0 ? fmtPrice(p.avg_entry_price) : '—'}</span>
+              </span>
+              <span className="lead-notional sensitive">{p ? cur.plainMoney(p.notional_usd, 0) : '—'}</span>
               <b className={'sensitive ' + pnlTone(pnl ?? 0)}>{pnl == null ? '—' : cur.signedPlainMoney(pnl)}</b>
               <b className={'sensitive ' + pnlTone(pnl ?? 0)}>
                 {pnl != null && p && p.notional_usd > 0 ? fmtSignedPct((pnl / p.notional_usd) * 100) : '—'}
@@ -152,10 +158,6 @@ function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: Co
                   <span>
                     {isZh ? '推算数量' : 'Inferred quantity'}{' '}
                     <b className="sensitive">{p.qty.toLocaleString('en-US', { maximumFractionDigits: 12 })}</b>
-                  </span>
-                  <span>
-                    {isZh ? '推算均价' : 'Inferred entry price'}{' '}
-                    <b className="sensitive">{fmtPrice(p.avg_entry_price)}</b>
                   </span>
                   <span>
                     {isZh ? '开仓名义价值' : 'Entry notional'} <b className="sensitive">{cur.money(p.notional_usd)}</b>
