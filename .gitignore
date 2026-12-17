@@ -1,3 +1,7 @@
+# Local maintenance files
+/AGENTS.md
+/CHANGELOG.md
+
 # Runtime data, encrypted credentials, and databases
 data/
 data_*/

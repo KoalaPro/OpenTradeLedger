@@ -140,21 +140,6 @@ jobs:
           sha_path.write_text(f"{sha_hex}  opentradeledger-ota.tar.gz\n", encoding="utf-8")
           print(f"Built OTA bundle: {tar_path} ({tar_path.stat().st_size} bytes), sha256={sha_hex}")
 
-          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8") if pathlib.Path("CHANGELOG.md").exists() else ""
-          m = re.search(
-              rf"^## \[{re.escape(tag)}\]\s*(?:—|-)\s*(.+?)\n(.*?)(?=^## \[v|\Z)",
-              changelog,
-              flags=re.MULTILINE | re.DOTALL,
-          )
-          if m:
-              title = f"{tag} — {m.group(1).strip()}"
-              body = m.group(2).strip().rstrip("-").strip()
-          else:
-              title = f"OpenTradeLedger {tag}"
-              body = f"Release {tag}"
-
-          full_body = f"{body}\n\n---\nOTA-SHA256: `{sha_hex}`"
-
           headers = {
               "Authorization": f"Bearer {token}",
               "Accept": "application/vnd.github+json",
@@ -166,6 +151,27 @@ jobs:
           # An older release may be repaired without replacing the latest stable release.
           tags = subprocess.check_output(["git", "tag", "--sort=-v:refname"], text=True).splitlines()
           newest_stable = next((t for t in tags if re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", t)), None)
+          existing = {}
+          try:
+              req_get = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                  headers=headers,
+                  method="GET",
+              )
+              with urllib.request.urlopen(req_get, timeout=20) as resp:
+                  existing = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+
+          # Keep public release notes when refreshing OTA assets.
+          existing_id = existing.get("id")
+          title = existing.get("name") or f"OpenTradeLedger {tag}"
+          body = re.sub(
+              r"\n*(?:---\s*\n+)?OTA-SHA256:\s*`?[0-9a-fA-F]{64}`?\s*",
+              "", existing.get("body") or "",
+          ).strip() or f"Release {tag}"
+          full_body = f"{body}\n\n---\nOTA-SHA256: `{sha_hex}`"
           payload = json.dumps(
               {
                   "tag_name": tag,
@@ -176,19 +182,6 @@ jobs:
                   "make_latest": "true" if tag == newest_stable else "false",
               }
           ).encode("utf-8")
-
-          existing_id = None
-          try:
-              req_get = urllib.request.Request(
-                  f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
-                  headers=headers,
-                  method="GET",
-              )
-              with urllib.request.urlopen(req_get, timeout=20) as resp:
-                  existing_id = json.loads(resp.read().decode("utf-8")).get("id")
-          except urllib.error.HTTPError as e:
-              if e.code != 404:
-                  raise
 
           if existing_id:
               url = f"https://api.github.com/repos/{repo}/releases/{existing_id}"

@@ -265,6 +265,7 @@ Gate 与 Bitget 利用已排序的成交时间定位候选区间。Gate 保留�
 ### 3.4 跨品牌 NAS 网页内一键在线升级（OTA）
 
 首次 Docker 部署从 `ghcr.io/koalapro/opentradeledger` 拉取镜像。`latest` 对应最新稳定发布版，数字标签（如 `1.4.44`）用于固定版本。
+- 公开发行说明在 GitHub Releases 中维护。重新发布同一版本时保留已有标题和说明，更新升级包校验值。
 - 设置页显示后端报告的运行版本。GitHub Release 的版本标签与项目版本一致时，旧版实例可从设置页检测到新版本并下载对应的升级包。
 - `core/self_updater.py` 从官方 GitHub Release（含国内镜像自动回退）下载轻量代码更新包，强制校验官方权威 `SHA-256` 哈希后解压至持久化目录 `/app/data/.ota/releases/vX.Y.Z` 并更新 `/app/data/.ota/active.json`。
 - `scripts/run_server.py` 启动时优先挂载 `active.json` 指向的版本槽位，无需挂载高危 `docker.sock`，容器重启后版本与全部账本数据 100% 保留。

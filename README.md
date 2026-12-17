@@ -15,7 +15,7 @@
 [![React 19 + Vite](https://img.shields.io/badge/前端-React%2019%20%2B%20Tailwind%20v4-38BDF8.svg)](web/package.json)
 [![交易所只读访问](https://img.shields.io/badge/交易所访问-只读-10B981.svg)](backend/src/opentradeledger/security/readonly_guard.py)
 
-[项目与架构说明](docs/PROJECT.md) · [版本更新日志](CHANGELOG.md) · [贡献与新增交易所指南](CONTRIBUTING.md) · [English Documentation (README.en.md)](README.en.md)
+[项目与架构说明](docs/PROJECT.md) · [发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases) · [贡献与新增交易所指南](CONTRIBUTING.md) · [English Documentation (README.en.md)](README.en.md)
 
 </div>
 
