@@ -138,7 +138,7 @@ async def test_gate_stock_page_transport_and_rate_limit_share_one_budget(exchang
 @pytest.mark.parametrize("time_status", [200, 503])
 async def test_signed_queries_share_clock_probe_and_refresh_after_expiry(monkeypatch, time_status):
     from types import SimpleNamespace
-    from opentradeledger.adapters.binance import client as binance
+    from opentradeledger.adapters.binance import transport as binance
 
     now = 100.0
     monkeypatch.setattr(binance, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))

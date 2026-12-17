@@ -136,13 +136,10 @@ Bybit 和 BingX 按转账时点取历史价格，Hyperliquid 使用资金事件�
 OpenTradeLedger/
 ├── backend/
 │   ├── src/opentradeledger/
-│   │   ├── adapters/        # 11 大交易所全独立包（各自含 client.py / sync.py / accounting.py）
-│   │   ├── api/             # FastAPI 路由层（app.py 核心装配、routes_exchanges.py 多账号路由、schemas.py、http_helpers.py）
-│   │   ├── core/            # 统一领域模型、account_partition 多账号分区代理与同步/聚合服务
-│   │   ├── demo/            # 内置 100% 脱敏模拟数据集
-│   │   ├── security/        # 只读请求拦截器、Fernet 多账号密钥保险箱、scrypt 会话锁
-│   │   ├── services/        # SyncManager、LedgerService、AI 复盘、Bark 通知、公开盯盘、OTA 升级
-│   │   └── storage/         # SQLite 按 venue_id 物理分区存储与自动迁移
+│   │   ├── adapters/        # 各交易所的 adapter.py、client.py、sync.py、accounting.py 与专项计算模块
+│   │   ├── api/             # 应用装配、认证、账户、交易所、导入与公开盯盘路由
+│   │   ├── core/            # 多账户分区、SQLite 存储、同步、聚合、复盘、通知、盯盘与更新
+│   │   └── security/        # 只读请求拦截器、Fernet 多账号密钥保险箱、scrypt 会话锁
 │   └── tests/               # 按业务领域划分的后端单元测试与隐私/架构 AST 守卫测试
 ├── web/
 │   └── src/
@@ -154,6 +151,7 @@ OpenTradeLedger/
 │       └── __tests__/       # Vitest + Testing Library 前端交互与模块契约测试
 ├── scripts/
 │   ├── run_server.py        # 生产启动入口（支持 /app/data/.ota/ 热更新槽位自动挂载）
+│   ├── check_architecture.py # 模块依赖和代码规模检查，调用 measure_web.mjs 解析前端
 │   └── privacy_audit.py     # 提交前隐私与敏感凭证扫描脚本
 └── docs/
     ├── PROJECT.md           # 本架构与模块说明文档
@@ -162,10 +160,22 @@ OpenTradeLedger/
 
 ### 账本模块分工
 
-- `core/file_importer.py` 按持仓、成交、订单、划转和账单分派解析。平台字段、记录 ID、时间单位、去重指纹和目标分区由各分支处理，成功后统一写入文件来源与批次标记，保持原 JSON 字段顺序。
-- `core/venue_primitives.py` 提供行情快照读取、币种估值和成交时间展示。仅取数规则相同的平台复用这些函数。各平台仍独立决定价格优先级、手续费、返佣、关联标识和缺失数据的处理。Gate 分开处理合约成交归属、在途持仓和账户核对，币安分开处理费率、开平仓明细和部分平仓分摊。
-- `core/dashboard_metrics.py` 生成日历、收益曲线、回撤、胜率和品种归因。日历保留全账户每日口径，曲线保留周期、平台和合约筛选。公开盯盘通知与演示数据分别位于 `copy_watcher_alerts.py` 和 `copy_watcher_demo.py`，网络请求、轮询和消息投递仍由监控服务负责。
-- 前端导航、开户提示和交易笔记分别由 `useLedgerNavigation`、`useOnboardingWarnings`、`useTradeJournal` 管理。普通刷新和笔记保存后的静默回读复用同一请求流程，账本切换后丢弃旧响应。持仓详情和带单员动态由 `HoldingDetails` 与 `WatcherActivity` 展示。
+| 修改内容 | 入口与职责 |
+|---|---|
+| 新增交易所 | 在对应目录实现 `adapter.py`，在 `adapters/registry.py` 注册。协议、同步和核账分别从 `client.py`、`sync.py` 和 `accounting.py` 进入。 |
+| 交易所账单 | 币安、Gate、Bitget 和 MEXC 分离了请求签名与白名单 `transport.py`、历史查询 `history.py` 和账户快照。各家在 `executions.py` 或 `futures.py` 处理成交归属。费率、股票、跟单、日结等计算按平台需要单独维护。保留原入口供已有调用使用。 |
+| 多账号与汇总 | `core/account_ledgers.py` 识别账户归属、封存记录和家庭账户回执。`ledger_service.py` 负责筛选与装配，`dashboard_summary.py` 计算费用、权益分布和目标，`dashboard_metrics.py` 计算日历、收益曲线和统计，`dashboard_labels.py` 组织提示。日历使用全账户，曲线遵循当前筛选。 |
+| 存储、导入和同步 | `venue_scope.py` 管理账户分区，`sync_schedule.py` 计算同步间隔。`import_tables.py` 解包和读表，`import_columns.py` 识别表头及字段，`import_records.py` 生成平台记录。`file_importer.py` 处理去重、预览、提交和回滚。 |
+| 跟单监控 | `copy_watcher_client.py` 只读公开数据，`copy_watcher_cursor.py` 识别增量成交，`copy_watcher.py` 管理目标、轮询和投递。`useCopyWatcher` 管理前端状态，`useLeadPerformance` 所在模块处理带单员收益读取与缓存。 |
+| 界面与设置 | `App.tsx` 装配会话和页面，`useLedgerDisplay` 应用主题、盈亏配色和隐私设置，`useLedgerCommands` 处理同步、笔记和复盘，`exchangeActions.ts` 处理账户操作。总览持仓、资产分布、交易行和永续费用历史由独立组件展示。 |
+
+### 避免模块重新堆积
+
+新增功能先确认数据归属，再把读取、计算、展示和测试放在对应模块。修改核账时，同一批输入要对照逐笔成交、开平仓费用、返佣、时间归属、账户汇总和区间筛选。仅对比最终盈亏可能遗漏互相抵消的差异。
+
+安装前端依赖后，从仓库根目录运行 `python scripts/check_architecture.py --base HEAD`。检查覆盖后端生产 Python 和前端生产 TypeScript、TSX。禁止交易所之间直接互引，核账计算模块直接依赖本平台客户端或同步模块，以及前端 lib 在运行时导入页面和组件。注册表不能定义具体交易所类。
+
+新文件上限 700 行，函数和组件上限 250 行。已有超限项在 `scripts/architecture_limits.json` 逐项登记。缩短后执行 `python scripts/check_architecture.py --tighten --base HEAD` 更新清单。检查会拒绝新增超限项或抬高旧上限。GitHub CI 在主分支推送和合并请求中对照基准提交执行。行数检查只用于提示拆分时机，审查还需确认功能边界与核账口径。
 
 ---
 

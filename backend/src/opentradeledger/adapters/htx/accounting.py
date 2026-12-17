@@ -6,30 +6,27 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from opentradeledger.core.position_lifecycle import trade_daily_amounts
-from opentradeledger.adapters.stock_transfers import stock_transfer_rows
-from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
     VenueLedgerBundle,
     VenueStockBundle,
 )
-from opentradeledger.adapters.htx.client import (
-    htx_swap_equity,
-    normalize_htx_closed_trades,
-    normalize_htx_symbol,
-)
+from opentradeledger.adapters.htx.executions import normalize_htx_closed_trades
+from opentradeledger.adapters.htx.records import htx_swap_equity, normalize_htx_symbol
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.core.venue_primitives import (
     build_spot_wallet_balances,
     build_venue_stock_perpetuals,
     clamp_reconcile_streams_to_target,
+    coin_usd,
     dec,
     fmt_ms,
-    set_trade_times,
-    coin_usd,
-    snapshot_spot_prices,
     merge_legacy_journal_entries,
+    set_trade_times,
+    snapshot_spot_prices,
     spot_holdings_from_wallets,
 )
 

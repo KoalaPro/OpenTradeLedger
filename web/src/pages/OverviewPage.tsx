@@ -1,34 +1,15 @@
-import { holdingKey, stockPnl, stockPrice, stockValue } from '../lib/stockDisplay'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { OverviewHoldings } from '../components/OverviewHoldings'
+import { OverviewAllocation } from '../components/OverviewAllocation'
+import { memo, useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { EquityChart } from '../components/EquityChart'
 import { FloatingModal } from '../components/FloatingModal'
-import { HoldingDetails } from '../components/HoldingDetails'
-import { InstrumentMark } from '../components/InstrumentMark'
 import { KpiCard } from '../components/KpiCard'
 import { SpotMarketDetail, lowLiquidity } from '../components/SpotMarketDetail'
-import { UnderlineTabs } from '../components/UnderlineTabs'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import { collectActiveWarnings, fmtContractQty, fmtPositionRoi, fmtPrice, fmtSignedPct, partialPrincipalPnl, pnlTone } from '../lib/format'
-import type { DashboardData, DashboardWarningItem, ExtensionSubTab, NavPage, SpotHolding } from '../lib/types'
-
-type StockHoldingItem = DashboardData['extensions']['stocks']['holdings'][number]
-
-const BAR_COLORS: Record<string, string> = {
-  binance: 'var(--dot-binance)',
-  okx: 'var(--dot-okx)',
-  bybit: 'var(--dot-bybit)',
-  gate: 'var(--dot-gate)',
-  bitget: 'var(--dot-bitget)',
-  mexc: 'var(--dot-mexc)',
-  easicoin: 'var(--dot-easicoin)',
-  hyperliquid: 'var(--dot-hyperliquid)',
-  kucoin: 'var(--dot-kucoin)',
-  bingx: 'var(--dot-bingx)',
-  htx: 'var(--dot-htx)',
-}
+import { collectActiveWarnings, fmtSignedPct, partialPrincipalPnl, pnlTone } from '../lib/format'
+import type { DashboardData, DashboardWarningItem, ExtensionSubTab, NavPage } from '../lib/types'
 
 export const OverviewPage = memo(function OverviewPage({
   data,
@@ -47,31 +28,12 @@ export const OverviewPage = memo(function OverviewPage({
 }) {
   const { locale, t } = useI18n()
   const cur = useCurrency()
-  const SymbolAction = onInspectSymbol ? 'button' : 'span'
   const warnings = useMemo(
     () => activeWarnings ?? collectActiveWarnings(data),
     [activeWarnings, data],
   )
   const [openModal, setOpenModal] = useState<null | 'equity' | 'reconcile' | 'wallet'>(null)
   const [showAllLowLiquidity, setShowAllLowLiquidity] = useState(false)
-  const [stockSelection, setSelectedStock] = useState<StockHoldingItem | null>(null)
-  const [spotSelection, setSelectedSpot] = useState<SpotHolding | null>(null)
-  const [holdingTab, setHoldingTab] = useState<'all' | 'futures' | 'stocks' | 'spot'>('all')
-  const [barsReady, setBarsReady] = useState(false)
-
-  useEffect(() => {
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduced || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
-      setBarsReady(true)
-      return
-    }
-    const id = window.requestAnimationFrame(() => setBarsReady(true))
-    return () => window.cancelAnimationFrame(id)
-  }, [])
-
   const showEquity = openModal === 'equity'
   const showReconcile = openModal === 'reconcile'
   const s = data.summary
@@ -121,7 +83,6 @@ export const OverviewPage = memo(function OverviewPage({
       </ul>
     </div>
   )
-  const futuresList = data.open_positions || []
   const stockList = data.extensions?.stocks?.holdings || []
   const spotList = data.spot_holdings || []
   const wallets = data.spot_wallet_balances ?? spotList
@@ -131,20 +92,6 @@ export const OverviewPage = memo(function OverviewPage({
   ].sort((a, b) => (b.market_value_usd ?? 0) - (a.market_value_usd ?? 0)), [wallets, stockList])
   const lowLiquidityTotal = lowLiquidityRows.reduce((total, h) => total + (h.market_value_usd ?? 0), 0)
   const lowLiquidityLabel = locale === 'en' ? 'Low-liquidity estimate' : '低流动性估值'
-  const totalHoldingsCount = futuresList.length + stockList.length + spotList.length
-  const activeCategoriesCount =
-    (futuresList.length > 0 ? 1 : 0) + (stockList.length > 0 ? 1 : 0) + (spotList.length > 0 ? 1 : 0)
-  const selectedCount = {
-    all: totalHoldingsCount,
-    futures: futuresList.length,
-    stocks: stockList.length,
-    spot: spotList.length,
-  }[holdingTab]
-  if (holdingTab !== 'all' && selectedCount === 0) setHoldingTab('all')
-
-  const showFutures = holdingTab === 'all' || holdingTab === 'futures'
-  const showStocks = holdingTab === 'all' || holdingTab === 'stocks'
-  const showSpot = holdingTab === 'all' || holdingTab === 'spot'
   const totalExEquity = Math.max(
     0.0001,
     data.exchanges.reduce((acc, ex) => acc + Math.max(0, ex.equity_usd), 0),
@@ -158,22 +105,6 @@ export const OverviewPage = memo(function OverviewPage({
     ? eb.spot_and_other_usd
     : Math.max(0, s.total_equity_usd - futuresBucketVal - copyActiveEq - stockEq)
   const sortedExchanges = useMemo(() => [...data.exchanges].sort((a, b) => b.equity_usd - a.equity_usd), [data.exchanges])
-  const curveHeadlinePnl =
-    data.equity_curve.length > 0
-      ? data.equity_curve[data.equity_curve.length - 1].cum_net_usd
-      : s.whole_net_pnl_usd
-
-  const holdingFilterOptions = (
-    [
-      ['all', locale === 'en' ? 'All' : '全部', true],
-      ['futures', locale === 'en' ? 'Futures' : '合约', futuresList.length > 0],
-      ['stocks', locale === 'en' ? 'Equities' : '股票', stockList.length > 0],
-      ['spot', locale === 'en' ? 'Spot' : '现货', spotList.length > 0],
-    ] as const
-  )
-    .filter(([, , visible]) => visible)
-    .map(([value, label]) => ({ value, label }))
-
   const futuresShare = s.total_equity_usd > 0 ? (futuresBucketVal / s.total_equity_usd) * 100 : 0
   const copyShare = s.total_equity_usd > 0 ? (copyActiveEq / s.total_equity_usd) * 100 : 0
   const stockShare = s.total_equity_usd > 0 ? (stockEq / s.total_equity_usd) * 100 : 0
@@ -556,303 +487,19 @@ export const OverviewPage = memo(function OverviewPage({
         </div>
       </FloatingModal>
 
-      {data.goal && data.goal.enabled && (
-        <div
-          onClick={() => onNavigate('analytics')}
-          className="py-3 px-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px] cursor-pointer hover:bg-[var(--surface-hover)]"
-        >
-          <div className="flex items-baseline gap-2.5">
-            <span className="font-semibold text-[var(--fg)]">{data.goal.label || t('an_goal_default')}</span>
-            <span className="text-[var(--fg-2)] sensitive">
-              {cur.plainMoney(data.goal.current_equity_usd)} / {cur.money(data.goal.target_usd)} (
-              {((Math.round((Number(data.goal.progress_pct) + Number.EPSILON) * 10) / 10)).toFixed(1)}%)
-            </span>
-          </div>
-          <div className="w-full sm:w-56 h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
-            <div
-              className="otl-bar-fill h-full rounded-full"
-              style={{
-                width: `${barsReady ? Math.min(100, Math.max(0, data.goal.progress_pct)) : 0}%`,
-                background: 'var(--accent)',
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* 7:5 Hairline Split: Cumulative Net Equity Curve × Venue Asset Allocation */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 border-b border-[var(--border)]">
-        <div className="lg:col-span-7 py-6 px-5 lg:pl-5 lg:pr-8 lg:border-r border-[var(--border)] flex flex-col justify-between gap-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2 className="t-h2">{t('ov_curve_title')}</h2>
-              <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('ov_curve_sub')}</p>
-            </div>
-            <span className={`t-h1 sensitive whitespace-nowrap ${pnlTone(curveHeadlinePnl)}`}>
-              {cur.signedMoney(curveHeadlinePnl)}
-            </span>
-          </div>
-          <EquityChart points={data.equity_curve} height={214} />
-        </div>
-
-        <div className="lg:col-span-5 py-6 px-5 lg:pl-8 lg:pr-5 border-t lg:border-t-0 border-[var(--border)] flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="t-h2">{t('ov_alloc_title')}</h2>
-              <div className="flex items-center gap-4 text-[12px]">
-                {enableWatcherTab && (
-                  <button
-                    type="button"
-                    data-testid="overview-open-watcher-btn"
-                    onClick={() => onNavigate('extensions', 'watcher')}
-                    className="text-[var(--fg-2)] hover:text-[var(--fg)] hover:underline cursor-pointer whitespace-nowrap"
-                  >
-                    {locale === 'en' ? 'Public Radar' : '公开盯盘'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings')}
-                  className="font-medium text-[var(--accent)] hover:underline cursor-pointer whitespace-nowrap"
-                >
-                  {t('ov_manage_accounts')} →
-                </button>
-              </div>
-            </div>
-
-            <div className="h-1.5 rounded-full overflow-hidden flex gap-0.5 bg-[var(--track)]">
-              {data.exchanges.map(ex => {
-                const pct = Math.max(0, (ex.equity_usd / totalExEquity) * 100)
-                if (pct < 0.3) return null
-                return (
-                  <div
-                    key={ex.venue_id}
-                    className="otl-bar-fill h-full"
-                    style={{
-                      width: `${barsReady ? pct : 0}%`,
-                      background: BAR_COLORS[ex.color_token] || 'var(--accent)',
-                    }}
-                  />
-                )
-              })}
-            </div>
-          </div>
-
-          <div className="divide-y divide-[var(--border)]">
-            {data.exchanges.map(ex => {
-              const pct = (Math.max(0, ex.equity_usd) / totalExEquity) * 100
-              return (
-                <div key={ex.venue_id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <VenueBadge
-                      venueId={ex.venue_id}
-                      name={locale === 'en' ? ex.display_name : ex.display_name_zh || ex.display_name}
-                    />
-                    <span className="text-[12px] text-[var(--fg-3)] whitespace-nowrap">{pct.toFixed(1)}%</span>
-                    {ex.health_status === 'archived' && (
-                      <span
-                        data-testid={`overview-archived-badge-${ex.venue_id}`}
-                        title={
-                          locale === 'en'
-                            ? 'API unbound · local historical ledger archived'
-                            : 'API 已解绑 · 本地历史账单封存保留'
-                        }
-                        className="text-[12px] text-[var(--fg-3)] whitespace-nowrap"
-                      >
-                        · {locale === 'en' ? 'Archived' : '已封存'}
-                      </span>
-                    )}
-                    {ex.health_status === 'error' && (
-                      <button
-                        type="button"
-                        title={locale === 'en' ? ex.error_reason : ex.error_reason_zh || ex.error_reason}
-                        onClick={() => onNavigate('settings')}
-                        className="text-[12px] font-medium text-[var(--err)] hover:underline cursor-pointer whitespace-nowrap"
-                      >
-                        · {locale === 'en' ? 'API Error' : '连接报错'}
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3.5 whitespace-nowrap">
-                    <span className={`text-[12.5px] sensitive ${pnlTone(ex.net_pnl_usd)}`}>
-                      {ex.net_principal_incomplete ? '—' : cur.signedPlainMoney(ex.net_pnl_usd)}
-                    </span>
-                    <strong className="font-semibold sensitive text-[var(--fg)]">{cur.money(ex.equity_usd)}</strong>
-                  </div>
-                </div>
-              )
-            })}
-            {data.exchanges.length > 0 && (
-              <div className="pt-3 flex items-center justify-between text-[12px] text-[var(--fg-2)]">
-                <span>{locale === 'en' ? 'Total Available Margin' : '可用保证金合计'}</span>
-                <span className="font-semibold text-[var(--fg)] sensitive">{cur.money(totalAvailableMargin)}</span>
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Flush Unified Open Holdings */}
-      <section data-testid="overview-holdings" className="py-6 space-y-3">
-        <div className="px-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2.5 py-2">
-            <h2 className="t-h2">{t('ov_open_positions')}</h2>
-            <span className="text-[12px] text-[var(--fg-3)]">{totalHoldingsCount}</span>
-          </div>
-
-          <div className="flex items-center flex-wrap gap-5">
-            {activeCategoriesCount > 1 && (
-              <UnderlineTabs
-                value={holdingTab}
-                onChange={setHoldingTab}
-                options={holdingFilterOptions}
-              />
-            )}
-            {(spotTotalVal > 0 || wallets.length > 0) && (
-              <button
-                type="button"
-                className="text-[12.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer py-2"
-                onClick={() => setOpenModal('wallet')}
-              >
-                {locale === 'en' ? 'Wallet Balances' : '钱包明细'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {totalHoldingsCount === 0 ? (
-          <div className="py-10 text-center text-[13px] text-[var(--fg-3)]">{t('ov_no_open_positions')}</div>
-        ) : (
-          <div key={holdingTab} className="otl-panel-swap overflow-x-auto">
-            <table className="otl-table">
-              <thead>
-                <tr>
-                  <th>{t('th_symbol')}</th>
-                  <th>{t('th_venue')}</th>
-                  <th>{locale === 'en' ? 'Type / Side' : '类型 / 方向'}</th>
-                  <th className="text-right">{locale === 'en' ? 'Size / Value' : '持仓规模 / 市值'}</th>
-                  <th className="text-right">{locale === 'en' ? 'Cost / Live Price' : '均价 / 现价'}</th>
-                  <th className="text-right">{locale === 'en' ? 'PnL / Weight' : '盈亏 / 占比'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {showFutures &&
-                  futuresList.map(pos => (
-                    <tr
-                      key={`fut-${pos.venue_id}-${pos.symbol}-${pos.side}`}
-                      className={onInspectSymbol ? 'clickable' : undefined}
-                      onClick={() => onInspectSymbol?.(pos.venue_id, pos.symbol, pos.venue_name)}
-                    >
-                      <td className="whitespace-nowrap">
-                        <SymbolAction
-                          {...(onInspectSymbol ? { type: 'button' as const, 'aria-haspopup': 'dialog' as const } : {})}
-                          className="inline-flex items-center gap-2 font-semibold"
-                        >
-                          <InstrumentMark instrument={pos.symbol} exchange={pos.venue_id.toUpperCase()} />
-                          {pos.symbol}
-                        </SymbolAction>
-                      </td>
-                      <td>
-                        <VenueBadge venueId={pos.venue_id} name={pos.venue_name} />
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <span className={`font-semibold ${pos.side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
-                          {pos.side === 'LONG' ? t('side_long') : t('side_short')} {pos.leverage}x
-                        </span>
-                      </td>
-                      <td className="text-right whitespace-nowrap sensitive">
-                        {pos.contract_count != null ? fmtContractQty(pos, locale) : pos.qty} ({pos.notional_usd == null ? '—' : cur.money(pos.notional_usd, 0)})
-                      </td>
-                      <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                        <span className="sensitive">{fmtPrice(pos.entry_price)}</span> → {fmtPrice(pos.mark_price)}
-                      </td>
-                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(pos.unrealized_pnl_usd)}`}>
-                        {cur.signedMoney(pos.unrealized_pnl_usd)}{fmtPositionRoi(pos.unrealized_roi_pct)}
-                      </td>
-                    </tr>
-                  ))}
-
-                {showStocks &&
-                  stockList.map(h => (
-                    <tr
-                      key={holdingKey(h)}
-                      className="clickable"
-                      onClick={() => setSelectedStock(h)}
-                    >
-                      <td className="whitespace-nowrap">
-                        <button type="button" aria-haspopup="dialog" className="inline-flex items-center gap-2 font-semibold">
-                          <InstrumentMark instrument={h.symbol} exchange={h.stock_market && h.stock_market !== 'US' ? undefined : 'US'} stock />
-                          {h.symbol}
-                        </button>
-                      </td>
-                      <td>
-                        <VenueBadge venueId={h.venue_id} name={h.venue_name} />
-                      </td>
-                      <td className="whitespace-nowrap text-[var(--fg-2)]">
-                        {locale === 'en' ? h.channel : h.channel_zh}{h.position_source === 'reconstructed' && (locale === 'en' ? ' · Estimated' : ' · 推算持仓')}
-                      </td>
-                      <td className="text-right whitespace-nowrap sensitive">
-                        {h.shares} ({stockValue(h, cur.money)})
-                      </td>
-                      <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                        <span className="sensitive">{stockPrice(h, 'avg_cost')}</span> → {stockPrice(h, 'current_price')}
-                      </td>
-                      <td className={`text-right font-semibold whitespace-nowrap sensitive ${pnlTone(h.pnl_usd ?? h.pnl_native ?? 0)}`}>
-                        {stockPnl(h, cur.signedMoney)}
-                      </td>
-                    </tr>
-                  ))}
-
-                {showSpot &&
-                  spotList.map(sp => {
-                    const weightPct = s.total_equity_usd > 0 ? (sp.market_value_usd / s.total_equity_usd) * 100 : 0
-                    return (
-                      <tr
-                        key={`spot-${sp.venue_id}-${sp.asset}-${sp.spot_token_index ?? ''}`}
-                        className="clickable"
-                        onClick={() => setSelectedSpot(sp)}
-                      >
-                        <td className="whitespace-nowrap">
-                          <button type="button" aria-haspopup="dialog" className="inline-flex items-center gap-2 font-semibold">
-                            <InstrumentMark instrument={`${sp.asset}_USDT`} exchange={sp.venue_id.toUpperCase()} />
-                            {sp.asset}
-                          </button>
-                        </td>
-                        <td>
-                          <VenueBadge venueId={sp.venue_id} name={sp.venue_name} />
-                        </td>
-                        <td className="whitespace-nowrap text-[var(--fg-2)]">
-                          {locale === 'en' ? 'Spot' : '现货'}
-                        </td>
-                        <td className="text-right whitespace-nowrap sensitive">
-                          {sp.qty} ({cur.money(sp.market_value_usd)})
-                        </td>
-                        <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                          {sp.price_usd > 0 ? fmtPrice(sp.price_usd) : '—'}
-                        </td>
-                        <td className="text-right whitespace-nowrap text-[var(--fg-2)]">
-                          {locale === 'en' ? `${weightPct.toFixed(1)}% weight` : `占比 ${weightPct.toFixed(1)}%`}
-                        </td>
-                      </tr>
-                    )
-                  })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <HoldingDetails
+      <OverviewAllocation
         data={data}
-        stockSelection={stockSelection}
-        spotSelection={spotSelection}
-        showWallet={openModal === 'wallet'}
+        totalExEquity={totalExEquity}
+        totalAvailableMargin={totalAvailableMargin}
+        enableWatcherTab={enableWatcherTab}
+        onNavigate={onNavigate}
+      />
+      <OverviewHoldings
+        data={data}
         spotTotalVal={spotTotalVal}
-        closeStock={() => setSelectedStock(null)}
-        closeSpot={() => {
-          setSelectedSpot(null)
-          setOpenModal(null)
-        }}
+        onInspectSymbol={onInspectSymbol}
+        showWallet={openModal === 'wallet'}
+        setWalletOpen={open => setOpenModal(open ? 'wallet' : null)}
         openStockLedger={enableStockTab ? () => onNavigate('extensions', 'stock') : undefined}
       />
     </div>

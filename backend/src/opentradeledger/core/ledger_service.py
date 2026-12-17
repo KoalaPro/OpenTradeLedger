@@ -2,252 +2,46 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Mapping
-from decimal import Decimal
 import logging
-import re
 import time
+from collections import defaultdict
+from decimal import Decimal
 from typing import Any
 
-from opentradeledger.adapters.base import BaseExchangeAdapter, VenueLedgerBundle
 from opentradeledger.adapters.registry import AdapterRegistry
-from opentradeledger.adapters.stock_channels import promote_spot_stock_tokens_from_wallets
 from opentradeledger.adapters.stock_flows import ordered_stock_flows, unique_stock_flows
 from opentradeledger.config import UserPreferences
+from opentradeledger.core.account_ledgers import AccountLedgerBuilder
 from opentradeledger.core.account_partition import (
     format_account_display_names,
-    is_secondary_account_id,
     mask_uid,
     parse_adapter_id,
-    scope_journals_for_account,
-    stamp_bundle_for_account,
     stamp_fee_row_for_account,
 )
-from opentradeledger.core.ai_reviewer import build_zero_trade_texts, reconcile_review_transmission
-from opentradeledger.core.demo_provider import build_demo_dashboard
-from opentradeledger.core.rebate_evidence import annotate_rebate_recipients
-from opentradeledger.core.dashboard_metrics import (
-    date_matches_range, build_calendar, build_equity_curve, build_symbol_attribution, win_statistics,
+from opentradeledger.core.ai_reviewer import reconcile_review_transmission
+from opentradeledger.core.dashboard_labels import (
+    _collect_venue_warnings,
+    _format_numbered_reconcile_items,
+    _summarize_venue_warnings,
 )
-from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
-from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
+from opentradeledger.core.dashboard_metrics import (
+    build_calendar,
+    build_equity_curve,
+    build_symbol_attribution,
+    date_matches_range,
+)
+from opentradeledger.core.dashboard_summary import (
+    equity_breakdown,
+    goal_progress,
+    review_for_range,
+    trade_summary,
+)
+from opentradeledger.core.demo_provider import build_demo_dashboard
 from opentradeledger.core.store import LedgerStore
-from opentradeledger.core.venue_health import visible_sync_warnings
-from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, realized_trade_net, settled_trade_rebate
-from opentradeledger.security.vault import CredentialVault, ExchangeCredentialRecord
+from opentradeledger.core.venue_primitives import dec, f2, fmt_bj
+from opentradeledger.security.vault import CredentialVault
 
 logger = logging.getLogger("opentradeledger.ledger")
-
-_CIRCLED_NUM_RE = re.compile(r"^([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|\(\d+\))\s*")
-_CN_NUMS = (
-    "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩",
-    "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳",
-)
-
-_EN_RECONCILE_TITLE_BY_KEY: dict[str, str] = {
-    "futures_net": "Futures Realized Net PnL (incl. Rebates & Funding)",
-    "manual_futures": "Gate Manual Futures Net PnL",
-    "gate_rebate_receipts": "Gate Partner Rebates Received",
-    "easicoin_futures": "EasiCoin Futures Net PnL",
-    "easicoin_stock": "EasiCoin Tokenized Stocks Net PnL",
-    "easicoin_tokens_adj": "EasiCoin Bonus Tokens & Settlement Adj.",
-    "binance_futures": "Binance Futures Net PnL",
-    "binance_copy_trading": "Binance Copy Trading Combined PnL",
-    "binance_stock": "Binance Equities & bStocks Net PnL",
-    "binance_early_adj": "Binance Pre-UTA Classic Futures & FX Adj.",
-    "binance_fx_spot_adj": "Binance BNB FX, Spot Dust & Fee Adj.",
-    "bitget_futures": "Bitget Futures Net PnL",
-    "bitget_copy_trading": "Bitget Copy & Bot Strategy Net PnL",
-    "bitget_stock": "Bitget Stock+ & rStock Net PnL",
-    "bitget_other_net": "Bitget Other Equity Changes",
-    "bitget_account_rebates": "Bitget Wallet Rebates Received",
-    "mexc_futures": "MEXC Futures Net PnL",
-    "mexc_stock": "MEXC Equities & Tokenized Stocks Net PnL",
-    "mexc_other_net": "MEXC Earn, Bonuses & Unattributed Balance Changes",
-    "okx_futures": "OKX Manual Futures Net PnL",
-    "okx_copy_trading": "OKX Copy Trading Net PnL",
-    "okx_fee_rebates": "OKX Funding Account Fee Rebates",
-    "okx_earn_spot": "OKX Earn, Tokenized Equities & Spot Valuation",
-    "bybit_futures": "Bybit Manual Futures Net PnL",
-    "bybit_earn_spot": "Bybit Earn, Tokenized Equities & Spot Valuation",
-    "hyperliquid_futures": "Hyperliquid Perp Net PnL (incl. Maker Rebates & Funding)",
-    "hyperliquid_earn_spot": "Hyperliquid Spot & HLP Valuation",
-    "kucoin_futures": "KuCoin Futures Net PnL",
-    "kucoin_earn_spot": "KuCoin Spot & Margin Valuation",
-    "bingx_futures": "BingX Perpetual Net PnL",
-    "bingx_copy_trading": "BingX Copy Trading Net PnL",
-    "bingx_earn_spot": "BingX Spot & Wealth Valuation",
-    "htx_futures": "HTX Linear Swap Net PnL",
-    "htx_earn_spot": "HTX Spot & Earn Valuation",
-    "copy_trading": "Gate Copy Trading Combined PnL",
-    "stock": "Equities & Tokenized Stocks Net PnL",
-    "earn": "Earn & Lending Interest",
-    "airdrop_tokens": "Airdrops, Red Packets & Non-USDT Dust",
-    "fx_voucher_adj": "FX Swap Spread & Voucher Adjustments",
-}
-
-
-def _translate_zh_phrases(text: str) -> str:
-    s = str(text or "").strip()
-    if not s:
-        return s
-    s = (
-        s.replace("REAL_STOCK", "US Equity")
-        .replace("TOKENIZED_STOCK", "1:1 Stock Token")
-        .replace("（", " (")
-        .replace("）", ")")
-        .replace("→", "->")
-    )
-    if not re.search(r"[\u4e00-\u9fff]", s):
-        return re.sub(r"\s+", " ", s).strip()
-    replacements = (
-        ("全历史", "All-time"),
-        ("近 7 天", "7D"),
-        ("近 30 天", "30D"),
-        ("月度", "Monthly"),
-        ("笔平仓单账面", "closed trades book"),
-        ("笔平仓账面", "closed trades book"),
-        ("笔账面", "trades book"),
-        ("平仓及浮盈", "realized & floating"),
-        ("手操实时返佣", "live rebates"),
-        ("手操返佣", "manual rebates"),
-        ("合伙人返佣", "partner rebates"),
-        ("实时返佣", "live rebates"),
-        ("赠金免佣", "bonus fee relief"),
-        ("另 BNB抵扣已省", "BNB discount saved"),
-        ("另 BNB 抵扣已省", "BNB discount saved"),
-        ("另 MX抵扣已省", "MX discount saved"),
-        ("另 OKB 抵扣已省", "OKB discount saved"),
-        ("另 MNT 抵扣已省", "MNT discount saved"),
-        ("跟单池浮盈", "Copy pool floating"),
-        ("返佣直退统一账户", "rebates to Unified"),
-        ("笔跟单返佣", "copy rebates"),
-        ("跟单返佣", "copy rebates"),
-        ("累计投入", "invested"),
-        ("投入本金", "invested"),
-        ("投入", "invested"),
-        ("结清赎回", "redeemed"),
-        ("当前净值", "current equity"),
-        ("跟单在途净值", "Active copy equity"),
-        ("池账面", "pool book"),
-        ("笔", " rows "),
-        ("认购净扣", "IPO net debit"),
-        ("当前股票市值", "current stock value"),
-        ("当前股票持仓浮盈", "open equity floating PnL"),
-        ("合计净损益", "combined net PnL"),
-        ("定期/新手理财利息 + 余币宝赎回收益 + 活动加息奖励", "Fixed/flexible Earn interest & bonus rewards"),
-        ("统一账户内 WLFI / GT 等空投代币折合估值", "Unified account airdrop & non-USDT token valuation"),
-        ("易币红包代币", "EasiCoin bonus tokens"),
-        ("币安现货尾仓", "Binance spot dust"),
-        ("币安 BNB 闪兑升值与提币费净差", "Binance BNB swap & withdrawal fee delta"),
-        ("及体验券/结算尾差校准", "& voucher/settlement rounding"),
-        ("及结算尾差校准", "& settlement rounding"),
-        ("体验券与结算尾差校准", "Voucher & settlement rounding"),
-        ("闪兑损耗", "swap spread"),
-        ("闪兑", "swap"),
-        ("持币生息", "hold-to-earn"),
-        ("早期经典合约损益及汇兑/提币费校准", "Pre-UTA futures & FX/fee delta"),
-        ("网格策略/早期仓位/现货代币及额外返佣闭环净额", "Grid/legacy positions, spot tokens & rebates"),
-        ("划入跟单本金", "Transfer to Copy Pool"),
-        ("跟单赎回", "Copy Pool Redemption"),
-        ("统一账户", "Unified Account"),
-        ("现货账户", "Spot Account"),
-        ("合约跟单", "Copy Futures"),
-        ("美股正股", "US Equity"),
-        ("港股正股", "HK Equity"),
-        ("1:1美股代币", "1:1 Stock Token"),
-        ("1:1 美股代币", "1:1 Stock Token"),
-        ("大宗商品合约", "Commodity Perp"),
-        ("韩股永续", "KR Equity Perp"),
-        ("独角兽股权永续", "Pre-IPO Perp"),
-        ("美股永续", "US Equity Perp"),
-        ("易币", "EasiCoin"),
-        ("币安", "Binance"),
-        ("已结清", "Settled"),
-        ("跟单在途", "Active"),
-        ("至今", "Present"),
-    )
-    for zh_tok, en_tok in replacements:
-        s = s.replace(zh_tok, en_tok)
-    s = re.sub(r"[\u4e00-\u9fff]+", " ", s)
-    s = re.sub(r"\s+", " ", s).strip(" ·,;")
-    return s or "Reconciled ledger component"
-
-
-def _translate_reconcile_label_en(
-    key: str,
-    raw_label: str,
-    label_zh: str,
-    *,
-    account_display: str = "",
-    base_exchange_en: str = "",
-) -> str:
-    if raw_label and not re.search(r"[\u4e00-\u9fff]", raw_label):
-        m_p = _CIRCLED_NUM_RE.match(label_zh or "")
-        if m_p and not _CIRCLED_NUM_RE.match(raw_label):
-            return f"{m_p.group(1)} {raw_label}"
-        return raw_label
-    m = _CIRCLED_NUM_RE.match(label_zh or "")
-    prefix = f"{m.group(1)} " if m else ""
-    base = _EN_RECONCILE_TITLE_BY_KEY.get(key)
-    if base:
-        if account_display and base_exchange_en and account_display != base_exchange_en:
-            if base_exchange_en in base:
-                base = base.replace(base_exchange_en, account_display, 1)
-            elif account_display not in base:
-                base = f"{account_display} · {base}"
-        return f"{prefix}{base}"
-    cleaned = _translate_zh_phrases(label_zh or raw_label)
-    return cleaned or key.replace("_", " ").title()
-
-
-def _format_numbered_reconcile_items(
-    raw_items: list[dict[str, Any]],
-    target_total_2dp: float | None = None,
-) -> list[dict[str, Any]]:
-    if not raw_items:
-        return []
-    numbered: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    for idx, it in enumerate(raw_items):
-        num = _CN_NUMS[idx] if idx < len(_CN_NUMS) else f"({idx + 1})"
-        k = str(it.get("key") or idx)
-        acct_id = str(it.get("account_id") or "").strip().lower()
-        out_key = f"{acct_id}__{k}" if (acct_id and "__" in acct_id) else k
-        if out_key in seen_keys:
-            out_key = f"{acct_id or idx}__{k}__{idx}"
-        seen_keys.add(out_key)
-        raw_zh = str(it.get("label_zh") or it.get("title_zh") or it.get("title") or k)
-        clean_zh = _CIRCLED_NUM_RE.sub("", raw_zh).strip()
-        lbl_zh = f"{num} {clean_zh}"
-        lbl_en = _translate_reconcile_label_en(
-            k,
-            str(it.get("label") or ""),
-            lbl_zh,
-            account_display=str(it.get("account_display") or ""),
-            base_exchange_en=str(it.get("base_exchange_en") or ""),
-        )
-        det_zh = str(it.get("detail_zh") or it.get("detail") or "")
-        det_en = (
-            str(it["detail"])
-            if it.get("detail") and not re.search(r"[\u4e00-\u9fff]", str(it["detail"]))
-            else _translate_zh_phrases(det_zh)
-        )
-        numbered.append(
-            {
-                "key": out_key,
-                "label": lbl_en,
-                "label_zh": lbl_zh,
-                "detail": det_en,
-                "detail_zh": det_zh or det_en,
-                "amount_usd": round(float(it.get("amount_usd") or 0.0), 2),
-            }
-        )
-    if target_total_2dp is not None and numbered and round(sum(dec(it.get("amount_usd") or 0) for it in raw_items), 2) == dec(target_total_2dp):
-        prev_sum = round(sum(float(x["amount_usd"]) for x in numbered[:-1]), 2)
-        numbered[-1]["amount_usd"] = round(round(target_total_2dp, 2) - prev_sum, 2)
-    return numbered
 
 
 def _set_receipt_account_label(row, names):
@@ -269,78 +63,6 @@ def _trade_matches_range(close_time_ms: int, close_date: str, range_key: str, no
     if len(rk) == 7 and rk[4] == "-" and rk[:4].isdigit() and rk[5:].isdigit():
         return (close_date or "").startswith(rk)
     return True
-
-
-def _collect_venue_warnings(
-    raw_sc: Any,
-    vh: dict[str, Any] | None,
-    extra_errors: list[str] | None = None,
-) -> list[str]:
-    candidates: list[str] = []
-    if isinstance(vh, dict) and isinstance(vh.get("warnings"), list):
-        candidates.extend(str(w) for w in vh["warnings"] if w)
-    snap = raw_sc.get_kv("snapshot")
-    if isinstance(snap, dict):
-        for wk in ("warnings", "_warnings"):
-            if isinstance(snap.get(wk), list):
-                candidates.extend(str(w) for w in snap[wk] if w)
-    lb = raw_sc.get_kv("live_bundle")
-    if isinstance(lb, dict):
-        for wk in ("_warnings", "warnings"):
-            if isinstance(lb.get(wk), list):
-                candidates.extend(str(w) for w in lb[wk] if w)
-    if extra_errors:
-        candidates.extend(str(w) for w in extra_errors if w)
-    return visible_sync_warnings(candidates)
-
-
-def _summarize_venue_warnings(
-    w_list: list[str], labels: Mapping[str, tuple[str, str]],
-) -> tuple[str, str]:
-    en_parts: list[str] = []
-    zh_parts: list[str] = []
-    fields = {w.partition(":")[0] for w in w_list}
-    for field, (en, zh) in labels.items():
-        if field in fields:
-            en_parts.append(en)
-            zh_parts.append(zh)
-    remaining = [w for w in w_list if w.partition(":")[0] not in labels]
-    joined_low = " ".join(remaining).lower()
-    has_perm = any(
-        tok in joined_low
-        for tok in ("spot", "wallet", "deposit", "withdraw", "permission", "403", "unauthorized", "forbidden", "funding")
-    )
-    has_trunc = any(
-        tok in joined_low
-        for tok in ("truncated", "ceiling", "pagination", "limit reached")
-    )
-    has_trunc = has_trunc or bool(re.search(r"\bcap(?:ped)?\b", joined_low))
-    has_crash = any("ledger computation failed" in w.lower() for w in w_list)
-
-    invalid_wallet = "invalidwalletsnapshot" in joined_low
-    if has_perm and not invalid_wallet:
-        en_parts.append(
-            "Some sub-account balances or deposit/withdrawal records could not be read (check Spot/Wallet read-only permissions); total equity or principal may be understated."
-        )
-        zh_parts.append("部分子账户或充提流水未读取（可能缺少现货/钱包只读权限），总资产或本金可能少算")
-    if has_trunc:
-        en_parts.append(
-            "Historical records reached the exchange API pagination cap; earlier history may be truncated."
-        )
-        zh_parts.append("历史记录已达交易所接口分页上限，更早历史可能被截断")
-    if invalid_wallet:
-        en_parts.append("The saved balance is invalid. This account is excluded from totals until a successful sync.")
-        zh_parts.append("余额待重新同步，该账户已暂时从总资产中排除")
-    elif has_crash:
-        en_parts.append(
-            "Local snapshot encountered a calculation error and was isolated to protect other accounts."
-        )
-        zh_parts.append("该账户本地快照核算异常已自动隔离，不影响其他平台数据展示")
-    if not zh_parts:
-        first_w = w_list[0] if w_list else ""
-        en_parts.append(first_w)
-        zh_parts.append(f"同步产生数据完整性提示：{first_w}" if first_w else "")
-    return "; ".join(en_parts), "；".join(zh_parts)
 
 
 class LedgerService:
@@ -366,32 +88,13 @@ class LedgerService:
         self.demo_mode = bool(enabled)
         self.store.set_meta("demo_mode_override", self.demo_mode)
 
-    def _iter_account_targets(
-        self, vault_creds: list[ExchangeCredentialRecord],
-    ) -> list[tuple[BaseExchangeAdapter, str]]:
-        partitions = self.store.partition_accounts_by_adapter()
-        targets: list[tuple[BaseExchangeAdapter, str]] = []
-        for adapter in self.registry.iter_adapters():
-            ad_id = adapter.meta.venue_id.lower()
-            cand_ids: list[str] = [ad_id]
-            for cred in vault_creds:
-                cid = cred.venue_id.lower()
-                if cred.effective_adapter_id == ad_id and cid not in cand_ids:
-                    cand_ids.append(cid)
-            for pid in partitions.get(ad_id, ()):
-                if pid not in cand_ids:
-                    cand_ids.append(pid)
-            for acct_id in cand_ids:
-                targets.append((adapter, acct_id))
-        return targets
-
     def has_live_data(self) -> bool:
         vault_creds = self.vault.list_decrypted()
         if vault_creds:
             return True
         return any(
             adapter.has_venue_data(self.store.for_account(acct_id, adapter.meta.venue_id))
-            for adapter, acct_id in self._iter_account_targets(vault_creds)
+            for adapter, acct_id in AccountLedgerBuilder(self.store, self.vault, self.registry).iter_account_targets(vault_creds)
         )
 
     def is_demo_active(self) -> bool:
@@ -409,48 +112,6 @@ class LedgerService:
                 current[key] = value
         updated = UserPreferences.model_validate(current)
         return self.store.save_preferences(updated)
-
-    def _apply_archived_trade_notes(
-        self, adapter: BaseExchangeAdapter, archive_ids: list[str], bundle: VenueLedgerBundle,
-        journals: dict[str, dict[str, Any]], current_journals: Mapping[str, Any],
-        now_s: float, spot_prices: dict[str, float],
-    ) -> None:
-        """Show a corroborated archive note without rewriting its original journal key."""
-        def trade_key(tr: dict[str, Any]) -> tuple[Any, ...]:
-            return (
-                tr.get("trade_id"), tr.get("symbol"), tr.get("side"), tr.get("open_time_ms"),
-                tr.get("close_time_ms"), tr.get("qty"), tr.get("contract_count"),
-                (tr.get("entry_leg") or {}).get("avg_price"), (tr.get("exit_leg") or {}).get("avg_price"),
-            )
-
-        eligible = {
-            trade_key(tr): tr for tr in bundle.trades
-            if tr.get("trade_id") and tr.get("symbol") and tr.get("close_time_ms")
-            and tr["trade_id"] not in current_journals and not (tr.get("note") or tr.get("tags"))
-        }
-        if not eligible:
-            return
-        archive_notes: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
-        for archive_id in archive_ids:
-            scoped = scope_journals_for_account(journals, archive_id)
-            if not scoped:
-                continue
-            try:
-                archived = adapter.build_venue_ledger(
-                    self.store.for_account(archive_id, adapter.meta.venue_id),
-                    journals=scoped, now_s=now_s, global_spot_prices=spot_prices,
-                )
-            except Exception as exc:
-                logger.warning("Could not read archived trades for %s: %s", archive_id, exc)
-                continue
-            for tr in archived.trades if archived else []:
-                key = trade_key(tr)
-                if key in eligible and (tr.get("note") or tr.get("tags")):
-                    archive_notes[key].append(tr)
-        for key, notes in archive_notes.items():
-            if len(notes) == 1:
-                eligible[key]["note"] = notes[0].get("note", "")
-                eligible[key]["tags"] = list(notes[0].get("tags") or [])
 
     def save_journal(self, trade_id: str, tags: list[str], note: str) -> None:
         self.store.save_journal(trade_id, tags, note, demo_mode=self.is_demo_active())
@@ -516,228 +177,14 @@ class LedgerService:
             cutoff_sec = now_s - 30 * 86400
         cutoff_day_bj = fmt_bj(cutoff_sec, "%Y-%m-%d") if cutoff_sec > 0 else ""
 
-        # 1. Gather cross-venue spot ticker fallback map uniformly across all active account partitions
-        vault_creds = self.vault.list_decrypted()
-        creds_by_acct = {c.venue_id.lower(): c for c in vault_creds}
-        has_live_data = bool(vault_creds)
-        candidate_targets: list[tuple[BaseExchangeAdapter, str]] = []
-        active_accts_by_adapter: dict[str, list[tuple[BaseExchangeAdapter, str]]] = defaultdict(list)
-        unattributed_archived_by_adapter: dict[str, list[tuple[BaseExchangeAdapter, str]]] = defaultdict(list)
-        active_by_uid: dict[tuple[str, str], list[str]] = defaultdict(list)
-        archived_uids: dict[str, tuple[str, str]] = {}
-
-        for adapter, acct_id in self._iter_account_targets(vault_creds):
-            ad_id = adapter.meta.venue_id.lower()
-            scoped_check = self.store.for_account(acct_id, ad_id)
-            try:
-                has_data = bool(adapter.has_venue_data(scoped_check))
-            except Exception:
-                has_data = False
-            has_live_data = has_live_data or has_data
-            if acct_id in creds_by_acct and not creds_by_acct[acct_id].enabled:
-                continue
-            if is_secondary_account_id(acct_id) and bool(self.store.venue_scope(acct_id).get_kv("duplicate_uid_conflict")):
-                continue
-            candidate_targets.append((adapter, acct_id))
-            credential = creds_by_acct.get(acct_id)
-            if credential or has_data:
-                uid = str(
-                    (credential.remote_uid if credential else "")
-                    or adapter.extract_cached_account_uid(scoped_check)
-                    or ""
-                ).strip().lower()
-                if credential:
-                    active_accts_by_adapter[ad_id].append((adapter, acct_id))
-                    if uid:
-                        active_by_uid[ad_id, uid].append(acct_id)
-                elif uid:
-                    archived_uids[acct_id] = (ad_id, uid)
-                else:
-                    unattributed_archived_by_adapter[ad_id].append((adapter, acct_id))
-
-        dashboard_warnings: list[dict[str, Any]] = []
-        suppressed_archived_ids: set[str] = set()
-        journal_archives_by_owner: dict[str, list[str]] = defaultdict(list)
-        for archive_id, uid_key in archived_uids.items():
-            owners = active_by_uid.get(uid_key, [])
-            if owners:
-                suppressed_archived_ids.add(archive_id)
-                if len(owners) == 1 and journals:
-                    journal_archives_by_owner[owners[0]].append(archive_id)
-
-        for ad_id, arch_list in unattributed_archived_by_adapter.items():
-            active_fps_by_id: dict[str, set[str]] = {}
-            for act_adapter, act_id in active_accts_by_adapter.get(ad_id, []):
-                try:
-                    active_fps_by_id[act_id] = act_adapter.extract_archive_record_fingerprints(
-                        self.store.for_account(act_id, ad_id),
-                        include_legacy_fallback=not is_secondary_account_id(act_id),
-                    )
-                except Exception:
-                    continue
-            if not active_accts_by_adapter.get(ad_id):
-                continue
-            for arch_adapter, arch_id in arch_list:
-                try:
-                    arch_fps = arch_adapter.extract_archive_record_fingerprints(
-                        self.store.for_account(arch_id, ad_id),
-                        include_legacy_fallback=not is_secondary_account_id(arch_id),
-                    )
-                except Exception:
-                    arch_fps = set()
-                matches = {}
-                for aid, fps in active_fps_by_id.items():
-                    shared = arch_fps & fps
-                    if shared:
-                        matches[aid] = shared
-                if not matches and arch_adapter.meta.identity_mode not in ("probe", "sync_bound"):
-                    continue
-                suppressed_archived_ids.add(arch_id)
-                if not matches:
-                    label = self.store.venue_scope(arch_id).get_kv("account_label") or arch_id
-                    en = f"Archived account {label} has no verified owner. Its history is kept and excluded from totals. Rebind the original account in Settings to verify its UID."
-                    zh = f"封存账号「{label}」尚未确认归属，历史数据已保留，暂不计入汇总。请在设置中用原账户密钥重新绑定以确认 UID。"
-                    dashboard_warnings.append({
-                        "venue_id": arch_id,
-                        "display_name": arch_adapter.meta.display_name,
-                        "display_name_zh": arch_adapter.meta.display_name_zh,
-                        "summary": en, "summary_zh": zh, "warnings": [en],
-                    })
-                if len(matches) == 1 and journals:
-                    owner, shared = next(iter(matches.items()))
-                    # A second distinct historical record corroborates ownership.
-                    # The same record appearing in two streams is only one witness.
-                    if len({fp.partition(":")[2] for fp in shared}) >= 2:
-                        journal_archives_by_owner[owner].append(arch_id)
-
-        account_targets: list[tuple[BaseExchangeAdapter, str]] = [
-            (adapter, acct_id)
-            for adapter, acct_id in candidate_targets
-            if acct_id not in suppressed_archived_ids
-        ]
-
-        global_spot_prices: dict[str, float] = {}
-        for adapter, acct_id in account_targets:
-            scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
-            try:
-                spot_map = adapter.extract_spot_prices(scoped_store)
-            except Exception as exc:
-                logger.warning("Isolated spot price extraction error for %s: %s", acct_id, exc)
-                continue
-            for sym, px in spot_map.items():
-                if px > 0:
-                    global_spot_prices.setdefault(sym, px)
-
-        # 2. Compute each active account's self-contained ledger bundle independently
-        family_peers = verified_family_peers(self.store, account_targets, creds_by_acct)
-        peer_scopes = {
-            (adapter.meta.venue_id, owner_uid(self.store, adapter, acct_id, creds_by_acct)): self.store.venue_scope(acct_id)
-            for adapter, acct_id in account_targets
-            if adapter.attach_peer_receipts and acct_id in creds_by_acct and family_peers.get(acct_id)
-        }
-        gate_capital = gate_family_capital_flows(self.store, account_targets, creds_by_acct)
-        family_receipts = {}
-        evidence_warnings = set()
-        ids_by_venue: dict[str, list[str]] = defaultdict(list)
-        for adapter, acct_id in account_targets:
-            ids_by_venue[adapter.meta.venue_id].append(acct_id)
-        for adapter in self.registry.iter_adapters():
-            account_ids = ids_by_venue.get(adapter.meta.venue_id, [])
-            if account_ids:
-                try:
-                    family_receipts.update(adapter.prepare_family_rebate_context(self.store, account_ids))
-                except (ValueError, TypeError, ArithmeticError, KeyError) as exc:
-                    logger.warning("Could not corroborate family rebate receipts for %s: %s", adapter.meta.venue_id, type(exc).__name__)
-                    evidence_warnings.update(account_ids)
-
-        raw_bundles: list[tuple[BaseExchangeAdapter, str, VenueLedgerBundle]] = []
-        isolated_build_errors: list[tuple[BaseExchangeAdapter, str, str]] = []
-        sibling_counts: dict[str, int] = defaultdict(int)
-        for adapter, acct_id in account_targets:
-            ad_id = adapter.meta.venue_id.lower()
-            scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
-            scoped_store.family_peer_uids = family_peers.get(acct_id, set())
-            scoped_store.family_rebate_context = family_receipts.get(acct_id, {})
-            scoped_journals = scope_journals_for_account(journals, acct_id)
-            try:
-                if adapter.attach_peer_receipts and scoped_store.family_peer_uids:
-                    scopes = [peer_scopes[(ad_id, uid)] for uid in scoped_store.family_peer_uids
-                              if (ad_id, uid) in peer_scopes]
-                    adapter.attach_peer_receipts(scoped_store, scopes)
-                bundle = adapter.build_venue_ledger(
-                    scoped_store,
-                    journals=scoped_journals,
-                    now_s=now_s,
-                    global_spot_prices=global_spot_prices,
-                    **({"family_capital": gate_capital[acct_id]} if acct_id in gate_capital else {}),
-                )
-            except Exception as exc:
-                logger.warning("Isolated venue ledger build failure for %s: %s", acct_id, exc)
-                isolated_build_errors.append(
-                    (adapter, acct_id, f"Ledger computation failed ({type(exc).__name__}): {exc}")
-                )
-                continue
-            if bundle is not None:
-                archives = journal_archives_by_owner.get(acct_id)
-                if archives:
-                    self._apply_archived_trade_notes(
-                        adapter, archives, bundle, journals, scoped_journals, now_s, global_spot_prices,
-                    )
-                raw_bundles.append((adapter, acct_id, bundle))
-                sibling_counts[ad_id] += 1
-
-        consolidate_family_equity(self.store, raw_bundles, creds_by_acct)
-        ordinals: dict[str, int] = defaultdict(int)
-        active_entries: list[tuple[BaseExchangeAdapter, VenueLedgerBundle]] = []
-        for adapter, acct_id, bundle in raw_bundles:
-            ad_id = adapter.meta.venue_id.lower()
-            ordinals[ad_id] += 1
-            cred_rec = creds_by_acct.get(acct_id)
-            raw_sc = self.store.venue_scope(acct_id)
-            scoped_for_uid = self.store.for_account(acct_id, ad_id)
-            saved_uid = str(
-                (cred_rec.remote_uid if cred_rec else "")
-                or raw_sc.get_kv("account_uid")
-                or adapter.extract_cached_account_uid(scoped_for_uid)
-                or ""
-            )
-            saved_role = str((cred_rec.account_role if cred_rec else "") or raw_sc.get_kv("account_role") or "")
-            saved_label = str((cred_rec.label if cred_rec else "") or raw_sc.get_kv("account_label") or "")
-            try:
-                annotate_rebate_recipients(ad_id, acct_id, saved_label, bundle, scoped_for_uid)
-            except (ValueError, TypeError, ArithmeticError, KeyError) as exc:
-                logger.warning("Incomplete rebate evidence for %s: %s", acct_id, type(exc).__name__)
-                evidence_warnings.add(acct_id)
-            promote_spot_stock_tokens_from_wallets(bundle, adapter_id=ad_id)
-            stamp_bundle_for_account(
-                bundle,
-                account_id=acct_id,
-                meta=adapter.meta,
-                cred=cred_rec,
-                remote_uid=saved_uid,
-                account_role=saved_role,
-                custom_label=saved_label,
-                sibling_count=sibling_counts[ad_id],
-                ordinal=ordinals[ad_id],
-                journals=journals,
-            )
-            active_entries.append((adapter, bundle))
-
-        # Order exchange cards by descending equity, then descending principal, then venue_id
-        active_entries.sort(
-            key=lambda pair: (
-                -float(pair[1].exchange_card.get("equity_usd") or 0.0),
-                -float(pair[1].exchange_card.get("net_principal_usd") or 0.0),
-                pair[1].venue_id,
-            )
-        )
-
+        accounts = AccountLedgerBuilder(self.store, self.vault, self.registry).build(journals, now_s)
+        active_entries = accounts.active_entries
+        dashboard_warnings = accounts.dashboard_warnings
+        isolated_build_errors = accounts.isolated_build_errors
         venue_health_map = self.store.get_meta("venue_health", {})
         if not isinstance(venue_health_map, dict):
             venue_health_map = {}
-        configured_vids = {
-            c.venue_id.lower() for c in vault_creds if c.enabled
-        }
+        configured_vids = accounts.configured_vids
 
         exchanges: list[dict[str, Any]] = []
         all_open_positions: list[dict[str, Any]] = []
@@ -780,7 +227,7 @@ class LedgerService:
             is_err = is_conf and (vh.get("status") == "error")
             raw_sc = self.store.venue_scope(vid)
             w_list = _collect_venue_warnings(raw_sc, vh)
-            if vid in evidence_warnings:
+            if vid in accounts.evidence_warnings:
                 dashboard_warnings.append({
                     "venue_id": vid, "display_name": bundle.exchange_card["display_name"],
                     "display_name_zh": bundle.exchange_card["display_name_zh"],
@@ -888,7 +335,7 @@ class LedgerService:
         for err_adapter, err_vid, err_msg in isolated_build_errors:
             err_sc = self.store.venue_scope(err_vid)
             err_vh = venue_health_map.get(err_vid) if isinstance(venue_health_map.get(err_vid), dict) else {}
-            err_cred = creds_by_acct.get(err_vid)
+            err_cred = accounts.creds_by_acct.get(err_vid)
             err_uid = str((err_cred.remote_uid if err_cred else "") or err_sc.get_kv("account_uid") or "")
             err_role = str((err_cred.account_role if err_cred else "") or err_sc.get_kv("account_role") or "")
             err_lbl = str((err_cred.label if err_cred else "") or err_sc.get_kv("account_label") or "")
@@ -931,7 +378,7 @@ class LedgerService:
         recorded_buys = [dec(ex["fiat_buy_usd"]) for ex in exchanges if ex.get("fiat_buy_usd") is not None]
         total_fiat_buys = f2(sum(recorded_buys), 2) if recorded_buys else None
         accounted_ids = {ex["venue_id"] for ex in exchanges}
-        missing_accounts = {vid for _, vid in account_targets if vid in configured_vids} - accounted_ids
+        missing_accounts = {vid for _, vid in accounts.account_targets if vid in configured_vids} - accounted_ids
         missing_accounts.update(vid for _, vid, _ in isolated_build_errors)
         partial_fiat = any(ex.get("fiat_buy_incomplete") for ex in exchanges) or any(
             parse_adapter_id(vid) in {"binance", "gate", "okx"} for vid in missing_accounts
@@ -993,145 +440,19 @@ class LedgerService:
         # 6. Symbol attribution across matched `trades`
         symbol_attribution = build_symbol_attribution(trades, exchanges, self.registry, incomplete_trade_accounts)
 
-        # 7. Unified summary stats with exact 4-decimal intermediate precision
-        t_cnt = len(trades)
-        known_count, sum_win_rate = win_statistics(trades)
-        fee_dec = sum((dec(t["total_fee_usd"]) for t in trades), Decimal("0"))
-        reb_dec = sum((settled_trade_rebate(t) for t in trades), Decimal("0"))
-        disc_dec = sum((dec(t["total_discount_saved_usd"]) for t in trades), Decimal("0"))
-        net_fee_dec = fee_dec - reb_dec
-        base_fee_dec = fee_dec + disc_dec
-        relief_pct_dec = (
-            ((reb_dec + disc_dec) / base_fee_dec * Decimal("100"))
-            if base_fee_dec > 0
-            else ((reb_dec / fee_dec * Decimal("100")) if fee_dec > 0 else Decimal("0"))
+        statistics = trade_summary(
+            trades, fee_matrix=fee_matrix, vf_norm=vf_norm, trade_history_complete=trade_history_complete,
+            all_time_count=len(venue_scoped_all_time_trades),
         )
-        fut_net_dec = sum((realized_trade_net(t) for t in trades), Decimal("0"))
-        fut_book_dec = sum((dec(t["book_pnl_usd"]) for t in trades), Decimal("0"))
-
-        scoped_fee_rows = (
-            fee_matrix if vf_norm == "all" else [r for r in fee_matrix if str(r["venue_id"]).lower() == vf_norm]
+        breakdown = equity_breakdown(
+            exchanges, all_open_positions, custody_copy_equity=custody_copy_equity,
+            total_stocks_eq=total_stocks_eq, total_equity=total_equity,
         )
-        total_maker_savings = round(sum(float(r.get("potential_maker_savings_usd") or 0.0) for r in scoped_fee_rows), 2)
-
-        # 8. Closed-loop 4-bucket equity breakdown (using each venue's actual futures equity rather than available-only)
-        raw_futures_eq_sum = 0.0
-        for ex in exchanges:
-            if ex.get("futures_equity_usd") is not None:
-                raw_futures_eq_sum += max(0.0, float(ex["futures_equity_usd"]))
-            else:
-                ex_vid = str(ex.get("venue_id") or "").lower()
-                v_locked = sum(
-                    max(0.0, float(p["notional_usd"]) / max(1.0, float(p["leverage"])) + float(p["unrealized_pnl_usd"]))
-                    for p in all_open_positions
-                    if str(p.get("venue_id") or "").lower() == ex_vid and p.get("notional_usd") is not None
-                )
-                raw_futures_eq_sum += max(0.0, float(ex.get("available_margin_usd") or 0.0)) + v_locked
-
-        copy_bucket_usd = round(max(0.0, float(custody_copy_equity)), 2)
-        stocks_bucket_usd = round(max(0.0, float(total_stocks_eq)), 2)
-        futures_bucket_usd = round(
-            min(max(0.0, total_equity - copy_bucket_usd - stocks_bucket_usd), round(raw_futures_eq_sum, 2)),
-            2,
+        goal_info = goal_progress(prefs, total_equity, today_delta)
+        ai_out = review_for_range(
+            self.store, latest_ai_review, rk_norm=rk_norm, t_cnt=len(trades),
+            total_equity=total_equity, all_time_cnt=len(all_trades_unfiltered),
         )
-        spot_and_dust_bucket_usd = round(
-            max(0.0, total_equity - futures_bucket_usd - copy_bucket_usd - stocks_bucket_usd),
-            2,
-        )
-
-        # 9. Goal & AI staleness
-        goal_info = None
-        goal_target = prefs.goal_target_usd if (prefs.goal_enabled and prefs.goal_target_usd) else None
-        if goal_target and goal_target > 0:
-            eq_dec = dec(total_equity)
-            tgt_dec = dec(goal_target)
-            rem = max(0.0, f2(tgt_dec - eq_dec, 2))
-            surp = max(0.0, f2(eq_dec - tgt_dec, 2))
-            prog_dec = min(Decimal("100"), (eq_dec / tgt_dec) * Decimal("100"))
-            need_dec = (dec(rem) / eq_dec * Decimal("100")) if eq_dec > 0 and rem > 0 else Decimal("0")
-            goal_info = {
-                "enabled": True,
-                "label": prefs.goal_label or "",
-                "target_usd": goal_target,
-                "current_equity_usd": total_equity,
-                "remaining_usd": rem,
-                "surplus_usd": surp,
-                "is_reached": total_equity >= goal_target,
-                "progress_pct": f2(prog_dec, 1),
-                "needed_gain_pct": f2(need_dec, 2) if eq_dec > 0 and rem > 0 else 0.0,
-                "today_delta_usd": f2(today_delta, 2),
-            }
-
-        ai_out = latest_ai_review
-        if ai_out is not None:
-            rk_lbl_en = str(
-                ai_out.get("range_label")
-                or ("Last 7 Days" if rk_norm == "7d" else ("Last 30 Days" if rk_norm == "30d" else (rk_norm if rk_norm != "all" else "All-Time")))
-            )
-            rk_lbl_zh = str(
-                ai_out.get("range_label_zh")
-                or ("近 7 天" if rk_norm == "7d" else ("近 30 天" if rk_norm == "30d" else (f"{rk_norm} 月度" if rk_norm != "all" else "全部历史")))
-            )
-            saved_tc = ai_out.get("trade_count_snapshot")
-            saved_eq = float(ai_out.get("equity_snapshot_usd") or 0.0)
-            has_no_trades_card = any(
-                isinstance(h, dict) and h.get("kind") == "no_trades" for h in (ai_out.get("highlights") or [])
-            )
-            if (
-                ai_out.get("data_transmitted") is False and t_cnt == 0
-                and (saved_tc is None or int(saved_tc) == 0) and not has_no_trades_card
-            ):
-                z_highlights, z_en, z_zh = build_zero_trade_texts(
-                    all_time_cnt=len(all_trades_unfiltered),
-                    range_label_en=rk_lbl_en,
-                    range_label_zh=rk_lbl_zh,
-                )
-                ai_out = {
-                    **ai_out,
-                    "model": "local-actuarial",
-                    "execution_mode": "zero_trades_local",
-                    "data_transmitted": False,
-                    "transmission_status": "not_sent",
-                    "trade_count_snapshot": 0,
-                    "highlights": z_highlights,
-                    "markdown_commentary": z_en,
-                    "markdown_commentary_zh": z_zh,
-                    "ai_error": "",
-                    "ai_error_zh": "",
-                    "context_preview": None,
-                }
-                saved_tc = 0
-                self.store.save_ai_review(ai_out, total_equity)
-            stale_flag = False
-            stale_en = ""
-            stale_zh = ""
-            if saved_tc is not None and int(saved_tc) != t_cnt:
-                stale_flag = True
-                stale_en = (
-                    f"This {rk_lbl_en} report was generated across {saved_tc} trades "
-                    f"(current period now has {t_cnt} trades) — regenerate to refresh."
-                )
-                stale_zh = (
-                    f"该「{rk_lbl_zh}」报告生成时包含 {saved_tc} 笔交割，当前同周期已变为 {t_cnt} 笔，建议点击右上角重新生成。"
-                )
-            elif abs(total_equity - saved_eq) >= 25.0:
-                stale_flag = True
-                stale_en = (
-                    f"This {rk_lbl_en} report was generated at {saved_eq:.2f} U equity "
-                    f"(now {total_equity:.2f} U) — regenerate to refresh."
-                )
-                stale_zh = (
-                    f"该「{rk_lbl_zh}」报告生成时总净资产为 {saved_eq:.2f} U（当前 {total_equity:.2f} U），可重新生成同步最新状态。"
-                )
-            ai_out = {
-                **ai_out,
-                "range_key": rk_norm,
-                "range_label": rk_lbl_en,
-                "range_label_zh": rk_lbl_zh,
-                "stale": stale_flag,
-                "stale_reason": stale_en,
-                "stale_reason_zh": stale_zh,
-            }
 
         all_months = sorted(
             {today_bj_str[:7]}
@@ -1157,7 +478,7 @@ class LedgerService:
 
         return {
             "demo_mode": False,
-            "has_live_data": has_live_data or bool(raw_bundles),
+            "has_live_data": accounts.has_live_data,
             "read_only": True,
             "last_sync_ms": self.last_sync_ms or int(self.store.get_meta("last_sync_ms", 0) or 0),
             "syncing": self.syncing,
@@ -1179,28 +500,10 @@ class LedgerService:
                 "range_whole_net_pnl_usd": range_whole_net,
                 "whole_roi_pct": round((whole_net / total_principal) * 100.0, 2) if total_principal > 0 else 0.0,
                 "range_whole_roi_pct": round((range_whole_net / total_principal) * 100.0, 2) if total_principal > 0 else 0.0,
-                "futures_net_pnl_usd": f2(fut_net_dec, 2),
-                "futures_book_pnl_usd": f2(fut_book_dec, 2),
-                "trade_count": t_cnt,
-                "net_pnl_known": trade_history_complete and known_count == t_cnt,
-                "total_fee_known": trade_history_complete and all(t.get("total_fee_known", True) for t in trades),
-                "all_time_trade_count": len(venue_scoped_all_time_trades),
-                "win_rate_pct": sum_win_rate,
-                "total_fee_usd": f2(fee_dec, 2),
-                "total_rebate_usd": f2(reb_dec, 2),
-                "pending_rebate_usd": f2(sum(dec(t.get("pending_rebate_usd")) for t in trades), 2),
-                "total_discount_saved_usd": f2(disc_dec, 2),
-                "net_fee_usd": f2(net_fee_dec, 2),
-                "combined_relief_pct": f2(relief_pct_dec, 1),
-                "potential_maker_savings_usd": total_maker_savings,
+                **statistics,
                 "max_drawdown_usd": f2(max_dd_dec, 2),
             },
-            "equity_breakdown": {
-                "futures_margin_usd": futures_bucket_usd,
-                "copy_equity_usd": copy_bucket_usd,
-                "stocks_equity_usd": stocks_bucket_usd,
-                "spot_and_other_usd": spot_and_dust_bucket_usd,
-            },
+            "equity_breakdown": breakdown,
             "exchanges": exchanges,
             "open_positions": open_positions,
             "spot_holdings": spot_holdings,

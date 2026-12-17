@@ -10,7 +10,7 @@ This project is designed around two core principles:
 
 ## Adding a New Read-Only Exchange Adapter
 
-You can add support for a new exchange (for example, Hyperliquid, Kraken, or KuCoin) in **4 steps**:
+You can add support for a new exchange (for example, Kraken) in **4 steps**:
 
 ### 1. Create the Independent Exchange Package (`client.py` + `sync.py` + `accounting.py`)
 Every exchange owns a self-contained directory under `backend/src/opentradeledger/adapters/<venue_id>/` with zero cross-venue imports:
@@ -24,7 +24,7 @@ Every exchange owns a self-contained directory under `backend/src/opentradeledge
 - `accounting.py`: Build a self-contained `VenueLedgerBundle` (`0.00` closed-loop residual, per-leg entry/exit fees, daily PnL, and fee matrix row).
 
 ### 2. Implement `BaseExchangeAdapter`
-In `backend/src/opentradeledger/adapters/registry.py`, subclass `BaseExchangeAdapter` and declare its `AdapterMeta`:
+In `backend/src/opentradeledger/adapters/<venue_id>/adapter.py`, subclass `BaseExchangeAdapter` and declare its `AdapterMeta`:
 
 ```python
 class ExampleAdapter(BaseExchangeAdapter):
@@ -50,7 +50,7 @@ class ExampleAdapter(BaseExchangeAdapter):
             await client.aclose()
 ```
 
-Register the adapter in `build_default_registry()`.
+Import the adapter in `adapters/registry.py` and register it in `build_default_registry()`. Keep the implementation inside its own package.
 
 ### 3. Optional: Add Env Var Mapping & Brand Color
 - Add `EXAMPLE_API_KEY` / `EXAMPLE_API_SECRET` placeholders to `.env.example` and `vault.py`'s `import_from_dotenv()`.
@@ -63,9 +63,18 @@ Add unit tests in `backend/tests/test_adapters_registry.py` covering:
 - Strict rejection of `POST` / order / withdrawal paths by `assert_readonly_request`
 - Per-leg entry & exit fee normalization
 
-Before opening a Pull Request, run all checks:
+### Keep changes local to the feature
+
+Keep exchange-specific receipts and calculations in their own package. Separate HTTP transport and pagination from offline calculations. Place new UI behavior in a focused component or hook. Keep runtime UI imports out of `web/src/lib`.
+
+After installing dependencies, run `python scripts/check_architecture.py --base HEAD`. Production Python and TypeScript files have a 700-line limit. Functions and components have a 250-line limit. Existing larger units have individual ceilings in `scripts/architecture_limits.json`. When a refactor shrinks one, run `python scripts/check_architecture.py --tighten --base HEAD` and commit the lower ceilings. CI checks the limits against the base revision.
+
+For accounting changes, include a regression case with synthetic data. For structural changes, compare individual fills, fees, rebates, daily amounts and totals on identical inputs.
+
+Before opening a pull request, run the checks below.
 
 ```bash
+python scripts/check_architecture.py --base HEAD
 python scripts/privacy_audit.py
 pytest -q backend/tests
 cd web && npm run typecheck && npm run test && npm run build

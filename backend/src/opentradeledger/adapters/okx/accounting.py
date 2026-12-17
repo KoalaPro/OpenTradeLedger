@@ -6,36 +6,42 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from opentradeledger.adapters.family_read import verified_peers
-from opentradeledger.adapters.okx.family import family_cashflow
-from opentradeledger.core.position_lifecycle import trade_daily_amounts
-from opentradeledger.adapters.stock_transfers import stock_transfer_rows
-from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
     VenueLedgerBundle,
     VenueStockBundle,
 )
-from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
-from opentradeledger.adapters.okx.client import is_okx_trading_rebate, normalize_okx_closed_trades, okx_fill_credit_ids, okx_funding_rebate_receipts, okx_rebate_receipts
-from opentradeledger.adapters.okx.client import validate_snapshot_funding
-from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
+from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.fiat_purchases import fiat_order_usd, reported_fiat_buys
+from opentradeledger.adapters.okx.contracts import contract_quantity, finite_number, instrument_at
+from opentradeledger.adapters.okx.executions import normalize_okx_closed_trades
+from opentradeledger.adapters.okx.family import family_cashflow
+from opentradeledger.adapters.okx.records import (
+    is_okx_trading_rebate,
+    okx_fill_credit_ids,
+    okx_funding_rebate_receipts,
+    okx_rebate_receipts,
+    validate_snapshot_funding,
+)
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.adapters.stock_fill_sync import stock_cash_ledger
+from opentradeledger.adapters.stock_transfers import stock_transfer_rows
+from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
+from opentradeledger.core.position_lifecycle import trade_daily_amounts
 from opentradeledger.core.venue_primitives import (
     STABLECOINS,
     build_spot_wallet_balances,
-    spot_holdings_from_wallets,
     build_venue_stock_perpetuals,
     clamp_reconcile_streams_to_target,
+    coin_usd,
     dec,
     fmt_ms,
-    set_trade_times,
-    coin_usd,
-    snapshot_spot_prices,
     merge_legacy_journal_entries,
     norm_ms,
+    set_trade_times,
+    snapshot_spot_prices,
+    spot_holdings_from_wallets,
 )
 
 if TYPE_CHECKING:

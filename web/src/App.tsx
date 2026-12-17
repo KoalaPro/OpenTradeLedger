@@ -1,19 +1,20 @@
+import { exchangeActions } from './lib/exchangeActions'
+import { LedgerAlerts } from './components/LedgerAlerts'
+import { useLedgerCommands } from './lib/useLedgerCommands'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, X } from 'lucide-react'
-import { AnimatedCollapse } from './components/AnimatedCollapse'
 import { AuthGate } from './components/AuthGate'
-import { Sidebar, type ManualSyncResult } from './components/Sidebar'
+import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { TradeDrilldownDrawer } from './components/TradeDrilldownDrawer'
 import { I18nProvider } from './i18n'
 import { api, ApiError } from './lib/api'
 import { collectActiveWarnings } from './lib/format'
 import { useLedgerNavigation } from './lib/ledgerNavigation'
-import { readStoredOnboardingWarning, useOnboardingWarnings } from './lib/onboardingWarnings'
+import { useOnboardingWarnings } from './lib/onboardingWarnings'
 import { useLedgerSession } from './lib/ledgerSession'
 import { refreshDashboard, withJournal, type SavedJournal } from './lib/dashboardRefresh'
 import { CurrencyProvider, DEFAULT_FX } from './lib/currency'
-import { attachVelvetRippleListener } from './lib/velvetRipple'
+import { DEFAULT_SETTINGS, useLedgerDisplay } from './lib/useLedgerDisplay'
 import type {
   AuthStatusPayload,
   CurrencyCode,
@@ -22,7 +23,6 @@ import type {
   ExtensionSubTab,
   FxRatesPayload,
   Locale,
-  UserSettings,
   VersionCheckPayload,
 } from './lib/types'
 import { AnalyticsPage } from './pages/AnalyticsPage'
@@ -31,28 +31,6 @@ import { FeesAiPage } from './pages/FeesAiPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TradesPage } from './pages/TradesPage'
-
-const DEFAULT_SETTINGS: UserSettings = {
-  locale: 'zh-CN',
-  theme: 'obsidian',
-  polarity: 'cn',
-  display_currency: 'USDT',
-  privacy_mode: false,
-  update_check_enabled: true,
-  goal_enabled: false,
-  goal_target_usd: null,
-  goal_label: '',
-  ai_base_url: '',
-  ai_api_key: '',
-  ai_model: '',
-  outbound_proxy_url: '',
-  copy_watcher_targets: [],
-  modules: { copy_watcher: true, copy_trading: true, stocks: true },
-  notifications: {
-    bark_server_url: 'https://api.day.app',
-    bark_push_key: '',
-  },
-}
 
 const DISPLAY_SETTINGS = new Set(['theme', 'polarity', 'display_currency', 'locale', 'privacy_mode'])
 
@@ -65,25 +43,9 @@ function normSymbol(s?: string): string {
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<UserSettings>(() => {
-    try {
-      const savedLocale = window.localStorage.getItem('otl.locale')
-      const savedTheme = window.localStorage.getItem('otl.theme')
-      const savedPolarity = window.localStorage.getItem('otl.polarity')
-      return {
-        ...DEFAULT_SETTINGS,
-        ...(savedLocale === 'en' || savedLocale === 'zh-CN' ? { locale: savedLocale } : {}),
-        ...(savedTheme === 'obsidian' || savedTheme === 'ocean' || savedTheme === 'light'
-          ? { theme: savedTheme }
-          : {}),
-        ...(savedPolarity === 'cn' || savedPolarity === 'global' ? { polarity: savedPolarity } : {}),
-      }
-    } catch { /* Device storage can be unavailable in private browsing. */ }
-    return DEFAULT_SETTINGS
-  })
+  const { settings, setSettings, privacyMode, setPrivacyMode } = useLedgerDisplay()
   const [passwordReceipt, setPasswordReceipt] = useState('')
   const clearPasswordReceipt = useCallback(() => setPasswordReceipt(''), [])
-  const [privacyMode, setPrivacyMode] = useState(true)
   const [preferencesReady, setPreferencesReady] = useState(false)
   const initializedPrivacyRef = useRef(false)
   const settingsWrites = useRef(Promise.resolve())
@@ -114,35 +76,11 @@ export default function App() {
   const [exchangeErrorCount, setExchangeErrorCount] = useState(0)
   const [fx, setFx] = useState<FxRatesPayload>(DEFAULT_FX)
   const [versionStatus, setVersionStatus] = useState<VersionCheckPayload | null>(null)
-  const [manualSyncing, setManualSyncing] = useState(false)
-  const [lastSyncResult, setLastSyncResult] = useState<ManualSyncResult>()
-  const [generatingAi, setGeneratingAi] = useState(false)
   const [error, setError] = useState('')
   const [dashboardError, setDashboardError] = useState('')
   const [bootstrapError, setBootstrapError] = useState('')
   const [drilldown, setDrilldown] = useState<{ venueId: string; venueName?: string; symbol: string; rangeKey?: string } | null>(null)
   const [drilldownOpen, setDrilldownOpen] = useState(false)
-
-  useLayoutEffect(() => {
-    document.documentElement.lang = settings.locale
-    document.documentElement.dataset.theme = settings.theme
-    document.documentElement.dataset.polarity = settings.polarity
-    document.documentElement.dataset.privacy = privacyMode ? 'on' : 'off'
-    document.documentElement.classList.toggle('privacy-active', privacyMode)
-    document.title = settings.locale === 'en' ? 'OpenTradeLedger' : '交易账本 · OpenTradeLedger'
-  }, [settings.theme, settings.polarity, settings.locale, privacyMode])
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('otl.locale', settings.locale)
-      window.localStorage.setItem('otl.theme', settings.theme)
-      window.localStorage.setItem('otl.polarity', settings.polarity)
-    } catch { /* Preferences remain available for the current page. */ }
-  }, [settings.locale, settings.theme, settings.polarity])
-
-  useEffect(() => {
-    return attachVelvetRippleListener()
-  }, [])
 
   const applyExchangeList = (ex: { adapters: ExchangeAdapterInfo[]; error_count?: number }) => {
     setAdapters(ex.adapters)
@@ -199,9 +137,7 @@ export default function App() {
     setError('')
     setVenueFilter('ALL')
     setSymbolFilter('ALL')
-    setLastSyncResult(undefined)
-    setManualSyncing(false)
-    setGeneratingAi(false)
+    resetCommands()
     setDashboardError('')
     setDashboardLoading(false)
     setBootstrapLoading(false)
@@ -396,66 +332,11 @@ export default function App() {
     }
   }, [allowed, handlePossibleAuthError, loadDashboardOnly, session.notifyOtherTabs])
 
-  const handleSync = async () => {
-    const epoch = ledgerEpoch.current
-    setManualSyncing(true)
-    setError('')
-    try {
-      const syncRes = await api.triggerSync()
-      await loadAll()
-      if (epoch !== ledgerEpoch.current) return
-      const failedEntries = Object.entries(syncRes.venues || {}).filter(([, v]) => !v.ok)
-      if (failedEntries.length > 0) {
-        setLastSyncResult('failed')
-        const isZh = settings.locale === 'zh-CN'
-        const details = failedEntries
-          .map(([vid, v]) => `${vid.toUpperCase()}: ${(isZh ? v.error_zh : v.error) || v.error || 'Error'}`)
-          .join(' ； ')
-        setError(
-          isZh
-            ? `部分交易所同步异常 — ${details}`
-            : `Exchange sync errors — ${details}`,
-        )
-      } else if (syncRes.demo_mode) {
-        setLastSyncResult('demo')
-      } else if (syncRes.status === 'no_accounts' || !Object.keys(syncRes.venues ?? {}).length) {
-        setLastSyncResult('no_accounts')
-      } else {
-        setLastSyncResult('synced')
-      }
-    } catch (e) {
-      if (epoch !== ledgerEpoch.current) return
-      setLastSyncResult('failed')
-      if (handlePossibleAuthError(e)) return
-      setError(e instanceof Error ? e.message : 'Sync failed')
-    } finally {
-      if (epoch === ledgerEpoch.current) setManualSyncing(false)
-    }
-  }
-
-  const handleSaveJournal = useCallback(async (tradeId: string, tags: string[], note: string) => {
-    const saved = { tradeId, tags: [...tags], note }
-    const epoch = ledgerEpoch.current
-    await api.saveJournal(tradeId, tags, note, data?.demo_mode)
-    if (epoch !== ledgerEpoch.current || !allowed.current) return
-    setData(prev => prev && withJournal(prev, saved))
-    void loadDashboardOnly(saved)
-  }, [allowed, data?.demo_mode, loadDashboardOnly])
-
-  const handleGenerateAi = useCallback(async (mode: 'auto' | 'ai' | 'local_rules' = 'auto') => {
-    const epoch = ledgerEpoch.current
-    setGeneratingAi(true)
-    setError('')
-    try {
-      await api.generateAiReview(rangeKey, mode, data?.demo_mode)
-      await loadAll()
-    } catch (e) {
-      if (epoch !== ledgerEpoch.current || handlePossibleAuthError(e)) return
-      setError(e instanceof Error ? e.message : 'AI review generation failed')
-    } finally {
-      if (epoch === ledgerEpoch.current) setGeneratingAi(false)
-    }
-  }, [rangeKey, data?.demo_mode, loadAll, handlePossibleAuthError])
+  const { manualSyncing, lastSyncResult, generatingAi, handleSync, handleSaveJournal, handleGenerateAi, resetCommands } =
+    useLedgerCommands({
+      ledgerEpoch, allowed, loadAll, loadDashboardOnly, setError, handlePossibleAuthError,
+      locale: settings.locale, rangeKey, demoMode: data?.demo_mode, setData,
+    })
 
   const handleInspectSymbol = useCallback((venueId: string, symbol: string, venueName?: string, drilldownRange?: string) => {
     setDrilldown({ venueId: venueId.toLowerCase(), venueName, symbol, rangeKey: drilldownRange })
@@ -648,97 +529,16 @@ export default function App() {
               />
 
               <main className="flex-1 px-6 sm:px-8 lg:px-10 pb-12 max-w-[1400px] w-full mx-auto">
-                <AnimatedCollapse open={Boolean(visibleError)} innerClassName="pt-4">
-                  <div
-                    data-testid="global-error-banner"
-                    className="otl-status-err px-4 py-2.5 rounded-lg text-[13px] font-medium flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <span>{visibleError}</span>
-                    {page === 'settings' && (!data || !preferencesReady) && !isLoadingAny && (
-                      <button
-                        type="button"
-                        data-testid="dashboard-retry-btn"
-                        onClick={handleRetryDashboard}
-                        className="otl-btn h-7 px-2.5 shrink-0"
-                      >
-                        {settings.locale === 'en' ? 'Retry' : '重试'}
-                      </button>
-                    )}
-                  </div>
-                </AnimatedCollapse>
-
-                {onboardingWarning.length > 0 && (
-                  <div
-                    role="alert"
-                    data-testid="onboarding-subaccount-warning-banner"
-                    className="otl-status-warn mt-4 px-4 py-3 rounded-lg text-[12.5px] flex items-start justify-between gap-3"
-                  >
-                    <div className="flex items-start gap-2 min-w-0">
-                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        <div className="font-semibold">
-                          {settings.locale === 'en'
-                            ? `Main wallet connected, but ${onboardingWarning.length} sub-account(s) failed to import:`
-                            : `主钱包已接入，但以下 ${onboardingWarning.length} 个子钱包未能导入：`}
-                        </div>
-                        <ul className="m-0 pl-4 list-disc space-y-0.5">
-                          {onboardingWarning.map(f => {
-                            const shortAddr =
-                              f.address.length > 12
-                                ? `${f.address.slice(0, 6)}...${f.address.slice(-4)}`
-                                : f.address
-                            const reason =
-                              settings.locale === 'en'
-                                ? f.error || f.error_zh || 'Sync failed'
-                                : f.error_zh || f.error || '同步失败'
-                            return (
-                              <li key={f.address}>
-                                <strong>{f.name}</strong> (<span className="sensitive">{shortAddr}</span>)：{reason}
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="dismiss-onboarding-warning-btn"
-                      aria-label={settings.locale === 'en' ? 'Dismiss' : '关闭提示'}
-                      onClick={() => updateOnboardingWarning([])}
-                      className="otl-btn-ghost h-6 w-6 px-0 justify-center shrink-0"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                )}
-
-                {showFullPageErrorState && (
-                  <div
-                    role="alert"
-                    data-testid="dashboard-load-error-state"
-                    className="py-16 text-center space-y-3"
-                  >
-                    <p className="m-0 text-[13px] text-[var(--fg-2)]">
-                      {settings.locale === 'en'
-                        ? 'Could not load ledger dashboard right now.'
-                        : '当前暂时无法加载账本数据。'}
-                    </p>
-                    <button
-                      type="button"
-                      data-testid="dashboard-retry-btn"
-                      onClick={handleRetryDashboard}
-                      className="otl-btn otl-btn-primary"
-                    >
-                      {settings.locale === 'en' ? 'Retry' : '重试'}
-                    </button>
-                  </div>
-                )}
-
-                {showFullPageLoadingState && (
-                  <div role="status" className="py-20 text-center text-[13px] text-[var(--fg-3)]">
-                    {settings.locale === 'en' ? 'Loading…' : '加载中…'}
-                  </div>
-                )}
+                <LedgerAlerts
+                  visibleError={visibleError}
+                  canRetry={page === 'settings' && (!data || !preferencesReady) && !isLoadingAny}
+                  handleRetryDashboard={handleRetryDashboard}
+                  locale={settings.locale}
+                  onboardingWarning={onboardingWarning}
+                  updateOnboardingWarning={updateOnboardingWarning}
+                  showFullPageErrorState={showFullPageErrorState}
+                  showFullPageLoadingState={showFullPageLoadingState}
+                />
 
                 {canMountDataPages && page !== 'settings' && (
                   <div
@@ -855,93 +655,9 @@ export default function App() {
                             void handleCheckVersion(false)
                           }
                         }}
-                        onUpsertExchange={async (body, onStep) => {
-                          onStep?.('verifying')
-                          const verRes = await api.verifyExchange(body)
-                          onStep?.('syncing')
-                          const resolvedAccountId = verRes.account_id || body.account_id || body.venue_id
-                          const syncBody = verRes.account_id
-                            ? {
-                                ...body,
-                                account_id: verRes.account_id,
-                                create_new: false,
-                                expected_revision: body.create_new ? 'absent' : body.expected_revision,
-                              }
-                            : body
-                          const syncRes = await api.triggerSync(resolvedAccountId, syncBody)
-                          const finalAccountId = syncRes.account_id || resolvedAccountId
-                          const venueRes = syncRes.venues?.[finalAccountId] ?? syncRes.venues?.[body.venue_id]
-                          if (syncRes.ok === false || syncRes.committed === false || venueRes?.ok === false) {
-                            const isZh = settings.locale === 'zh-CN'
-                            throw new Error(
-                              (isZh ? venueRes?.error_zh : venueRes?.error) ||
-                                venueRes?.error ||
-                                (isZh ? '交易所同步失败' : 'Exchange sync failed'),
-                            )
-                          }
-                          if (body.include_subaccounts?.length) {
-                            const attempted = new Set(body.include_subaccounts.map(sub => sub.address.toLowerCase()))
-                            const remaining = readStoredOnboardingWarning().filter(sub => !attempted.has(sub.address.toLowerCase()))
-                            updateOnboardingWarning([...remaining, ...(syncRes.failed_subaccounts ?? [])])
-                          } else if (syncRes.failed_subaccounts?.length) {
-                            updateOnboardingWarning(syncRes.failed_subaccounts)
-                          }
-                          if (syncRes.auth_status) {
-                            session.changed(syncRes.auth_status)
-                            if (syncRes.auth_status.require_setup || syncRes.auth_status.authenticated === false) {
-                              return { failedSubaccounts: syncRes.failed_subaccounts }
-                            }
-                          }
-                          if (syncRes.committed === undefined) await api.upsertExchange(syncBody)
-                          await loadAll()
-                          onStep?.('done')
-                          if (syncRes.failed_subaccounts && syncRes.failed_subaccounts.length > 0) {
-                            return { failedSubaccounts: syncRes.failed_subaccounts }
-                          }
-                        }}
-                        onDeleteExchange={async (vid, keepData = false, expectedRevision) => {
-                          await api.deleteExchange(vid, keepData, expectedRevision)
-                          await loadAll()
-                        }}
-                        onImportChanged={async () => {
-                          await loadAll()
-                        }}
-                        onTestExchange={async (vid, isRetry = false) => {
-                          try {
-                            await api.testExchange(vid)
-                            if (isRetry) {
-                              const syncRes = await api.triggerSync(vid)
-                              const venueRes = syncRes.venues?.[vid]
-                              const isZh = settings.locale === 'zh-CN'
-                              if (!venueRes) {
-                                throw new Error(isZh ? '没有可同步的账户' : 'No accounts to sync')
-                              }
-                              if (!venueRes.ok) {
-                                throw new Error(
-                                  (isZh ? venueRes.error_zh : venueRes.error) ||
-                                    venueRes.error ||
-                                    'Exchange sync failed',
-                                )
-                              }
-                            }
-                          } finally {
-                            await loadAll()
-                          }
-                        }}
-                        onToggleDemo={async enabled => {
-                          session.beginChange()
-                          try {
-                            await api.setDemoMode(enabled)
-                            if (enabled) {
-                              updateOnboardingWarning([])
-                            }
-                            session.notifyOtherTabs()
-                          } catch (e) {
-                            if (!handlePossibleAuthError(e)) setError(e instanceof Error ? e.message : 'Failed to switch ledger')
-                          } finally {
-                            await session.recheckAfterChange()
-                          }
-                        }}
+                        {...exchangeActions({
+                          locale: settings.locale, session, loadAll, updateOnboardingWarning, handlePossibleAuthError, setError,
+                        })}
                       />
                   </div>
                 )}
