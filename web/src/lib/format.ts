@@ -16,21 +16,25 @@ export function normalizeZeroAfterRound(value: number, digits = 2): number {
   return rounded
 }
 
+// A long ledger uses the same handful of precisions across thousands of cells.
+const fixedFormats = new Map<number, Intl.NumberFormat>()
+export function formatFixed(value: number, decimals: number): string {
+  let format = fixedFormats.get(decimals)
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+    fixedFormats.set(decimals, format)
+  }
+  return format.format(value)
+}
+
 export function fmtUsd(value: number, decimals = 2): string {
-  const safe = normalizeZeroAfterRound(value, decimals)
-  return safe.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  })
+  return formatFixed(normalizeZeroAfterRound(value, decimals), decimals)
 }
 
 export function fmtSignedUsd(value: number, decimals = 2): string {
   const safe = normalizeZeroAfterRound(value, decimals)
   const sign = safe > 0 ? '+' : safe < 0 ? '-' : ''
-  return `${sign}${Math.abs(safe).toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  })}`
+  return sign + formatFixed(Math.abs(safe), decimals)
 }
 
 export function fmtSignedPct(value: number, decimals = 2): string {
@@ -46,7 +50,7 @@ export function fmtPositionRoi(value: number | null): string {
 
 export function fmtPrice(px: number | null): string {
   if (px == null || !Number.isFinite(px) || px === 0) return '—'
-  if (px >= 1000) return px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  if (px >= 1000) return formatFixed(px, 2)
   if (px >= 1) return px.toFixed(3)
   if (px > 0 && px < 0.0001) return px.toLocaleString('en-US', { maximumSignificantDigits: 5 })
   return px.toFixed(5)

@@ -1207,6 +1207,9 @@ class CopyWatcherService:
             except asyncio.TimeoutError:
                 continue
 
+    def has_target(self, portfolio_id: str) -> bool:
+        return any(t.get("portfolio_id") == portfolio_id for t in self._load_state()["targets"])
+
     def get_status(self, *, demo_mode: bool = False) -> dict[str, Any]:
         slot_s, trade_s, cool_s = self._effective_timings()
         notifications = self.store.get_preferences().notifications

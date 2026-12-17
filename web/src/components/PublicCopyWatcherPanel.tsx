@@ -6,7 +6,7 @@ import { useCurrency } from '../lib/currency'
 import { beijingDateTime, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
-import { LeadChart, LeadSelector } from './LeadPerformancePanel'
+import { createChartReader, LeadChart, LeadSelector } from './LeadPerformancePanel'
 import { WatcherClosedPositions } from './WatcherClosedPositions'
 import { InstrumentMark } from './InstrumentMark'
 
@@ -194,7 +194,9 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
   const [newTradeAlert, setNewTradeAlert] = useState(true)
   const [adding, setAdding] = useState(false)
   const [guideOpen, setGuideOpen] = useState(true)
-  const [userToggledGuide, setUserToggledGuide] = useState(false)
+  const userToggledGuide = useRef(false)
+  const [readChart] = useState(createChartReader)
+  const activeRead = useRef<number | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [slotIntervalInput, setSlotIntervalInput] = useState('10')
   const [tradeIntervalInput, setTradeIntervalInput] = useState('30')
@@ -226,42 +228,46 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
     })
 
   const fetchStatus = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, background = false) => {
+      if (background && (activeRead.current !== null || document.visibilityState === 'hidden')) return
       const generation = ++readGeneration.current
+      activeRead.current = generation
       if (forceRefresh) setRefreshing(true)
       try {
         const res = await api.getCopyWatcher(forceRefresh)
         if (generation !== readGeneration.current) return
         setStatus(res)
+        if (background) return
         setSlotIntervalInput(String(res.interval_sec ?? 10))
         setTradeIntervalInput(String(res.trade_poll_sec ?? 30))
         setCooldownInput(String(res.cooldown_sec ?? 180))
-        if (!userToggledGuide) {
+        if (!userToggledGuide.current) {
           setGuideOpen((res.items || []).length === 0)
         }
       } catch (err) {
-        if (generation === readGeneration.current)
+        if (!background && generation === readGeneration.current)
           flash('err', err instanceof Error ? err.message : 'Failed to load radar status')
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (activeRead.current === generation) {
+          activeRead.current = null
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
-    [userToggledGuide],
+    [],
   )
 
   useEffect(() => {
+    const poll = () => void fetchStatus(false, true)
     void fetchStatus(false)
-    const timer = window.setInterval(() => {
-      const generation = ++readGeneration.current
-      void api
-        .getCopyWatcher(false)
-        .then((res) => {
-          if (generation === readGeneration.current) setStatus(res)
-        })
-        .catch(() => {})
-    }, 10000)
-    return () => window.clearInterval(timer)
+    const timer = window.setInterval(poll, 10000)
+    document.addEventListener('visibilitychange', poll)
+    return () => {
+      ++readGeneration.current
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', poll)
+    }
   }, [fetchStatus])
 
   const hasBark = Boolean(status?.channels?.bark)
@@ -291,7 +297,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
       setRawInput('')
       if (inputIds.length) setSelected(inputIds[0])
       setShowAdd(false)
-      if (!userToggledGuide) setGuideOpen(false)
+      if (!userToggledGuide.current) setGuideOpen(false)
       const slotSec = res.interval_sec ?? status?.interval_sec ?? 10
       const tradeSec = res.trade_poll_sec ?? status?.trade_poll_sec ?? 30
       const historyUnavailable = res.items.some((item) => inputIds.includes(item.portfolio_id) && item.trade_stale)
@@ -569,7 +575,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
               data-testid="watcher-toggle-guide-btn"
               onClick={() => {
                 setShowAdd(true)
-                setUserToggledGuide(true)
+                userToggledGuide.current = true
                 setGuideOpen((v) => !v)
               }}
               className="inline-flex items-center gap-1 text-[var(--fg-2)] hover:text-[var(--fg)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
@@ -848,6 +854,7 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
                 >
                   <div className="lead-pair">
                     <LeadChart
+                      readChart={readChart}
                       id={item.portfolio_id}
                       demo={!!status?.demo_mode}
                       days={days}

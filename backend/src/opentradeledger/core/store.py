@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -94,7 +95,7 @@ class VenueDataScope:
         self.venue_id = venue_id.strip().lower()
 
     def get_kv(self, key: str, default: Any = None) -> Any:
-        with self._store._connect() as conn:
+        with self._store.read_connection() as conn:
             row = conn.execute(
                 "SELECT value_json FROM otl_venue_kv WHERE venue_id = ? AND key = ?",
                 (self.venue_id, key),
@@ -214,7 +215,7 @@ class VenueDataScope:
         return deleted
 
     def count_records(self, stream: str) -> int:
-        with self._store._connect() as conn:
+        with self._store.read_connection() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM otl_venue_records WHERE venue_id = ? AND stream = ?",
                 (self.venue_id, stream),
@@ -226,7 +227,7 @@ class VenueDataScope:
 
     def load_records(self, stream: str, *, desc: bool = False) -> list[dict[str, Any]]:
         order_sql = "DESC" if desc else "ASC"
-        with self._store._connect() as conn:
+        with self._store.read_connection() as conn:
             rows = conn.execute(
                 f"SELECT payload_json FROM otl_venue_records WHERE venue_id = ? AND stream = ? ORDER BY sort_ts {order_sql}, record_id {order_sql}",
                 (self.venue_id, stream),
@@ -306,6 +307,7 @@ class LedgerStore:
     """SQLite WAL store with per-venue isolated partitions (`VenueDataScope`) and auto-migration."""
 
     def __init__(self, data_dir: Path) -> None:
+        self._reader: ContextVar[sqlite3.Connection | None] = ContextVar("ledger_reader", default=None)
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         legacy_db = self.data_dir / "gate_manual.db"
@@ -328,7 +330,7 @@ class LedgerStore:
             return []
         like_pat = f"{base}__%"
         found: set[str] = set()
-        with self._connect() as conn:
+        with self.read_connection() as conn:
             for tbl in ("otl_venue_kv", "otl_venue_records", "otl_plugin_snapshots"):
                 rows = conn.execute(
                     f"SELECT DISTINCT venue_id FROM {tbl} WHERE venue_id = ? OR venue_id LIKE ?",
@@ -350,6 +352,21 @@ class LedgerStore:
         conn.execute("PRAGMA journal_mode=WAL")
         self._harden_db_permissions()
         return conn
+
+    @contextmanager
+    def read_connection(self) -> Iterator[sqlite3.Connection]:
+        """Reuse a SELECT connection within one synchronous call, never across requests."""
+        current = self._reader.get()
+        if current is not None:
+            yield current
+            return
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            token = self._reader.set(conn)
+            try:
+                yield conn
+            finally:
+                self._reader.reset(token)
 
     def _init_extra_tables(self) -> None:
         with self._connect() as conn:
@@ -742,7 +759,7 @@ class LedgerStore:
             self.set_meta("sync_schedule", sched)
 
     def load_plugin_snapshots(self) -> dict[str, dict[str, Any]]:
-        with self._connect() as conn:
+        with self.read_connection() as conn:
             rows = conn.execute(
                 "SELECT venue_id, payload_json, synced_ms FROM otl_plugin_snapshots"
             ).fetchall()

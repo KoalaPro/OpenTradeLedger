@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import Receive, Scope, Send
 
 from opentradeledger import __app_name__, __app_name_zh__, __version__
 from opentradeledger.adapters.registry import AdapterRegistry, build_default_registry
@@ -78,6 +80,21 @@ from opentradeledger.security.vault import (
     CredentialVault,
     ExchangeCredentialRecord,
 )
+
+
+class LedgerGZipMiddleware(GZipMiddleware):
+    """Compress only large read responses and bundled scripts, outside auth and settings."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        if scope.get("method") == "GET" and (
+            path in ("/api/v1/dashboard", "/api/v1/extensions/copy-watcher")
+            or path.startswith("/api/v1/extensions/copy-watcher/performance/")
+            or (path.startswith("/assets/") and path.endswith((".js", ".css", ".svg")))
+        ):
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 def create_app(
@@ -174,6 +191,7 @@ def create_app(
         description="Local-first, strictly read-only multi-exchange trade ledger.",
         lifespan=lifespan,
     )
+    app.add_middleware(LedgerGZipMiddleware, minimum_size=2048, compresslevel=1)
     app.state.version_service = version_service
     app.state.self_updater = self_updater
 
@@ -593,7 +611,7 @@ def create_app(
     async def watcher_performance(portfolio_id: str, days: int = 30, summary: bool = False) -> dict[str, Any]:
         if days not in PERIODS:
             raise HTTPException(422, "Unsupported time range")
-        if ledger_service.demo_mode or portfolio_id not in copy_watcher.get_status()["configured_targets"]:
+        if ledger_service.demo_mode or not copy_watcher.has_target(portfolio_id):
             raise HTTPException(404, "Unknown watch target")
         result = await copy_watcher.performance.get(portfolio_id, days, summary)
         if "roi" not in result:

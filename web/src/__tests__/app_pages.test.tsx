@@ -676,6 +676,63 @@ describe('ledger access and settings races', () => {
     }
   })
 
+  it('defers account syncs on the watcher, keeps account changes and fetches once on exit', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let revision = 'a', synced = 0, polls = 0
+    const reads: number[] = []
+    try {
+      await act(async () => {
+        serve(async path => {
+          if (path === '/api/v1/auth/status') {
+            return Response.json({ authenticated: true, explicit_demo_mode: false, account_revision: revision, last_sync_ms: synced })
+          }
+          if (path === '/api/v1/dashboard') reads.push(synced)
+          if (path === '/api/v1/extensions/copy-watcher') {
+            polls++
+            return Response.json({ items: [], channels: {} })
+          }
+        })
+      })
+      await act(async () => { fireEvent.click(screen.getByTestId('nav-extensions')) })
+      expect(polls).toBe(1)
+      synced = 1
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+      expect(reads).toEqual([0])
+      expect(polls).toBe(2)
+      visibility.mockReturnValue('hidden')
+      fireEvent(document, new Event('visibilitychange'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000) })
+      expect(polls).toBe(2)
+      revision = 'b'
+      visibility.mockReturnValue('visible')
+      await act(async () => { fireEvent(document, new Event('visibilitychange')) })
+      expect(polls).toBe(3)
+      expect(reads).toEqual([0, 1])
+      synced = 2
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+      expect(reads).toEqual([0, 1])
+      await act(async () => { fireEvent.click(screen.getByTestId('ext-tab-copy')) })
+      expect(reads).toEqual([0, 1, 2])
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not regenerate the ledger for a visual preference', async () => {
+    let reads = 0
+    serve(async (path, init) => {
+      if (path === '/api/v1/dashboard') reads++
+      if (path === '/api/v1/settings' && init?.body) return Response.json({ ...mockSettings, display_currency: 'CNY' })
+    })
+    await screen.findByTestId('overview-page')
+    const initial = reads
+    await act(async () => { fireEvent.change(screen.getByTestId('currency-selector'), { target: { value: 'CNY' } }) })
+    expect(screen.getByTestId('kpi-equity').textContent).toContain('¥')
+    expect(reads).toBe(initial)
+  })
+
   it('lets a slow dashboard finish and coalesces newer NAS syncs', async () => {
     vi.useFakeTimers()
     let synced = 0

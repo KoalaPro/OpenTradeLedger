@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { I18nProvider } from '../i18n'
 import { CurrencyProvider, DEFAULT_FX } from '../lib/currency'
 import { BarkNotificationRules } from '../components/settings/BarkNotificationRules'
+import { api } from '../lib/api'
+import { createChartReader } from '../components/LeadPerformancePanel'
 import { ExtensionsPage } from '../pages/ExtensionsPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import type { DashboardData, UserSettings } from '../lib/types'
@@ -480,4 +482,29 @@ it('saves Bark hours and selected types, allowing an overnight window and an emp
   for (const kind of screen.getAllByRole('checkbox').slice(1)) fireEvent.click(kind)
   fireEvent.click(button)
   await waitFor(() => expect(save).toHaveBeenCalledWith({ limit_hours: true, start: '22:00', end: '08:00', kinds: [] }))
+})
+
+it('shares only matching in-flight and fresh chart reads within one mounted watcher', async () => {
+  vi.useFakeTimers()
+  try {
+    const read = createChartReader()
+    const fetchChart = vi.spyOn(api, 'getLeadPerformance').mockResolvedValue({
+      roi: 1, pnl: 2, mdd: 0, points: [[Date.now(), 1, 2]], fetched_at_ms: Date.now(), stale: false,
+    })
+    const pending = read('a', 90)
+    expect(read('a', 90)).toBe(pending)
+    await pending
+    await read('b', 90)
+    await read('a', 30)
+    await read('a', 90)
+    expect(fetchChart).toHaveBeenCalledTimes(3)
+    await createChartReader()('a', 90)
+    vi.advanceTimersByTime(61000)
+    fetchChart.mockRejectedValueOnce(new Error('offline'))
+    await expect(read('a', 90)).rejects.toThrow('offline')
+    await read('a', 90)
+    expect(fetchChart).toHaveBeenCalledTimes(6)
+  } finally {
+    vi.useRealTimers()
+  }
 })

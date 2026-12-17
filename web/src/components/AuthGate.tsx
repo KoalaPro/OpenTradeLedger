@@ -12,7 +12,6 @@ interface AuthGateProps {
   locale: Locale
   onToggleLocale: () => void
   onUnlocked: (nextAuth: AuthStatusPayload) => void
-  onCeremonyLiftStart?: () => void
 }
 
 const TAB_CEREMONY_KEY = 'otl.tab_boot_ceremony'
@@ -24,7 +23,6 @@ export function AuthGate({
   locale,
   onToggleLocale,
   onUnlocked,
-  onCeremonyLiftStart,
 }: AuthGateProps) {
   const isZh = locale === 'zh-CN'
   const isSetup = Boolean(auth.require_setup)
@@ -90,14 +88,13 @@ export function AuthGate({
     setCeremonyPhase('active')
     liftTimerRef.current = window.setTimeout(() => {
       setCeremonyPhase('lifting')
-      onCeremonyLiftStart?.()
       liftTimerRef.current = null
     }, 960)
     idleTimerRef.current = window.setTimeout(() => {
       setCeremonyPhase('idle')
       idleTimerRef.current = null
     }, 1420)
-  }, [authChecked, isLocked, onCeremonyLiftStart])
+  }, [authChecked, isLocked])
 
   // If an API 401 flips isLocked to true while boot curtain is up, yield immediately to login form
   useEffect(() => {
@@ -145,7 +142,6 @@ export function AuthGate({
     setCeremonyPhase('active')
     liftTimerRef.current = window.setTimeout(() => {
       setCeremonyPhase('lifting')
-      onCeremonyLiftStart?.()
       liftTimerRef.current = null
     }, 1020)
     idleTimerRef.current = window.setTimeout(() => {

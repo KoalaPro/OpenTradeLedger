@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { memo, useEffect, useId, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../lib/api'
 import { useI18n } from '../i18n'
@@ -23,22 +23,52 @@ function sample(id: string, days: number): LeadPerformance {
   return { roi, pnl, mdd, points, fetched_at_ms: end, stale: false }
 }
 
-function usePerformance(id: string, days: number, demo: boolean, summary: boolean) {
-  const key = [demo, id, days, summary].join('/')
+// Keep fast switches local to one mounted watcher. A new session gets a fresh map.
+export function createChartReader() {
+  const charts = new Map<string, { expires: number; request: Promise<LeadPerformance> }>()
+  return (id: string, days: number) => {
+    const key = id + '/' + days
+    const hit = charts.get(key)
+    if (hit && hit.expires > Date.now()) return hit.request
+    const request = api.getLeadPerformance(id, days, false)
+    charts.delete(key)
+    if (charts.size >= 24) charts.delete(charts.keys().next().value!)
+    const entry = { expires: Infinity, request }
+    charts.set(key, entry)
+    request.then(
+      (result) => {
+        // A short reuse window for round trips between traders. Never extend stale responses.
+        entry.expires = result?.stale || !result?.points?.length ? 0 : Date.now() + 60000
+      },
+      () => {
+        entry.expires = 0
+      },
+    )
+    return request
+  }
+}
+
+function usePerformance(id: string, days: number, demo: boolean, readChart?: ReturnType<typeof createChartReader>) {
+  const key = [demo, id, days].join('/')
   const [state, setState] = useState<{ key: string; result: LeadPerformance | null }>()
   useEffect(() => {
     let gone = false
     let timer: number
     let pending = false
+    let due = 0
     async function refresh() {
-      if (gone || document.hidden || pending) return
+      if (gone || document.visibilityState === 'hidden' || pending || Date.now() < due) return
       pending = true
       window.clearTimeout(timer)
       let delay = 600000
       try {
-        const result = demo ? sample(id, days) : await api.getLeadPerformance(id, days, summary)
-        if (!Number.isFinite(result.roi) || (!summary && !result.points?.length)) throw new Error()
+        const result = demo
+          ? sample(id, days)
+          : await (readChart ? readChart(id, days) : api.getLeadPerformance(id, days, true))
+        if (!Number.isFinite(result.roi) || (readChart && !result.points?.length)) throw new Error()
         if (result.stale) delay = 60000
+        else if (result.fetched_at_ms)
+          delay = Math.max(60000, Math.min(delay, result.fetched_at_ms + delay - Date.now()))
         if (!gone) setState({ key, result })
       } catch {
         delay = 60000
@@ -49,7 +79,12 @@ function usePerformance(id: string, days: number, demo: boolean, summary: boolea
           }))
       }
       pending = false
-      if (!gone) timer = window.setTimeout(refresh, delay)
+      due = Date.now() + delay
+      if (!gone)
+        timer = window.setTimeout(() => {
+          due = 0
+          void refresh()
+        }, delay)
     }
     document.addEventListener('visibilitychange', refresh)
     void refresh()
@@ -58,7 +93,7 @@ function usePerformance(id: string, days: number, demo: boolean, summary: boolea
       document.removeEventListener('visibilitychange', refresh)
       window.clearTimeout(timer)
     }
-  }, [key, id, days, demo, summary])
+  }, [key, id, days, demo, readChart])
   return state?.key === key ? state.result : undefined
 }
 
@@ -74,7 +109,7 @@ export function LeadSelector({
   onClick: () => void
 }) {
   const zh = useI18n().locale !== 'en'
-  const perf = usePerformance(item.portfolio_id, 30, demo, true)
+  const perf = usePerformance(item.portfolio_id, 30, demo)
   const label = !item.enabled
     ? zh
       ? '已暂停'
@@ -105,7 +140,8 @@ export function LeadSelector({
   )
 }
 
-export function LeadChart({
+export const LeadChart = memo(function LeadChart({
+  readChart,
   id,
   demo,
   days,
@@ -113,6 +149,7 @@ export function LeadChart({
   money,
   setMoney,
 }: {
+  readChart: ReturnType<typeof createChartReader>
   id: string
   demo: boolean
   days: number
@@ -124,7 +161,7 @@ export function LeadChart({
   const zh = locale !== 'en'
   const cur = useCurrency()
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const perf = usePerformance(id, days, demo, false)
+  const perf = usePerformance(id, days, demo, readChart)
   const points = perf?.points ?? []
   const rows = points.map(([time, roi, pnl]) => ({ time, roi, pnl, value: money ? pnl * cur.rate : roi }))
   const max = Math.max(0, ...rows.map((r) => r.value))
@@ -258,4 +295,4 @@ export function LeadChart({
       )}
     </section>
   )
-}
+})

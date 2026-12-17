@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import type { Locale } from '../lib/types'
 import { zhCN, type MessageKey } from './zh-CN'
 import { en } from './en'
@@ -19,9 +19,11 @@ const I18nContext = createContext<I18nContextValue>({
 })
 
 export function I18nProvider({ locale, children }: { locale: Locale; children: ReactNode }) {
-  const dict = dictionaries[locale] ?? zhCN
-  const t = (key: MessageKey) => dict[key] ?? zhCN[key]
-  return <I18nContext.Provider value={{ locale, t }}>{children}</I18nContext.Provider>
+  const value = useMemo(() => {
+    const dict = dictionaries[locale] ?? zhCN
+    return { locale, t: (key: MessageKey) => dict[key] ?? zhCN[key] }
+  }, [locale])
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }
 
 export function useI18n() {

@@ -487,14 +487,15 @@ class LedgerService:
             payload["explicit_demo_mode"] = bool(self.demo_mode)
             payload["has_live_data"] = self.has_live_data()
             return payload
-        live_payload = self._build_live_dashboard(
-            range_key=range_key,
-            venue_filter=venue_filter,
-            symbol_filter=symbol_filter,
-            prefs=prefs,
-            journals=journals,
-            latest_ai_review=latest_ai,
-        )
+        with self.store.read_connection():
+            live_payload = self._build_live_dashboard(
+                range_key=range_key,
+                venue_filter=venue_filter,
+                symbol_filter=symbol_filter,
+                prefs=prefs,
+                journals=journals,
+                latest_ai_review=latest_ai,
+            )
         live_payload["explicit_demo_mode"] = bool(self.demo_mode)
         return live_payload
 

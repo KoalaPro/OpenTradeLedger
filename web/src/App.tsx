@@ -52,6 +52,8 @@ const DEFAULT_SETTINGS: UserSettings = {
   },
 }
 
+const DISPLAY_SETTINGS = new Set(['theme', 'polarity', 'display_currency', 'locale', 'privacy_mode'])
+
 const VALID_PAGES: NavPage[] = ['overview', 'trades', 'analytics', 'fees', 'extensions', 'settings']
 
 function enabledExtensionTabs(modules: UserSettings['modules']): ExtensionSubTab[] {
@@ -172,6 +174,7 @@ export default function App() {
   const settingsWrites = useRef(Promise.resolve())
   const settingsRevision = useRef(0)
   const pendingSettingsWrites = useRef(0)
+  const dashboardSettingsChanged = useRef(false)
   const currencyRequest = useRef(0)
   const [pendingCurrency, setPendingCurrency] = useState<CurrencyCode | null>(null)
   const bootstrappedRef = useRef(false)
@@ -218,9 +221,6 @@ export default function App() {
   const [bootstrapError, setBootstrapError] = useState('')
   const [drilldown, setDrilldown] = useState<{ venueId: string; venueName?: string; symbol: string; rangeKey?: string } | null>(null)
   const [drilldownOpen, setDrilldownOpen] = useState(false)
-
-  const [stageRevealSeq, setStageRevealSeq] = useState(0)
-  const bumpStageReveal = useCallback(() => setStageRevealSeq(s => s + 1), [])
 
   useLayoutEffect(() => {
     document.documentElement.lang = settings.locale
@@ -296,6 +296,7 @@ export default function App() {
     bootstrappedRef.current = false
     initializedPrivacyRef.current = false
     pendingSettingsWrites.current = 0
+    dashboardSettingsChanged.current = false
     setSettings(prev => ({
       ...DEFAULT_SETTINGS, locale: prev.locale, theme: prev.theme, polarity: prev.polarity,
     }))
@@ -409,6 +410,7 @@ export default function App() {
   }, [authChecked, isAuthLocked, generation, rangeKey, effVenue, effSymbol, loadAll, loadDashboardOnly])
 
   const { account_revision: accounts, last_sync_ms: sync } = authStatus
+  const watching = page === 'extensions' && extTab === 'watcher'
   const gateSettingsVisible = page === 'settings' && !authStatus.explicit_demo_mode &&
     adapters.some(adapter => adapter.venue_id === 'gate' && adapter.configured)
   useEffect(() => {
@@ -422,7 +424,9 @@ export default function App() {
     // Consume only the newest revision once the current request has settled.
     if (bootstrapLoading || dashboardLoading || lastRefreshCheck.current === authStatus) return
     const refreshExchanges = previous.accounts !== accounts || (gateSettingsVisible && previous.exchangeSync !== sync)
-    if (!refreshExchanges && previous.sync === sync) return
+    // Public positions poll independently. Leave the revision pending so the next
+    // ledger view loads the newest sync once, even after a long watch session.
+    if (!refreshExchanges && (watching || previous.sync === sync)) return
     lastRefreshCheck.current = authStatus
     const read = refreshExchanges ? loadAll : loadDashboardOnly
     void read().then(loaded => {
@@ -430,7 +434,7 @@ export default function App() {
         observedLedger.current = { accounts, sync, exchangeSync: refreshExchanges ? sync : previous.exchangeSync }
       }
     })
-  }, [authStatus, authChecked, isAuthLocked, accounts, sync, gateSettingsVisible, bootstrapLoading, dashboardLoading, loadAll, loadDashboardOnly])
+  }, [authStatus, authChecked, isAuthLocked, accounts, sync, watching, gateSettingsVisible, bootstrapLoading, dashboardLoading, loadAll, loadDashboardOnly])
 
   useEffect(() => {
     if (!authChecked || isAuthLocked) return
@@ -473,6 +477,7 @@ export default function App() {
       const next = await api.updateSettings(patch)
       if (epoch !== ledgerEpoch.current) return
       setSettings(next)
+      if (Object.keys(patch).some(key => !DISPLAY_SETTINGS.has(key))) dashboardSettingsChanged.current = true
       if (typeof patch.privacy_mode === 'boolean') {
         setPrivacyMode(next.privacy_mode)
         session.notifyOtherTabs()
@@ -488,8 +493,11 @@ export default function App() {
     } finally {
       if (epoch === ledgerEpoch.current) pendingSettingsWrites.current--
       if (currency && currencyRequest.current === revision) setPendingCurrency(null)
+      if (epoch === ledgerEpoch.current && !pendingSettingsWrites.current && dashboardSettingsChanged.current) {
+        dashboardSettingsChanged.current = false
+        await loadDashboardOnly()
+      }
     }
-    if (epoch === ledgerEpoch.current && !pendingSettingsWrites.current) await loadDashboardOnly()
   }
 
   const handleSync = async () => {
@@ -723,7 +731,6 @@ export default function App() {
             }
             lockUnconfirmed={session.lockUnconfirmed}
             onUnlocked={session.unlocked}
-            onCeremonyLiftStart={bumpStageReveal}
           />
         )}
 
@@ -774,7 +781,7 @@ export default function App() {
               <TopBar
                 page={page}
                 demoMode={Boolean(data?.demo_mode)}
-                reconciledZero={Boolean(data && !needsFirstAccount && !needsAccountSnapshot && !data.summary.net_principal_incomplete && data.reconciliation.residual_verified !== false && Math.abs(data.reconciliation.residual_usd) < 0.01)}
+                reconciledZero={Boolean(data && !(watching && sync && sync !== data.last_sync_ms) && !needsFirstAccount && !needsAccountSnapshot && !data.summary.net_principal_incomplete && data.reconciliation.residual_verified !== false && Math.abs(data.reconciliation.residual_usd) < 0.01)}
                 theme={settings.theme}
                 onChangeTheme={next => void handleUpdateSettings({ theme: next })}
                 polarity={settings.polarity}
@@ -893,7 +900,7 @@ export default function App() {
 
                 {canMountDataPages && page !== 'settings' && (
                   <div
-                    key={`${page}-${data?.demo_mode ? 'demo' : 'live'}-${stageRevealSeq}`}
+                    key={`${page}-${data?.demo_mode ? 'demo' : 'live'}`}
                     hidden={page !== 'trades' && isRangeScopeMismatch}
                     className="otl-page-enter"
                   >

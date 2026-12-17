@@ -30,22 +30,34 @@ def series(rows: list, metric: str, days: int) -> dict[int, float]:
     return values
 
 
-async def fetch(client, pid: str, days: int, summary: bool) -> dict:
+async def fetch(client, pid: str, days: int, summary: bool, requests: asyncio.Semaphore) -> dict:
     async def read(path, **params):
-        response = await client._public_get(client.web_base_url + BASE + path, {
-            "portfolioId": pid, "timeRange": f"{days}D", **params,
-        })
+        async with requests:
+            response = await client._public_get(client.web_base_url + BASE + path, {
+                "portfolioId": pid, "timeRange": f"{days}D", **params,
+            })
         response.raise_for_status()
         body = response.json()
         if body.get("code") != "000000":
             raise ValueError("Performance unavailable")
         return body["data"]
 
-    perf = await read("performance")
+    if summary:
+        perf = await read("performance")
+    else:
+        # Wait for all reads before closing the shared client, including on errors.
+        responses = await asyncio.gather(
+            read("performance"), read("chart-data", dataType="ROI"), read("chart-data", dataType="PNL"),
+            return_exceptions=True,
+        )
+        for response in responses:
+            if isinstance(response, BaseException):
+                raise response
+        perf, roi_rows, pnl_rows = responses
     result = {"roi": number(perf["roi"]), "pnl": number(perf["pnl"]), "mdd": number(perf["mdd"])}
     if not summary:
-        roi = series(await read("chart-data", dataType="ROI"), "ROI", days)
-        pnl = series(await read("chart-data", dataType="PNL"), "PNL", days)
+        roi = series(roi_rows, "ROI", days)
+        pnl = series(pnl_rows, "PNL", days)
         if roi.keys() != pnl.keys():
             raise ValueError("Unaligned samples")
         end = max(roi)
@@ -61,9 +73,13 @@ class PerformanceCache:
         self.cache: dict[tuple[str, int, bool], tuple[float, dict]] = {}
         self.locks = [asyncio.Lock() for _ in range(16)]
         self.limit = asyncio.Semaphore(3)
+        self.requests = asyncio.Semaphore(3)
 
     async def get(self, pid: str, days: int, summary: bool) -> dict:
         key = pid, days, summary
+        expiry, hit = self.cache.get(key, (0, {}))
+        if expiry > time.monotonic():
+            return hit
         async with self.locks[hash((pid, days)) % len(self.locks)]:
             now = time.monotonic()
             expiry, old = self.cache.get(key, (0, {}))
@@ -73,7 +89,7 @@ class PerformanceCache:
                 async with self.limit:
                     client = self.client_factory()
                     try:
-                        result = await asyncio.wait_for(fetch(client, pid, days, summary), 18)
+                        result = await asyncio.wait_for(fetch(client, pid, days, summary, self.requests), 18)
                     finally:
                         await client.aclose()
                 result.update(stale=False, fetched_at_ms=int(time.time() * 1000))

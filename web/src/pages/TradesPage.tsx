@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Check } from 'lucide-react'
 import { InstrumentMark } from '../components/InstrumentMark'
 import { formatDisplayKpiValue } from '../components/KpiCard'
@@ -107,6 +107,119 @@ function LegFeeCard({
     </div>
   )
 }
+
+const TradeRow = memo(function TradeRow({
+  tr, idx, active, detailed, gliderVisible, rowRefs, selectTradeAt,
+}: {
+  tr: ClosedTrade
+  idx: number
+  active: boolean
+  detailed: boolean
+  gliderVisible: boolean
+  rowRefs: { current: Record<string, HTMLTableRowElement | null> }
+  selectTradeAt: (id: string, index: number) => void
+}) {
+  const { locale, t } = useI18n()
+  const cur = useCurrency()
+  const net = realizedTradeNet(tr)
+  const netFee = realizedNetFee(tr)
+  const relief = realizedReliefPct(tr)
+  const batches = tr.exit_batches && tr.exit_batches.length > 1 ? tr.exit_batches : []
+  const hasBatches = batches.length > 1
+  const rowStillHolding = Boolean(tr.position_events?.length && tr.position_events.at(-1)?.action !== 'CLOSE')
+  return (
+    <tr
+      ref={el => {
+        if (el) rowRefs.current[tr.trade_id] = el
+        else delete rowRefs.current[tr.trade_id]
+      }}
+      data-testid={`trade-row-${tr.trade_id}`}
+      data-glider-row={gliderVisible ? 'true' : undefined}
+      className={`clickable ${active ? 'selected' : ''}`}
+      onClick={() => selectTradeAt(tr.trade_id, idx)}
+    >
+      <td>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <InstrumentMark instrument={tr.symbol} exchange={tr.venue_id.toUpperCase()} />
+          <button
+            type="button"
+            className="bg-transparent border-0 p-0 text-[13px] font-semibold whitespace-nowrap cursor-pointer"
+            aria-label={`${tr.symbol} · ${tr.venue_name} · ${tr.close_time_str}`}
+            aria-current={active ? 'true' : undefined}
+          >{tr.symbol}</button>
+          <span
+            className={`text-[12px] font-semibold whitespace-nowrap ${
+              tr.side === 'LONG' ? 'txt-pos' : 'txt-neg'
+            }`}
+          >
+            {tr.side === 'LONG' ? t('side_long') : t('side_short')}
+          </span>
+          {rowStillHolding ? (
+            <span className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[11px] font-medium text-[var(--accent)] whitespace-nowrap">
+              {t(lifecycleStatus(tr.position_events!))}
+            </span>
+          ) : hasBatches ? (
+            <span className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[11px] font-medium text-[var(--fg-2)] whitespace-nowrap">
+              {locale === 'en' ? `${batches.length} Exits` : `分 ${batches.length} 笔`}
+            </span>
+          ) : (
+            tr.is_partial_close && (
+              <span className="text-[12px] text-[var(--fg-3)] whitespace-nowrap">
+                · {t('partial_badge')}
+              </span>
+            )
+          )}
+        </div>
+        <div className="otl-trade-row-time text-[12px] text-[var(--fg-3)] mt-0.5">
+          {tr.close_time_str} · {fmtDuration(tr.holding_sec, locale)}
+        </div>
+      </td>
+      <td>
+        <VenueBadge
+          venueId={tr.venue_id}
+          name={locale === 'en' ? tr.venue_name : tr.venue_name_zh || tr.venue_name}
+        />
+      </td>
+      {detailed && (
+        <td className="hidden sm:table-cell text-right tabular-nums">
+          <div className="text-[12.5px] font-medium sensitive">
+            {t('fee_net_short')}{' '}
+            {netFee == null ? t('lifecycle_unknown') : cur.signedMoney(-netFee, 2)}
+            {netFee != null && relief > 0 && (
+              <span className="txt-pos ml-1">
+                (-{relief.toFixed(0)}%)
+              </span>
+            )}
+          </div>
+          <div className="text-[12px] text-[var(--fg-3)] sensitive">
+            {tr.entry_leg.fee_known === false || tr.exit_leg.fee_known === false
+              ? t('leg_fee_unknown')
+              : <>
+                  <span className="inline-block">{t('fee_entry_short')} {cur.signedPlainMoney(-tr.entry_leg.gross_fee_usd, 2)}</span>
+                  {' · '}
+                  <span className="inline-block">{t('fee_exit_short')} {cur.signedPlainMoney(-tr.exit_leg.gross_fee_usd, 2)}</span>
+                </>}
+          </div>
+        </td>
+      )}
+      <td className="text-right whitespace-nowrap">
+        <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
+          {net == null ? t('lifecycle_unknown') : cur.signedPlainMoney(net)}
+        </div>
+        {hasPendingRebate(tr) ? (
+          <div className="text-[12px] text-[var(--fg-3)]">
+            {locale === 'en' ? 'Est. ' : '预计 '}<span className="sensitive">{tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}</span>
+          </div>
+        ) : (tr.total_rebate_usd > 0 || tr.net_pnl_known === false) && (
+          <div className="text-[12px] text-[var(--fg-3)] sensitive">
+            {t(tr.rebate_basis === 'fee_offset' ? 'pre_offset' : 'pre_rebate')}{' '}
+            {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
+          </div>
+        )}
+      </td>
+    </tr>
+  )
+})
 
 export function TradesPage({
   data,
@@ -274,11 +387,9 @@ export function TradesPage({
         setRowGlider(g => (g.visible ? { ...g, visible: false } : g))
         return
       }
-      setRowGlider({
-        top: activeRow.offsetTop + 6,
-        height: Math.max(12, activeRow.offsetHeight - 12),
-        visible: true,
-      })
+      const top = activeRow.offsetTop + 6
+      const height = Math.max(12, activeRow.offsetHeight - 12)
+      setRowGlider(g => g.visible && g.top === top && g.height === height ? g : { top, height, visible: true })
     }
     syncRowBar()
     if (typeof ResizeObserver !== 'undefined' && tableWrapRef.current) {
@@ -288,13 +399,15 @@ export function TradesPage({
     }
   }, [selected?.trade_id, detailed, sortedTrades.length])
 
-  const selectTradeAt = (nextId: string, nextIdx: number) => {
-    setSwapDir(nextIdx < selectedIndex ? 'prev' : 'next')
+  const selectedIndexRef = useRef(selectedIndex)
+  useLayoutEffect(() => { selectedIndexRef.current = selectedIndex }, [selectedIndex])
+  const selectTradeAt = useCallback((nextId: string, nextIdx: number) => {
+    setSwapDir(nextIdx < selectedIndexRef.current ? 'prev' : 'next')
     setSelectedId(nextId)
     if (window.matchMedia?.('(max-width: 1279px)').matches) {
       requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: 'start' }))
     }
-  }
+  }, [])
 
   const step = (offset: number) => {
     const targetIdx = selectedIndex + offset
@@ -583,107 +696,18 @@ export function TradesPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedTrades.map((tr, idx) => {
-                    const net = realizedTradeNet(tr)
-                    const netFee = realizedNetFee(tr)
-                    const relief = realizedReliefPct(tr)
-                    const active = selected?.trade_id === tr.trade_id
-                    const batches = tr.exit_batches && tr.exit_batches.length > 1 ? tr.exit_batches : []
-                    const hasBatches = batches.length > 1
-                    const rowStillHolding = Boolean(tr.position_events?.length && tr.position_events.at(-1)?.action !== 'CLOSE')
-                    return (
-                      <tr
-                        key={tr.trade_id}
-                        ref={el => {
-                          rowRefs.current[tr.trade_id] = el
-                        }}
-                        data-testid={`trade-row-${tr.trade_id}`}
-                        data-glider-row={rowGlider.visible ? 'true' : undefined}
-                        className={`clickable ${active ? 'selected' : ''}`}
-                        onClick={() => selectTradeAt(tr.trade_id, idx)}
-                      >
-                        <td>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <InstrumentMark instrument={tr.symbol} exchange={tr.venue_id.toUpperCase()} />
-                            <button
-                              type="button"
-                              className="bg-transparent border-0 p-0 text-[13px] font-semibold whitespace-nowrap cursor-pointer"
-                              aria-label={`${tr.symbol} · ${tr.venue_name} · ${tr.close_time_str}`}
-                              aria-current={active ? 'true' : undefined}
-                            >{tr.symbol}</button>
-                            <span
-                              className={`text-[12px] font-semibold whitespace-nowrap ${
-                                tr.side === 'LONG' ? 'txt-pos' : 'txt-neg'
-                              }`}
-                            >
-                              {tr.side === 'LONG' ? t('side_long') : t('side_short')}
-                            </span>
-                            {rowStillHolding ? (
-                              <span className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[11px] font-medium text-[var(--accent)] whitespace-nowrap">
-                                {t(lifecycleStatus(tr.position_events!))}
-                              </span>
-                            ) : hasBatches ? (
-                              <span className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[11px] font-medium text-[var(--fg-2)] whitespace-nowrap">
-                                {locale === 'en' ? `${batches.length} Exits` : `分 ${batches.length} 笔`}
-                              </span>
-                            ) : (
-                              tr.is_partial_close && (
-                                <span className="text-[12px] text-[var(--fg-3)] whitespace-nowrap">
-                                  · {t('partial_badge')}
-                                </span>
-                              )
-                            )}
-                          </div>
-                          <div className="otl-trade-row-time text-[12px] text-[var(--fg-3)] mt-0.5">
-                            {tr.close_time_str} · {fmtDuration(tr.holding_sec, locale)}
-                          </div>
-                        </td>
-                        <td>
-                          <VenueBadge
-                            venueId={tr.venue_id}
-                            name={locale === 'en' ? tr.venue_name : tr.venue_name_zh || tr.venue_name}
-                          />
-                        </td>
-                        {detailed && (
-                          <td className="hidden sm:table-cell text-right tabular-nums">
-                            <div className="text-[12.5px] font-medium sensitive">
-                              {t('fee_net_short')}{' '}
-                              {netFee == null ? t('lifecycle_unknown') : cur.signedMoney(-netFee, 2)}
-                              {netFee != null && relief > 0 && (
-                                <span className="txt-pos ml-1">
-                                  (-{relief.toFixed(0)}%)
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[12px] text-[var(--fg-3)] sensitive">
-                              {tr.entry_leg.fee_known === false || tr.exit_leg.fee_known === false
-                                ? t('leg_fee_unknown')
-                                : <>
-                                    <span className="inline-block">{t('fee_entry_short')} {cur.signedPlainMoney(-tr.entry_leg.gross_fee_usd, 2)}</span>
-                                    {' · '}
-                                    <span className="inline-block">{t('fee_exit_short')} {cur.signedPlainMoney(-tr.exit_leg.gross_fee_usd, 2)}</span>
-                                  </>}
-                            </div>
-                          </td>
-                        )}
-                        <td className="text-right whitespace-nowrap">
-                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
-                            {net == null ? t('lifecycle_unknown') : cur.signedPlainMoney(net)}
-                          </div>
-                          {hasPendingRebate(tr) ? (
-                            <div className="text-[12px] text-[var(--fg-3)]">
-                              {locale === 'en' ? 'Est. ' : '预计 '}<span className="sensitive">{tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}</span>
-                            </div>
-                          ) : (tr.total_rebate_usd > 0 || tr.net_pnl_known === false) && (
-                            <div className="text-[12px] text-[var(--fg-3)] sensitive">
-                              {t(tr.rebate_basis === 'fee_offset' ? 'pre_offset' : 'pre_rebate')}{' '}
-                              {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
+                  {sortedTrades.map((tr, idx) => (
+                    <TradeRow
+                      key={tr.trade_id}
+                      tr={tr}
+                      idx={idx}
+                      active={idx === selectedIndex}
+                      detailed={detailed}
+                      gliderVisible={idx === selectedIndex && rowGlider.visible}
+                      rowRefs={rowRefs}
+                      selectTradeAt={selectTradeAt}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>

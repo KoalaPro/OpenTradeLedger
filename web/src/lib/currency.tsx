@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
-import { normalizeZeroAfterRound } from './format'
+import { formatFixed, normalizeZeroAfterRound } from './format'
 import type { CurrencyCode, FxRatesPayload } from './types'
 
 export interface CurrencyOption {
@@ -67,15 +67,12 @@ function buildHelpers(code: CurrencyCode, fx: FxRatesPayload): CurrencyContextVa
     return opt.defaultDecimals
   }
 
-  const formatNum = (val: number, d: number) =>
-    val.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
-
   const plainMoney = (usd: number, decimals?: number) => {
     const raw = Number.isFinite(usd) ? usd * rate : 0
     const d = resolveDecimals(decimals)
     const safe = normalizeZeroAfterRound(raw, d)
     const sign = safe < 0 ? '-' : ''
-    return `${sign}${opt.symbol}${formatNum(Math.abs(safe), d)}`
+    return `${sign}${opt.symbol}${formatFixed(Math.abs(safe), d)}`
   }
 
   const signedPlainMoney = (usd: number, decimals?: number) => {
@@ -83,7 +80,7 @@ function buildHelpers(code: CurrencyCode, fx: FxRatesPayload): CurrencyContextVa
     const d = resolveDecimals(decimals)
     const safe = normalizeZeroAfterRound(raw, d)
     const sign = safe > 0 ? '+' : safe < 0 ? '-' : ''
-    return `${sign}${opt.symbol}${formatNum(Math.abs(safe), d)}`
+    return `${sign}${opt.symbol}${formatFixed(Math.abs(safe), d)}`
   }
 
   const money = (usd: number, decimals?: number) => {
