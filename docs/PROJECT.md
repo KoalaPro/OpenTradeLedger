@@ -159,6 +159,8 @@ OpenTradeLedger/
 
 ### 账本模块分工
 
+各功能以独立模块运行，共用一个服务和一个 SQLite 数据库。同步任务按交易所调度。下表列出各模块的代码入口，相关测试命令见[本地验证命令](#4-本地验证命令)。
+
 | 修改内容 | 入口与职责 |
 |---|---|
 | 新增交易所 | 在对应目录实现 `adapter.py`，在 `adapters/registry.py` 注册。协议、同步和核账分别从 `client.py`、`sync.py` 和 `accounting.py` 进入。 |
@@ -168,11 +170,9 @@ OpenTradeLedger/
 | 跟单监控 | `copy_watcher_client.py` 只读公开数据，`copy_watcher_cursor.py` 识别增量成交，`copy_watcher.py` 管理目标、轮询和投递。`useCopyWatcher` 管理前端状态，`useLeadPerformance` 所在模块处理带单员收益读取与缓存。 |
 | 界面与设置 | `App.tsx` 装配会话和页面，`useLedgerDisplay` 应用主题、盈亏配色和隐私设置，`useLedgerCommands` 处理同步、笔记和复盘，`exchangeActions.ts` 处理账户操作。总览持仓、资产分布、交易行和永续费用历史由独立组件展示。 |
 
-各功能以独立模块运行。
-
 ### 按交易所调度同步
 
-账本共用一个服务和一个 SQLite 数据库。`core/sync_manager.py` 同时调度最多 3 家交易所，`core/exchange_sync.py` 按原有顺序处理同一平台的账户。活跃与空闲账户沿用原轮询间隔和退避规则。上一轮尚未结束的平台会跳过重复轮询，其他平台可在有空位时继续同步。手动同步全部账户仍等待本次所有平台返回。
+`core/sync_manager.py` 同时调度最多 3 家交易所，`core/exchange_sync.py` 按原有顺序处理同一平台的账户。活跃与空闲账户沿用原轮询间隔和退避规则。上一轮尚未结束的平台会跳过重复轮询，其他平台可在有空位时继续同步。手动同步全部账户仍等待本次所有平台返回。
 
 每个平台只合并本次更新的账户调度记录，成功同步后更新账本刷新时间。修改凭据与同一平台的同步互斥，等待结束后重新读取凭据。新增或更换账户在提交前被取消时，恢复该账户原有的数据分区。
 
