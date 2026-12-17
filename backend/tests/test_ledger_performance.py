@@ -65,3 +65,54 @@ async def test_lead_reads_overlap_but_never_exceed_three_public_requests():
         results = await asyncio.gather(*(cache.get(pid, 90, False) for pid in ("1", "1", "2", "3")))
         assert all(row["roi"] == 1 for row in results)
         assert count == 9 and maximum == 3
+
+
+def test_repeat_import_skips_identical_writes_but_preserves_batch_count(tmp_path):
+    store = LedgerStore(tmp_path)
+    venue = store.venue_scope("gate")
+
+    def put(ts, price, *, keep=False):
+        return venue.upsert_records(
+            "fills", [{"id": "a", "price": price}], key_fn=lambda row: row["id"],
+            ts_fn=lambda _: ts, keep_existing=keep,
+        )
+
+    with store.read_connection() as reader:
+        def version():
+            return reader.execute("PRAGMA data_version").fetchone()[0]
+
+        assert put(1, "10") == 1
+        initial = version()
+        assert put(1, "10") == put(2, "11", keep=True) == 1
+        assert version() == initial
+        assert put(2, "10") == 1
+        moved = version()
+        assert moved != initial
+        assert put(2, "11") == 1
+        assert version() != moved
+
+
+def test_single_snapshot_preserves_sync_time_and_account_scope(tmp_path):
+    store = LedgerStore(tmp_path)
+    for key in ("gate", "bitget"):
+        store.upsert_plugin_snapshot(key, {"exchange": key}, merge_history=False)
+    snapshots = store.load_plugin_snapshots()
+    assert set(snapshots) == {"gate", "bitget"}
+    assert snapshots["gate"]["_synced_ms"] > 0
+    assert store.load_plugin_snapshots("gate") == {"gate": snapshots["gate"]}
+    assert store.venue_scope("gate").get_kv("snapshot") == snapshots["gate"]
+    assert store.load_plugin_snapshots("missing") == {}
+
+
+def test_partition_index_preserves_primary_order_and_separates_adapters(tmp_path):
+    store = LedgerStore(tmp_path)
+    store.venue_scope("gate__z").set_kv("label", "z")
+    store.venue_scope("gate").set_kv("label", "main")
+    store.upsert_plugin_snapshot("gate__a", {"n": 1})
+    store.upsert_plugin_snapshot("gate", {"n": 2})
+    store.venue_scope("gateio").upsert_records("fills", [{"id": "a"}], key_fn=lambda r: r["id"], ts_fn=lambda _: 1)
+    assert store.partition_accounts_by_adapter() == {
+        "gate": ["gate", "gate__a", "gate__z"], "gateio": ["gateio"],
+    }
+    assert store.list_partition_account_ids("GATE__z") == ["gate", "gate__a", "gate__z"]
+    assert store.list_partition_account_ids("missing") == []

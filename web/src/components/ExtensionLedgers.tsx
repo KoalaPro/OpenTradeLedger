@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { ChevronDown, CircleHelp } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
@@ -71,12 +71,19 @@ export function CopyLedger({ cp }: { cp: Copy }) {
   const [rebates, setRebates] = useState(false)
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(pageSize)
-  const returned = cp.transfers.filter((r) => redemptions.has(r.direction))
-  const venues = new Map<string, string>()
-  for (const rows of [cp.platforms, cp.transfers, cp.rebates]) for (const v of rows) venues.set(v.venue_id, name(v))
+  const returned = useMemo(() => cp.transfers.filter(r => redemptions.has(r.direction)), [cp.transfers])
+  const venues = useMemo(() => {
+    const byId = new Map<string, Venue>()
+    for (const rows of [cp.platforms, cp.transfers, cp.rebates]) for (const v of rows) byId.set(v.venue_id, v)
+    return byId
+  }, [cp])
   const venue = venues.has(filter) ? filter : ''
-  const match = (v: Venue) => !venue || v.venue_id === venue
-  const rows = rebates ? cp.rebates.filter(match) : cp.transfers.filter(match)
+  const { rows, rebateTotal } = useMemo(() => {
+    const match = (v: Venue) => v.venue_id === venue
+    if (!rebates) return { rows: venue ? cp.transfers.filter(match) : cp.transfers, rebateTotal: 0 }
+    const rows = venue ? cp.rebates.filter(match) : cp.rebates
+    return { rows, rebateTotal: rows.reduce((sum, r) => sum + r.rebate_usd, 0) }
+  }, [cp, venue, rebates])
   const book = zh ? '账面盈亏' : 'Book PnL'
   const rebate = zh ? '跟单返佣' : 'Copy rebates'
   const net = zh ? '综合净收益' : 'Net PnL'
@@ -242,9 +249,9 @@ export function CopyLedger({ cp }: { cp: Copy }) {
               }}
             >
               <option value="">{zh ? '全部平台' : 'All venues'}</option>
-              {Array.from(venues, ([id, text]) => (
+              {Array.from(venues, ([id, platform]) => (
                 <option key={id} value={id}>
-                  {text}
+                  {name(platform)}
                 </option>
               ))}
             </select>
@@ -294,10 +301,7 @@ export function CopyLedger({ cp }: { cp: Copy }) {
           rebates && (
             <small className="sensitive">
               {zh ? '所列返佣合计' : 'Listed rebates'}　
-              {cur.signedMoney(
-                cp.rebates.filter(match).reduce((sum, r) => sum + r.rebate_usd, 0),
-                4,
-              )}
+              {cur.signedMoney(rebateTotal, 4)}
             </small>
           )
         )}
@@ -318,9 +322,14 @@ export function StockLedger({ st }: { st: Stocks }) {
   const tokens = st.holdings.filter(token).length
   const holdings = st.holdings.filter((h) => !kind || token(h) === (kind === 2))
   const rates = st.venue_fee_rates.filter((r) => st.holdings.some((h) => feeRateApplies(r, h)))
-  const symbols = Array.from(new Set(st.cash_ledger.map((r) => r.symbol).filter(Boolean))).sort()
+  const symbolCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const h of st.holdings) counts.set(h.symbol, (counts.get(h.symbol) ?? 0) + 1)
+    return counts
+  }, [st.holdings])
+  const symbols = useMemo(() => Array.from(new Set(st.cash_ledger.map(r => r.symbol).filter(Boolean))).sort(), [st.cash_ledger])
   const symbol = symbols.includes(filter) ? filter : ''
-  const flows = st.cash_ledger.filter((r) => !symbol || r.symbol === symbol)
+  const flows = useMemo(() => symbol ? st.cash_ledger.filter(r => r.symbol === symbol) : st.cash_ledger, [st.cash_ledger, symbol])
   const complete = st.holdings.every((h) => h.market_value_usd != null && h.market_value_usd >= 0)
   const total = complete ? st.holdings.reduce((n, h) => n + (h.market_value_usd ?? 0), 0) : 0
   const shares = zh ? '正股' : 'Equities'
@@ -406,7 +415,7 @@ export function StockLedger({ st }: { st: Stocks }) {
             {total > 0 ? (
               <Strip
                 parts={st.holdings.map((h) => ({
-                  label: st.holdings.some((x) => x !== h && x.symbol === h.symbol)
+                  label: (symbolCounts.get(h.symbol) ?? 0) > 1
                     ? h.symbol + ' · ' + name(h) + ' ' + marketLabel(h.stock_market, locale)
                     : h.symbol,
                   value: h.market_value_usd ?? 0,
@@ -463,9 +472,13 @@ export function StockLedger({ st }: { st: Stocks }) {
                 {holdings.map((h) => {
                   const key = holdingKey(h)
                   const expanded = key === open
-                  const related = expanded
-                    ? st.cash_ledger.filter((tx) => tx.symbol === h.symbol && belongsToHolding(tx, h, st.holdings))
-                    : []
+                  const related: Stocks['cash_ledger'] = []
+                  if (expanded) {
+                    for (const tx of st.cash_ledger) {
+                      if (tx.symbol === h.symbol && belongsToHolding(tx, h, st.holdings)) related.push(tx)
+                      if (related.length === 3) break
+                    }
+                  }
                   const amount = h.pnl_usd ?? h.pnl_native
                   return (
                     <Fragment key={key}>
@@ -549,7 +562,7 @@ export function StockLedger({ st }: { st: Stocks }) {
                                 <small>{zh ? '最近相关流水' : 'Recent related activity'}</small>
                                 <table className="ext-table ext-flow">
                                   {header}
-                                  <tbody>{related.slice(0, 3).map(activity)}</tbody>
+                                  <tbody>{related.map(activity)}</tbody>
                                 </table>
                               </>
                             )}

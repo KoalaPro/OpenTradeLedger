@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 from math import isfinite
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -130,17 +131,23 @@ def f2(val: Decimal | float | int | str, digits: int = 4) -> float:
     return 0.0 if res == 0.0 else res
 
 
+@lru_cache(maxsize=4096)
+def _format_beijing(sec: float, fmt: str) -> str:
+    # Only timestamp text is shared. Account data and valuations stay request-local.
+    return datetime.fromtimestamp(sec, TZ_BEIJING).strftime(fmt)
+
+
 def fmt_bj(ts_sec: float | int, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     if not ts_sec or ts_sec <= 0:
         return "—"
     sec = float(ts_sec) / 1000.0 if float(ts_sec) > 10_000_000_000 else float(ts_sec)
-    return datetime.fromtimestamp(sec, TZ_BEIJING).strftime(fmt)
+    return _format_beijing(sec, fmt)
 
 
 def fmt_ms(ms: int, fmt: str = "%Y-%m-%d %H:%M") -> str:
     if not ms:
         return ""
-    return datetime.fromtimestamp(ms / 1000.0, tz=TZ_BEIJING).strftime(fmt)
+    return _format_beijing(ms / 1000.0, fmt)
 
 
 def norm_sec(raw_ts: Any) -> float:

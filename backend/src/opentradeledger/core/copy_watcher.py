@@ -28,7 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings
+from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings, UserPreferences
 from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
 from opentradeledger.core.lead_performance import PerformanceCache
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
@@ -1100,8 +1100,9 @@ class CopyWatcherService:
         self.performance = PerformanceCache(self._make_client)
         self._bootstrap_legacy_targets()
 
-    def _effective_timings(self) -> tuple[float, float, float]:
-        prefs = self.store.get_preferences()
+    def _effective_timings(self, prefs: UserPreferences | None = None) -> tuple[float, float, float]:
+        if prefs is None:
+            prefs = self.store.get_preferences()
         slot_s = float(max(3, min(300, int(prefs.watcher_interval_sec or self.interval_sec))))
         trade_s = float(max(10, min(600, int(prefs.watcher_trade_interval_sec or (self.interval_sec * self.trade_poll_every_n_cycles)))))
         cool_s = float(max(30, min(3600, int(prefs.watcher_cooldown_sec or self.cooldown_sec))))
@@ -1211,8 +1212,9 @@ class CopyWatcherService:
         return any(t.get("portfolio_id") == portfolio_id for t in self._load_state()["targets"])
 
     def get_status(self, *, demo_mode: bool = False) -> dict[str, Any]:
-        slot_s, trade_s, cool_s = self._effective_timings()
-        notifications = self.store.get_preferences().notifications
+        prefs = self.store.get_preferences()
+        slot_s, trade_s, cool_s = self._effective_timings(prefs)
+        notifications = prefs.notifications
         destination = bark_destination(notifications)
         has_bark = bool(destination)
         if demo_mode:

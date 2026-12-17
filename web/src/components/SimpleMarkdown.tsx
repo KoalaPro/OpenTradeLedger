@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g
@@ -33,7 +33,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   })
 }
 
-export function SimpleMarkdown({ content }: { content: string }) {
+export const SimpleMarkdown = memo(function SimpleMarkdown({ content }: { content: string }) {
   const lines = (content || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean)
   if (!lines.length) return null
 
@@ -93,4 +93,4 @@ export function SimpleMarkdown({ content }: { content: string }) {
   flushLists(lines.length)
 
   return <div className="space-y-2.5">{blocks}</div>
-}
+})

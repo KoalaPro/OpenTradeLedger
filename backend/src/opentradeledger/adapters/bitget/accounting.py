@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
@@ -325,6 +327,8 @@ def _build_bitget_closed_records(
             }
         )
 
+    fill_time = itemgetter("ts_ms")
+    linked_tolerance_ms = 3000
     for s_list in fills_by_sym.values():
         s_list.sort(key=lambda x: (x["ts_ms"], dec(x["id"]), x["id"]))
 
@@ -379,7 +383,12 @@ def _build_bitget_closed_records(
 
         en_fills: list[dict[str, Any]] = []
         ex_fills: list[dict[str, Any]] = []
-        for f_cand in fills_by_sym.get(raw_sym, []):
+        # Bound the scan only. The original per-fill identity and time checks
+        # below still decide whether the linked-order tolerance applies.
+        candidates = fills_by_sym.get(raw_sym, [])
+        left = bisect_left(candidates, t_open_ms - linked_tolerance_ms, key=fill_time)
+        right = bisect_right(candidates, t_close_ms + linked_tolerance_ms, key=fill_time)
+        for f_cand in candidates[left:right]:
             if pos.get("positionId") and f_cand["position_id"] and f_cand["position_id"] != str(pos["positionId"]):
                 continue
             if f_cand["id"] and f_cand["id"] in claimed_fill_ids:
@@ -388,7 +397,7 @@ def _build_bitget_closed_records(
                 continue
             matched_pid = bool(pos.get("positionId") and f_cand["position_id"])
             # The explicit position link also supports a slight history/reporting timestamp skew.
-            tolerance_ms = 3000 if matched_pid else 0
+            tolerance_ms = linked_tolerance_ms if matched_pid else 0
             if not (t_open_ms - tolerance_ms <= f_cand["ts_ms"] <= t_close_ms + tolerance_ms):
                 continue
             trade_side = f_cand["trade_side"]

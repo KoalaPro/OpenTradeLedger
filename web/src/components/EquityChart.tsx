@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import {
   Area,
   AreaChart,
@@ -20,7 +20,7 @@ export interface CurvePoint {
   cum_book_usd: number
 }
 
-export function EquityChart({ points, height = 220 }: { points: CurvePoint[]; height?: number }) {
+export const EquityChart = memo(function EquityChart({ points, height = 220 }: { points: CurvePoint[]; height?: number }) {
   const cur = useCurrency()
   const prevSigRef = useRef<string>('')
 
@@ -119,4 +119,4 @@ export function EquityChart({ points, height = 220 }: { points: CurvePoint[]; he
       </ResponsiveContainer>
     </div>
   )
-}
+})

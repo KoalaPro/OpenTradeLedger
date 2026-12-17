@@ -478,6 +478,7 @@ class VenueHealthTracker:
         configured: bool,
         enabled: bool = True,
         poll_state: dict[str, Any] | None = None,
+        health: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not configured:
             return {
@@ -503,7 +504,7 @@ class VenueHealthTracker:
             }
 
         vid = venue_id.strip().lower()
-        recorded = self.get_all().get(vid)
+        recorded = (self.get_all() if health is None else health).get(vid)
         if isinstance(recorded, dict) and recorded.get("status") in {"connected", "error", "unverified"}:
             out = dict(recorded)
             raw_w = out.get("warnings")

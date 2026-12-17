@@ -9,6 +9,7 @@ import { I18nProvider } from './i18n'
 import { api, ApiError } from './lib/api'
 import { collectActiveWarnings } from './lib/format'
 import { useLedgerSession } from './lib/ledgerSession'
+import { refreshDashboard } from './lib/dashboardRefresh'
 import { CurrencyProvider, DEFAULT_FX } from './lib/currency'
 import { attachVelvetRippleListener } from './lib/velvetRipple'
 import type {
@@ -276,6 +277,18 @@ export default function App() {
     [],
   )
 
+  const goToSettings = useCallback(() => navigateTo('settings'), [navigateTo])
+  const changeExtension = useCallback((tab: ExtensionSubTab) => navigateTo('extensions', tab), [navigateTo])
+  const goToNotifications = useCallback(() => {
+    navigateTo('settings')
+    window.setTimeout(() => {
+      const el = document.querySelector('[data-testid="notifications-card"]')
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }, 120)
+  }, [navigateTo])
+
   const effVenue = page === 'trades' ? venueFilter : 'ALL'
   const effSymbol = page === 'trades' ? symbolFilter : 'ALL'
 
@@ -338,7 +351,7 @@ export default function App() {
     try {
       const dash = await api.getDashboard(query.rangeKey, query.effVenue, query.effSymbol)
       if (id !== dashboardRequest.current) return false
-      setData(dash)
+      setData(prev => refreshDashboard(prev, dash))
       setAppliedScope({
         rangeKey: dash.range_key || query.rangeKey,
         venueFilter: normVenue(dash.venue_filter ?? query.effVenue),
@@ -462,7 +475,7 @@ export default function App() {
     [handlePossibleAuthError],
   )
 
-  const handleUpdateSettings = async (patch: Record<string, unknown>, showPageError = true) => {
+  const handleUpdateSettings = useCallback(async (patch: Record<string, unknown>, showPageError = true) => {
     const epoch = ledgerEpoch.current
     const revision = ++settingsRevision.current
     const currency = patch.display_currency as CurrencyCode | undefined
@@ -498,7 +511,7 @@ export default function App() {
         await loadDashboardOnly()
       }
     }
-  }
+  }, [allowed, handlePossibleAuthError, loadDashboardOnly, session.notifyOtherTabs])
 
   const handleSync = async () => {
     const epoch = ledgerEpoch.current
@@ -537,7 +550,7 @@ export default function App() {
     }
   }
 
-  const handleSaveJournal = async (tradeId: string, tags: string[], note: string) => {
+  const handleSaveJournal = useCallback(async (tradeId: string, tags: string[], note: string) => {
     const nextTags = [...tags]
     try {
       await api.saveJournal(tradeId, tags, note, data?.demo_mode)
@@ -592,9 +605,9 @@ export default function App() {
           setDashboardLoading(false)
         }
       })
-  }
+  }, [allowed, data?.demo_mode, handlePossibleAuthError])
 
-  const handleGenerateAi = async (mode: 'auto' | 'ai' | 'local_rules' = 'auto') => {
+  const handleGenerateAi = useCallback(async (mode: 'auto' | 'ai' | 'local_rules' = 'auto') => {
     const epoch = ledgerEpoch.current
     setGeneratingAi(true)
     setError('')
@@ -607,12 +620,12 @@ export default function App() {
     } finally {
       if (epoch === ledgerEpoch.current) setGeneratingAi(false)
     }
-  }
+  }, [rangeKey, data?.demo_mode, loadAll, handlePossibleAuthError])
 
-  const handleInspectSymbol = (venueId: string, symbol: string, venueName?: string, drilldownRange?: string) => {
+  const handleInspectSymbol = useCallback((venueId: string, symbol: string, venueName?: string, drilldownRange?: string) => {
     setDrilldown({ venueId: venueId.toLowerCase(), venueName, symbol, rangeKey: drilldownRange })
     setDrilldownOpen(true)
-  }
+  }, [])
 
   const handleOpenInTrades = (venueId: string, symbol: string, targetRangeKey?: string) => {
     setDrilldownOpen(false)
@@ -964,7 +977,7 @@ export default function App() {
                         settings={settings}
                         generating={generatingAi}
                         onGenerate={handleGenerateAi}
-                        onGoConfigureAi={() => navigateTo('settings')}
+                        onGoConfigureAi={goToSettings}
                       />
                     )}
                     {page === 'extensions' && data && (
@@ -974,17 +987,9 @@ export default function App() {
                         enableCopy={enabledTabs.includes('copy')}
                         enableStocks={enabledTabs.includes('stock')}
                         requestedTab={extTab}
-                        onTabChange={nextTab => navigateTo('extensions', nextTab)}
+                        onTabChange={changeExtension}
                         onInspectSymbol={handleInspectSymbol}
-                        onGoSettings={() => {
-                          navigateTo('settings')
-                          window.setTimeout(() => {
-                            const el = document.querySelector('[data-testid="notifications-card"]')
-                            if (el && typeof el.scrollIntoView === 'function') {
-                              el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                            }
-                          }, 120)
-                        }}
+                        onGoSettings={goToNotifications}
                       />
                     )}
                   </div>

@@ -221,7 +221,7 @@ const TradeRow = memo(function TradeRow({
   )
 })
 
-export function TradesPage({
+export const TradesPage = memo(function TradesPage({
   data,
   venueFilter,
   onVenueChange,
@@ -1087,4 +1087,4 @@ export function TradesPage({
       )}
     </div>
   )
-}
+})

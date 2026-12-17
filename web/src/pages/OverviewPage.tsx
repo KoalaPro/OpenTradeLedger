@@ -1,5 +1,5 @@
 import { belongsToHolding, feeRateApplies, holdingKey, stockPnl, stockPrice, stockValue } from '../lib/stockDisplay'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { EquityChart } from '../components/EquityChart'
 import { FloatingModal } from '../components/FloatingModal'
@@ -31,7 +31,7 @@ const BAR_COLORS: Record<string, string> = {
   htx: 'var(--dot-htx)',
 }
 
-export function OverviewPage({
+export const OverviewPage = memo(function OverviewPage({
   data,
   activeWarnings,
   enableStockTab = false,
@@ -132,10 +132,10 @@ export function OverviewPage({
   const selectedSpot = (spotSelection && spotList.find(h =>
     h.venue_id === spotSelection.venue_id && h.asset === spotSelection.asset && h.spot_token_index === spotSelection.spot_token_index,
   )) ?? null
-  const lowLiquidityRows = [
+  const lowLiquidityRows = useMemo(() => [
     ...wallets.filter(h => lowLiquidity(h.spot_market)),
     ...stockList.filter(h => lowLiquidity(h.spot_market)).map(h => ({ ...h, asset: h.symbol })),
-  ].sort((a, b) => (b.market_value_usd ?? 0) - (a.market_value_usd ?? 0))
+  ].sort((a, b) => (b.market_value_usd ?? 0) - (a.market_value_usd ?? 0)), [wallets, stockList])
   const lowLiquidityTotal = lowLiquidityRows.reduce((total, h) => total + (h.market_value_usd ?? 0), 0)
   const lowLiquidityLabel = locale === 'en' ? 'Low-liquidity estimate' : '低流动性估值'
   const totalHoldingsCount = futuresList.length + stockList.length + spotList.length
@@ -164,7 +164,7 @@ export function OverviewPage({
   const spotTotalVal = eb
     ? eb.spot_and_other_usd
     : Math.max(0, s.total_equity_usd - futuresBucketVal - copyActiveEq - stockEq)
-  const sortedExchanges = [...data.exchanges].sort((a, b) => b.equity_usd - a.equity_usd)
+  const sortedExchanges = useMemo(() => [...data.exchanges].sort((a, b) => b.equity_usd - a.equity_usd), [data.exchanges])
   const curveHeadlinePnl =
     data.equity_curve.length > 0
       ? data.equity_curve[data.equity_curve.length - 1].cum_net_usd
@@ -1040,4 +1040,4 @@ export function OverviewPage({
       </FloatingModal>
     </div>
   )
-}
+})

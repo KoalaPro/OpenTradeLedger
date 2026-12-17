@@ -106,7 +106,7 @@ class VenueDataScope:
             except Exception:
                 return default
         if key == "snapshot":
-            snap = self._store.load_plugin_snapshots().get(self.venue_id)
+            snap = self._store.load_plugin_snapshots(self.venue_id).get(self.venue_id)
             return snap if snap is not None else default
         if is_secondary_account_id(self.venue_id):
             return default
@@ -185,7 +185,9 @@ class VenueDataScope:
         if not batch:
             return 0
         conflict = "DO NOTHING" if keep_existing else (
-            "DO UPDATE SET sort_ts = excluded.sort_ts, payload_json = excluded.payload_json"
+            "DO UPDATE SET sort_ts = excluded.sort_ts, payload_json = excluded.payload_json "
+            "WHERE otl_venue_records.sort_ts IS NOT excluded.sort_ts "
+            "OR otl_venue_records.payload_json IS NOT excluded.payload_json"
         )
         with self._store._connect() as conn:
             conn.executemany(
@@ -324,23 +326,20 @@ class LedgerStore:
     def for_account(self, account_id: str, adapter_id: str | None = None) -> AccountScopedStore:
         return AccountScopedStore(self, account_id, adapter_id)
 
-    def list_partition_account_ids(self, adapter_id: str) -> list[str]:
-        base = parse_adapter_id(adapter_id)
-        if not base:
-            return []
-        like_pat = f"{base}__%"
-        found: set[str] = set()
+    def partition_accounts_by_adapter(self) -> dict[str, list[str]]:
+        # Read each index once, even when a dashboard includes all adapters.
+        grouped: dict[str, set[str]] = {}
         with self.read_connection() as conn:
             for tbl in ("otl_venue_kv", "otl_venue_records", "otl_plugin_snapshots"):
-                rows = conn.execute(
-                    f"SELECT DISTINCT venue_id FROM {tbl} WHERE venue_id = ? OR venue_id LIKE ?",
-                    (base, like_pat),
-                ).fetchall()
-                for r in rows:
-                    vid = str(r["venue_id"] or "").strip().lower()
-                    if vid and parse_adapter_id(vid) == base:
-                        found.add(vid)
-        return sorted(found, key=lambda x: (0 if x == base else 1, x))
+                for row in conn.execute(f"SELECT DISTINCT venue_id FROM {tbl}"):
+                    vid = str(row["venue_id"] or "").strip().lower()
+                    base = parse_adapter_id(vid)
+                    if base:
+                        grouped.setdefault(base, set()).add(vid)
+        return {base: sorted(ids) for base, ids in grouped.items()}
+
+    def list_partition_account_ids(self, adapter_id: str) -> list[str]:
+        return self.partition_accounts_by_adapter().get(parse_adapter_id(adapter_id), [])
 
     def _harden_db_permissions(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -742,7 +741,7 @@ class LedgerStore:
             except Exception:
                 return default
         if key == "snapshot":
-            snap = self.load_plugin_snapshots().get(vid)
+            snap = self.load_plugin_snapshots(vid).get(vid)
             return snap if snap is not None else default
         return default
 
@@ -758,11 +757,13 @@ class LedgerStore:
             sched = {k: v for k, v in sched.items() if k != vid}
             self.set_meta("sync_schedule", sched)
 
-    def load_plugin_snapshots(self) -> dict[str, dict[str, Any]]:
+    def load_plugin_snapshots(self, venue_id: str | None = None) -> dict[str, dict[str, Any]]:
+        query = "SELECT venue_id, payload_json, synced_ms FROM otl_plugin_snapshots"
         with self.read_connection() as conn:
-            rows = conn.execute(
-                "SELECT venue_id, payload_json, synced_ms FROM otl_plugin_snapshots"
-            ).fetchall()
+            if venue_id is None:
+                rows = conn.execute(query).fetchall()
+            else:
+                rows = conn.execute(query + " WHERE venue_id = ?", (venue_id,)).fetchall()
         out: dict[str, dict[str, Any]] = {}
         for row in rows:
             try:

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import type { DashboardData, ExchangeSummary } from '../lib/types'
@@ -13,7 +13,7 @@ interface CalendarProps {
   onSelectMonth: (month: string) => void
 }
 
-export function MonthlyCalendar({
+export const MonthlyCalendar = memo(function MonthlyCalendar({
   days,
   accounts = [],
   availableMonths,
@@ -219,4 +219,4 @@ export function MonthlyCalendar({
       )}
     </div>
   )
-}
+})

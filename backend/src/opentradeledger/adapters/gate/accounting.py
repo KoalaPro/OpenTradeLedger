@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.core.open_reductions import carry_open_reduction_notes, open_reduction_record
@@ -970,12 +972,17 @@ def build_gate_venue_ledger(
         # History timestamps can be whole seconds while the executions retain fractions.
         # Stop at the proven final close, including when another position opens in that second.
         closed_contracts = Decimal("0")
-        for t_key, tr, tr_sec in trades_by_contract.get(contract, []):
+        # Trades are sorted by time, then by the original tie breakers. Keep
+        # the whole-second end rule and all allocation checks on this window.
+        candidates = trades_by_contract.get(contract, [])
+        start = bisect_left(candidates, t_open, key=itemgetter(2))
+        for trade_index in range(start, len(candidates)):
+            t_key, tr, tr_sec = candidates[trade_index]
             if total_contracts_closed and closed_contracts >= total_contracts_closed:
                 break
             after_end = int(tr_sec) > t_close if t_close.is_integer() else tr_sec > t_close
-            if tr_sec < t_open or after_end:
-                continue
+            if after_end:
+                break
             close_sz = dec(tr.get("close_size"))
             sz = dec(tr.get("size"))
             oid_g = str(tr.get("order_id") or "").strip()

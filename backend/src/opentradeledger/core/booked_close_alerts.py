@@ -141,7 +141,8 @@ class BookedCloseAlerts:
             self.subscription = state["subscription"]
             return
         # Seed before the adapter writes. First import has no prior history to compare.
-        baseline = _booked_exits(adapter, scoped_store, now_s)
+        with self.store.read_connection():
+            baseline = _booked_exits(adapter, scoped_store, now_s)
         with self.scope.edit_kv_dict(PRIVATE_CLOSE_ALERTS_KEY) as state:
             if self.destination != bark_destination(self.store.get_preferences().notifications):
                 return
@@ -158,7 +159,8 @@ class BookedCloseAlerts:
         if not self.subscription:
             return
         details: dict[ExitKey, list[dict]] = {}
-        current = _booked_exits(adapter, scoped_store, now_s, details)
+        with self.store.read_connection():
+            current = _booked_exits(adapter, scoped_store, now_s, details)
         if current is None:
             return
         with self.scope.edit_kv_dict(PRIVATE_CLOSE_ALERTS_KEY) as state:

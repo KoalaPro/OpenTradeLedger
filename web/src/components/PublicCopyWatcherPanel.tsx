@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Bell, Check, ChevronDown, Copy, Info, Plus, RefreshCw } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { api, ApiError } from '../lib/api'
@@ -181,7 +181,7 @@ function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: Co
   )
 }
 
-export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherPanelProps) {
+export const PublicCopyWatcherPanel = memo(function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherPanelProps) {
   const { locale } = useI18n()
   const cur = useCurrency()
   const isZh = locale !== 'en'
@@ -1242,4 +1242,4 @@ export function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherP
       )}
     </div>
   )
-}
+})

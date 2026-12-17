@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { ChevronDown, Settings, ShieldCheck } from 'lucide-react'
 import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { FloatingModal } from '../components/FloatingModal'
@@ -46,7 +46,18 @@ function FeeRateCell({ row, side }: { row: VenueFeeRow; side: 'maker' | 'taker' 
   )
 }
 
-export function FeesAiPage({
+const ReviewPreview = memo(function ReviewPreview({ payload }: { payload: unknown }) {
+  return (
+    <pre
+      data-testid="ai-payload-pre"
+      className="m-0 p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] text-[12px] font-mono text-[var(--fg-2)] overflow-x-auto max-h-64 sensitive"
+    >
+      {JSON.stringify(payload, null, 2)}
+    </pre>
+  )
+})
+
+export const FeesAiPage = memo(function FeesAiPage({
   data,
   settings,
   generating,
@@ -467,12 +478,7 @@ export function FeesAiPage({
                         </div>
                       </div>
                       {ai.context_preview && (
-                        <pre
-                          data-testid="ai-payload-pre"
-                          className="m-0 p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] text-[12px] font-mono text-[var(--fg-2)] overflow-x-auto max-h-64 sensitive"
-                        >
-                          {JSON.stringify(ai.context_preview, null, 2)}
-                        </pre>
+                        <ReviewPreview payload={ai.context_preview} />
                       )}
                     </div>
                   </AnimatedCollapse>
@@ -546,4 +552,4 @@ export function FeesAiPage({
       </FloatingModal>
     </div>
   )
-}
+})

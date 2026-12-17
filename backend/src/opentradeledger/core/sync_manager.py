@@ -439,6 +439,7 @@ class SyncManager:
             schedule = self._load_schedule()
             target_vid = venue_id.strip().lower() if venue_id else None
             results: dict[str, dict[str, Any]] = {}
+            initial_schedule = schedule.copy()
             any_synced = False
             try:
                 all_creds = self.vault.list_decrypted()
@@ -640,7 +641,8 @@ class SyncManager:
                         "schedule": self.get_schedule_summary(),
                     }
 
-                self._save_schedule(schedule)
+                if schedule != initial_schedule:
+                    self._save_schedule(schedule)
                 if any_synced:
                     now_ms = int(time.time() * 1000)
                     self.ledger_service.last_sync_ms = now_ms

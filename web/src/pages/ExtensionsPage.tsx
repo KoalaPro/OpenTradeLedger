@@ -1,12 +1,12 @@
 import '../styles/extensions.css'
 import { CopyLedger, StockLedger } from '../components/ExtensionLedgers'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { PublicCopyWatcherPanel } from '../components/PublicCopyWatcherPanel'
 import { UnderlineTabs } from '../components/UnderlineTabs'
 import { useI18n } from '../i18n'
 import type { DashboardData, ExtensionSubTab } from '../lib/types'
 
-export function ExtensionsPage({
+export const ExtensionsPage = memo(function ExtensionsPage({
   data,
   enableWatcher = true,
   enableCopy,
@@ -82,4 +82,4 @@ export function ExtensionsPage({
       {activeTab === 'stock' && enableStocks && <StockLedger st={data.extensions.stocks} />}
     </div>
   )
-}
+})

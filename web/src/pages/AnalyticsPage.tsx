@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { EquityChart } from '../components/EquityChart'
 import { InstrumentMark } from '../components/InstrumentMark'
@@ -11,7 +11,7 @@ import { useCurrency } from '../lib/currency'
 import { fmtSignedPct, partialPrincipalPnl, pnlTone } from '../lib/format'
 import type { DashboardData, UserSettings } from '../lib/types'
 
-export function AnalyticsPage({
+export const AnalyticsPage = memo(function AnalyticsPage({
   data,
   rangeKey,
   onInspectSymbol,
@@ -459,4 +459,4 @@ export function AnalyticsPage({
       </section>
     </div>
   )
-}
+})

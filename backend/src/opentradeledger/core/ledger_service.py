@@ -33,7 +33,7 @@ from opentradeledger.core.subaccounts import consolidate_family_equity, owner_ui
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_health import visible_sync_warnings
 from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, realized_trade_net, settled_trade_rebate
-from opentradeledger.security.vault import CredentialVault
+from opentradeledger.security.vault import CredentialVault, ExchangeCredentialRecord
 
 logger = logging.getLogger("opentradeledger.ledger")
 
@@ -375,8 +375,10 @@ class LedgerService:
         self.demo_mode = bool(enabled)
         self.store.set_meta("demo_mode_override", self.demo_mode)
 
-    def _iter_account_targets(self) -> list[tuple[BaseExchangeAdapter, str]]:
-        vault_creds = self.vault.list_decrypted()
+    def _iter_account_targets(
+        self, vault_creds: list[ExchangeCredentialRecord],
+    ) -> list[tuple[BaseExchangeAdapter, str]]:
+        partitions = self.store.partition_accounts_by_adapter()
         targets: list[tuple[BaseExchangeAdapter, str]] = []
         for adapter in self.registry.iter_adapters():
             ad_id = adapter.meta.venue_id.lower()
@@ -385,7 +387,7 @@ class LedgerService:
                 cid = cred.venue_id.lower()
                 if cred.effective_adapter_id == ad_id and cid not in cand_ids:
                     cand_ids.append(cid)
-            for pid in self.store.list_partition_account_ids(ad_id):
+            for pid in partitions.get(ad_id, ()):
                 if pid not in cand_ids:
                     cand_ids.append(pid)
             for acct_id in cand_ids:
@@ -393,11 +395,12 @@ class LedgerService:
         return targets
 
     def has_live_data(self) -> bool:
-        if self.vault.list_decrypted():
+        vault_creds = self.vault.list_decrypted()
+        if vault_creds:
             return True
         return any(
             adapter.has_venue_data(self.store.for_account(acct_id, adapter.meta.venue_id))
-            for adapter, acct_id in self._iter_account_targets()
+            for adapter, acct_id in self._iter_account_targets(vault_creds)
         )
 
     def is_demo_active(self) -> bool:
@@ -532,7 +535,7 @@ class LedgerService:
         active_by_uid: dict[tuple[str, str], list[str]] = defaultdict(list)
         archived_uids: dict[str, tuple[str, str]] = {}
 
-        for adapter, acct_id in self._iter_account_targets():
+        for adapter, acct_id in self._iter_account_targets(vault_creds):
             ad_id = adapter.meta.venue_id.lower()
             scoped_check = self.store.for_account(acct_id, ad_id)
             try:

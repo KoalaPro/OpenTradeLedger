@@ -274,10 +274,16 @@ def register_exchange_routes(
 
     @app.get("/api/v1/exchanges")
     async def list_exchanges() -> dict[str, Any]:
+        with store.read_connection():
+            return build_exchange_list()
+
+    def build_exchange_list() -> dict[str, Any]:
         credentials = {c.venue_id: c for c in vault.list_decrypted()}
         configured_list = [vault.mask_record(c) for c in credentials.values()]
         configured = {item["venue_id"]: item for item in configured_list}
         sched_venues = sync_manager.get_schedule_summary().get("venues") or {}
+        health = health_tracker.get_all()
+        partitions = store.partition_accounts_by_adapter()
         available = []
         error_count = 0
         for meta in reg.list_all():
@@ -289,7 +295,7 @@ def register_exchange_routes(
                 cid = str(c_item.get("venue_id") or "").lower()
                 if parse_adapter_id(cid) == ad_id and cid not in acct_ids:
                     acct_ids.append(cid)
-            for pid in store.list_partition_account_ids(ad_id):
+            for pid in partitions.get(ad_id, ()):
                 if pid not in acct_ids:
                     acct_ids.append(pid)
 
@@ -308,6 +314,7 @@ def register_exchange_routes(
                     configured=is_c,
                     enabled=is_en,
                     poll_state=sched_venues.get(acct_id),
+                    health=health,
                 )
                 if not is_c and has_d:
                     h_st = {**h_st, "status": "archived"}

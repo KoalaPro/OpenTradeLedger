@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { FloatingToastViewport } from '../components/FloatingToast'
 import { VenueBadge } from '../components/VenueBadge'
@@ -99,9 +99,13 @@ export function SettingsPage({
   const statusTimerRef = useRef<number | null>(null)
   const modalSeqRef = useRef<number>(0)
 
-  const firstLiveConnection =
-    demoMode &&
-    !adapters.some(adapter => normalizeAdapterAccounts(adapter).some(a => a.configured))
+  const adapterRows = useMemo(() => adapters.map(ad => {
+    const accounts = normalizeAdapterAccounts(ad)
+    const discoveredOnly = demoMode ? 0 : accounts.reduce((count, account) =>
+      count + familyChildren(account).filter(child => !child.linked_account_id).length, 0)
+    return { ad, accounts, discoveredOnly }
+  }), [adapters, demoMode])
+  const firstLiveConnection = demoMode && !adapterRows.some(row => row.accounts.some(a => a.configured))
 
   const flashOk = useCallback((msg: string, ms = 3200) => {
     if (statusTimerRef.current !== null) {
@@ -351,8 +355,7 @@ export function SettingsPage({
           </div>
 
           <div className="divide-y divide-[var(--border)]">
-            {adapters.map(ad => {
-              const accounts = normalizeAdapterAccounts(ad)
+            {adapterRows.map(({ ad, accounts, discoveredOnly }) => {
               const adName = locale === 'en' ? ad.display_name : ad.display_name_zh || ad.display_name
               const passLabel =
                 ad.auth_mode === 'wallet_address'
@@ -400,8 +403,6 @@ export function SettingsPage({
                 )
               }
 
-              const discoveredOnly = demoMode ? 0 : accounts.reduce((count, account) =>
-                count + familyChildren(account).filter(child => !child.linked_account_id).length, 0)
               if (accounts.length === 1 && !discoveredOnly) {
                 const acct = accounts[0]
                 const vStatus = getAccountVisualStatus(acct)
