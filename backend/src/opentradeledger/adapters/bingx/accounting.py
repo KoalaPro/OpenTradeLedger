@@ -25,12 +25,14 @@ from opentradeledger.adapters.bingx.client import (
     normalize_bingx_symbol,
 )
 from opentradeledger.core.venue_primitives import (
-    STABLECOINS,
     build_spot_wallet_balances,
     build_venue_stock_perpetuals,
     clamp_reconcile_streams_to_target,
     dec,
     fmt_ms,
+    set_trade_times,
+    coin_usd,
+    snapshot_spot_prices,
     merge_legacy_journal_entries,
     spot_holdings_from_wallets,
 )
@@ -68,17 +70,7 @@ def principal_movements(snapshot: Mapping[str, Any]) -> Iterator[tuple[str, Deci
 
 
 def extract_bingx_spot_prices(store: "LedgerStore") -> dict[str, float]:
-    snap = store.venue_scope("bingx").get_kv("snapshot")
-    out: dict[str, float] = {}
-    if isinstance(snap, dict) and isinstance(snap.get("tickers"), dict):
-        for sym, raw_px in (snap.get("tickers") or {}).items():
-            try:
-                px = float(raw_px)
-                if px > 0:
-                    out[str(sym).strip().upper()] = px
-            except (TypeError, ValueError):
-                continue
-    return out
+    return snapshot_spot_prices(store.venue_scope("bingx").get_kv("snapshot"))
 
 
 def build_bingx_venue_ledger(
@@ -94,15 +86,7 @@ def build_bingx_venue_ledger(
     if not isinstance(snap, dict):
         return None
 
-    px_map = {**(global_spot_prices or {}), **extract_bingx_spot_prices(store)}
-
-    def _coin_usd(ccy_raw: str, amt: float) -> float:
-        c = (ccy_raw or "").strip().upper()
-        if not c or amt == 0:
-            return 0.0
-        if c in STABLECOINS:
-            return amt
-        return amt * float(px_map.get(c, 0.0))
+    px_map = {**(global_spot_prices or {}), **snapshot_spot_prices(snap)}
 
     fut_equity = 0.0
     avail_margin = 0.0
@@ -113,9 +97,9 @@ def build_bingx_venue_ledger(
         asset = str(bal.get("asset") or "USDT").strip().upper()
         eq = float(bal["equity"] if bal.get("equity") is not None else bal.get("balance") or 0.0)
         av = float(bal["availableMargin"] if bal.get("availableMargin") is not None else eq)
-        u_eq = _coin_usd(asset, eq)
+        u_eq = coin_usd(px_map, asset, eq)
         fut_equity += u_eq
-        avail_margin += _coin_usd(asset, av)
+        avail_margin += coin_usd(px_map, asset, av)
         if eq > 0:
             raw_spot_rows.append((asset, eq, u_eq, "SWAP"))
 
@@ -127,7 +111,7 @@ def build_bingx_venue_ledger(
         qty = bingx_spot_quantity(sb)
         if not ccy or qty <= 0:
             continue
-        u_val = _coin_usd(ccy, qty)
+        u_val = coin_usd(px_map, ccy, qty)
         spot_equity += u_val
         raw_spot_rows.append((ccy, qty, u_val, "SPOT"))
 
@@ -194,10 +178,7 @@ def build_bingx_venue_ledger(
 
     for rt in raw_trades:
         rt["color_token"] = meta.color_token
-        rt["open_time_str"] = fmt_ms(rt["open_time_ms"])
-        rt["close_time_str"] = fmt_ms(rt["close_time_ms"])
-        rt["close_date"] = fmt_ms(rt["close_time_ms"], "%Y-%m-%d")
-        rt["holding_sec"] = max(0, (rt["close_time_ms"] - rt["open_time_ms"]) // 1000)
+        set_trade_times(rt)
         base_f = rt["total_fee_usd"] + rt["total_discount_saved_usd"]
         rt["effective_relief_pct"] = (
             round(((rt["total_rebate_usd"] + rt["total_discount_saved_usd"]) / base_f) * 100.0, 1)

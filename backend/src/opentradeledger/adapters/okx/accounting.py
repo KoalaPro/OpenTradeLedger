@@ -31,6 +31,9 @@ from opentradeledger.core.venue_primitives import (
     clamp_reconcile_streams_to_target,
     dec,
     fmt_ms,
+    set_trade_times,
+    coin_usd,
+    snapshot_spot_prices,
     merge_legacy_journal_entries,
     norm_ms,
 )
@@ -40,17 +43,7 @@ if TYPE_CHECKING:
 
 
 def extract_okx_spot_prices(store: "LedgerStore") -> dict[str, float]:
-    snap = store.venue_scope("okx").get_kv("snapshot")
-    out: dict[str, float] = {}
-    if isinstance(snap, dict) and isinstance(snap.get("tickers"), dict):
-        for sym, raw_px in (snap.get("tickers") or {}).items():
-            try:
-                px = float(raw_px)
-                if px > 0:
-                    out[str(sym).strip().upper()] = px
-            except (TypeError, ValueError):
-                continue
-    return out
+    return snapshot_spot_prices(store.venue_scope("okx").get_kv("snapshot"))
 
 
 def _account_fee_bps(quotes: list[dict], role: str) -> float | None:
@@ -85,15 +78,7 @@ def build_okx_venue_ledger(
         return None
 
     validate_snapshot_funding(snap)
-    px_map = {**(global_spot_prices or {}), **extract_okx_spot_prices(store)}
-
-    def _coin_usd(ccy_raw: str, amt: float) -> float:
-        c = (ccy_raw or "").strip().upper()
-        if not c or amt == 0:
-            return 0.0
-        if c in STABLECOINS:
-            return amt
-        return amt * float(px_map.get(c, 0.0))
+    px_map = {**(global_spot_prices or {}), **snapshot_spot_prices(snap)}
 
     equity_usd = 0.0
     available_usd = 0.0
@@ -111,7 +96,7 @@ def build_okx_venue_ledger(
             raw_spot_rows.append((ccy, q, eq_u, "UNIFIED"))
             t_info = classify_spot_stock_token(ccy, exchange="OKX")
             if t_info is not None:
-                mv_stk = eq_u or _coin_usd(ccy, q)
+                mv_stk = eq_u or coin_usd(px_map, ccy, q)
                 if q > 0 and mv_stk >= 0.5:
                     cur_px = mv_stk / q
                     avg_px = float(d.get("openAvgPx") or d.get("accAvgPx") or cur_px)
@@ -138,7 +123,7 @@ def build_okx_venue_ledger(
     for fb in snap.get("funding") or []:
         ccy_f = str(fb.get("ccy") or "").strip().upper()
         q_f = float(fb.get("bal") or 0.0)
-        equity_usd += _coin_usd(ccy_f, q_f)
+        equity_usd += coin_usd(px_map, ccy_f, q_f)
         raw_spot_rows.append((ccy_f, q_f, 0.0, "FUNDING"))
 
     fiat_buy_incomplete = snap.get("_funding_history_backfilled") is not True
@@ -203,7 +188,7 @@ def build_okx_venue_ledger(
     funding_cash = okx_funding_rebate_receipts(snap.get("asset_bills") or [], seen_cash_bills)
     for receipts, component in ((trading_cash, "okx_futures"), (funding_cash, "okx_fee_rebates")):
         for cash in receipts:
-            amount = dec(_coin_usd(cash.currency, float(cash.amount)))
+            amount = dec(coin_usd(px_map, cash.currency, float(cash.amount)))
             bill_totals[component] += amount
             daily_comp[fmt_ms(cash.time, "%Y-%m-%d")][component] += amount
             seen_cash_bills.add(cash.id)
@@ -225,7 +210,7 @@ def build_okx_venue_ledger(
             if bill_id:
                 seen_cash_bills.add(bill_id)
             raw_amount = bill.get("earnAmt") if is_interest and dec(bill.get("earnAmt")) else bill.get("balChg")
-            amount = _coin_usd(str(bill.get("ccy") or "USDT"), float(dec(raw_amount)))
+            amount = coin_usd(px_map, str(bill.get("ccy") or "USDT"), float(dec(raw_amount)))
             key = "okx_earn_spot"
             if is_rebate:
                 key = "okx_fee_rebates" if stream == "asset_bills" else "okx_futures"
@@ -308,10 +293,7 @@ def build_okx_venue_ledger(
 
     for rt in raw_trades:
         rt["color_token"] = meta.color_token
-        rt["open_time_str"] = fmt_ms(rt["open_time_ms"])
-        rt["close_time_str"] = fmt_ms(rt["close_time_ms"])
-        rt["close_date"] = fmt_ms(rt["close_time_ms"], "%Y-%m-%d")
-        rt["holding_sec"] = max(0, (rt["close_time_ms"] - rt["open_time_ms"]) // 1000)
+        set_trade_times(rt)
         base_f = rt["total_fee_usd"] + rt["total_discount_saved_usd"]
         rt["effective_relief_pct"] = (
             round(((rt["total_rebate_usd"] + rt["total_discount_saved_usd"]) / base_f) * 100.0, 1)
@@ -439,7 +421,7 @@ def build_okx_venue_ledger(
 
     uta_total_eq = sum(float(b.get("totalEq") or 0.0) for b in (snap.get("balances") or []))
     uta_non_stable_usd = sum(
-        (eq_u if eq_u > 0 else _coin_usd(ccy, q))
+        (eq_u if eq_u > 0 else coin_usd(px_map, ccy, q))
         for ccy, q, eq_u, acct_tp in raw_spot_rows
         if acct_tp == "UNIFIED" and ccy not in STABLECOINS and q > 0
     )

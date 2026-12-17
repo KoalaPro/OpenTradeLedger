@@ -37,3 +37,17 @@ export function refreshDashboard(prev: DashboardData | null, next: DashboardData
     available_months: sameJson(prev.available_months, next.available_months) ? prev.available_months : next.available_months,
   }
 }
+
+export type SavedJournal = { tradeId: string; tags: string[]; note: string }
+
+// The read after a save can return the prior empty journal. Preserve the local
+// acknowledgement until a populated server response is available.
+export function withJournal(data: DashboardData, saved: SavedJournal, onlyIfEmpty = false): DashboardData {
+  const { tradeId, tags, note } = saved
+  if (onlyIfEmpty && !note && !tags.length) return data
+  const trades = data.trades.map(trade => {
+    if (trade.trade_id !== tradeId || (onlyIfEmpty && (trade.note || trade.tags?.length))) return trade
+    return { ...trade, tags, note }
+  })
+  return { ...data, trades }
+}

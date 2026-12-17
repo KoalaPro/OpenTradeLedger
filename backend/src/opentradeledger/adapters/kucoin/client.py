@@ -23,6 +23,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.balance_validation import is_finite_number
+from opentradeledger.adapters.read_transport import optional_reader
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, project_live_reduction, usd_fee
 from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
@@ -62,25 +64,9 @@ class KucoinApiError(RuntimeError):
     """Raised when KuCoin returns code != '200000' or an HTTP error."""
 
 
-def _is_valid_kucoin_num(val: Any) -> bool:
-    if val is None or isinstance(val, bool):
-        return False
-    if isinstance(val, (int, float)):
-        return math.isfinite(float(val))
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return False
-        try:
-            return math.isfinite(float(s))
-        except ValueError:
-            return False
-    return False
-
-
 def kucoin_spot_balance(row: dict[str, Any]) -> float:
     for key in ("balance", "available", "holds"):
-        if key in row and not _is_valid_kucoin_num(row[key]):
+        if key in row and not is_finite_number(row[key]):
             raise KucoinApiError("Malformed KuCoin spot accounts payload")
     if "balance" in row:
         return float(row["balance"])
@@ -91,7 +77,7 @@ def kucoin_spot_balance(row: dict[str, Any]) -> float:
 
 def kucoin_futures_equity(row: dict[str, Any]) -> float:
     for key in ("accountEquity", "marginBalance", "availableBalance"):
-        if key in row and not _is_valid_kucoin_num(row[key]):
+        if key in row and not is_finite_number(row[key]):
             raise KucoinApiError("Malformed KuCoin futures overview payload")
     if "accountEquity" in row:
         return float(row["accountEquity"])
@@ -640,15 +626,7 @@ class KucoinReadOnlyClient:
             warnings.append(f"futures_overview: {fut_exc}")
             failed_fields.append("futures_overview")
 
-        async def _opt(name: str, coro: Any, default: Any) -> Any:
-            try:
-                return await coro
-            except Exception as exc:
-                if _is_fatal(exc):
-                    raise
-                warnings.append(f"{name}: {exc}")
-                failed_fields.append(name)
-                return default
+        _opt = optional_reader(_is_fatal, warnings, failed_fields)
 
         positions = await _opt("positions", self.get_positions(), [])
         history_positions = await _opt(

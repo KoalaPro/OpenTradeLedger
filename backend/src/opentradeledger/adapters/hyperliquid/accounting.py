@@ -32,6 +32,7 @@ from opentradeledger.core.venue_primitives import (
     clamp_reconcile_streams_to_target,
     dec,
     fmt_ms,
+    set_trade_times,
     merge_legacy_journal_entries,
     spot_holdings_from_wallets,
 )
@@ -268,10 +269,7 @@ def build_hyperliquid_venue_ledger(
 
     for rt in raw_trades:
         rt["color_token"] = meta.color_token
-        rt["open_time_str"] = fmt_ms(rt["open_time_ms"])
-        rt["close_time_str"] = fmt_ms(rt["close_time_ms"])
-        rt["close_date"] = fmt_ms(rt["close_time_ms"], "%Y-%m-%d")
-        rt["holding_sec"] = max(0, (rt["close_time_ms"] - rt["open_time_ms"]) // 1000)
+        set_trade_times(rt)
         base_f = rt["total_fee_usd"] + rt["total_discount_saved_usd"]
         rt["effective_relief_pct"] = (
             round((rt["total_rebate_usd"] / base_f) * 100.0, 1)

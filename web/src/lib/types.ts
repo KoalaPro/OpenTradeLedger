@@ -775,6 +775,19 @@ export interface ExchangeSubaccountView {
   }[]
 }
 
+interface MaskedExchangeCredential {
+  venue_id: string
+  account_id?: string
+  adapter_id?: string
+  label: string
+  masked_api_key: string
+  masked_uid?: string
+  account_role?: string
+  revision?: string
+  has_passphrase: boolean
+  enabled: boolean
+}
+
 export interface ExchangeAccountInstance {
   subaccounts?: ExchangeSubaccountView
   gate_subaccounts?: ExchangeSubaccountView
@@ -785,18 +798,7 @@ export interface ExchangeAccountInstance {
   has_archived_data?: boolean
   masked_uid?: string
   account_role?: string
-  credential?: {
-    venue_id: string
-    account_id?: string
-    adapter_id?: string
-    label: string
-    masked_api_key: string
-    masked_uid?: string
-    account_role?: string
-    revision?: string
-    has_passphrase: boolean
-    enabled: boolean
-  } | null
+  credential?: MaskedExchangeCredential | null
   poll_state?: Record<string, unknown> | null
   health?: VenueHealthState
 }
@@ -813,18 +815,7 @@ export interface ExchangeAdapterInfo {
   api_base_url: string
   configured: boolean
   has_archived_data?: boolean
-  credential?: {
-    venue_id: string
-    account_id?: string
-    adapter_id?: string
-    label: string
-    masked_api_key: string
-    masked_uid?: string
-    account_role?: string
-    revision?: string
-    has_passphrase: boolean
-    enabled: boolean
-  } | null
+  credential?: MaskedExchangeCredential | null
   poll_state?: Record<string, unknown> | null
   health?: VenueHealthState
   accounts?: ExchangeAccountInstance[]

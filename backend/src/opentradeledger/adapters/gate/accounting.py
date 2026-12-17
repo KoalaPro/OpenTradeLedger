@@ -708,69 +708,27 @@ def _build_copy_statement(
     )
 
 
-def build_gate_venue_ledger(
-    store: "LedgerStore",
-    meta: AdapterMeta,
+def _group_receipt(rebate_context: Mapping[str, Any], c: Any, basis: str) -> dict[str, Any]:
+    return dict(source_basis=basis, recipient_account_id=c.recipient,
+                recipient_label=rebate_context["recipient_label"], currency=c.currency,
+                amount=format(c.amount, "f"), time_ms=c.time)
+
+
+def _build_gate_futures_records(
     *,
+    futures_orders: Sequence[Mapping[str, Any]],
+    futures_trades: Sequence[Mapping[str, Any]],
+    futures_closes: Sequence[Mapping[str, Any]],
+    live_bundle: Mapping[str, Any],
+    contract_specs: Mapping[str, Any],
     journals: Mapping[str, Mapping[str, Any]],
+    paired_rebates: Mapping[str, Any],
+    rebate_context: Mapping[str, Any],
+    maker_reb_rate: Decimal,
+    taker_reb_rate: Decimal,
+    meta: AdapterMeta,
     now_s: float,
-    global_spot_prices: Mapping[str, float] | None = None,
-    family_capital: Mapping[str, Any] | None = None,
-) -> VenueLedgerBundle | None:
-    scope = store.venue_scope("gate")
-    live_bundle = scope.get_kv("live_bundle", None)
-    futures_closes = scope.load_records("futures_closes", desc=True)
-    spot_account_book = scope.load_records("spot_account_book", desc=True)
-    archived_stock_fills = scope.load_records("stock_token_fills")
-    # Keep pre-upgrade rows, including ones that have aged out at Gate. Prefer a
-    # newly fetched copy when both archives contain the same posting.
-    stock_transactions = distinct_transactions(
-        row for stream in ("stock_transactions", "stock_transaction_legs") for row in scope.load_records(stream)
-    )
-    if not any((live_bundle, futures_closes, spot_account_book, stock_transactions, archived_stock_fills)):
-        return None
-    live_bundle = live_bundle if isinstance(live_bundle, dict) else {}
-
-    futures_trades = scope.load_records("futures_trades", desc=True)
-    futures_orders = scope.load_records("futures_orders", desc=True)
-    partner_rebates = scope.load_records("partner_rebates", desc=True)
-    stock_deals = scope.load_records("stock_deals", desc=False)
-    contract_specs = scope.get_kv("contract_specs", {}) or {}
-    eod_snapshots = scope.load_records("eod_snapshots", desc=False)
-
-    recipient_account = getattr(store, "account_id", "gate")
-    rebate_context = getattr(store, "family_rebate_context", {})
-    has_wallet_rebates = any(r.get("type") == "pu_rebate" for r in spot_account_book)
-    if not rebate_context and has_wallet_rebates:
-        rebate_context = prepare_gate_family_rebate_context(store, [recipient_account]).get(recipient_account, {})
-    if rebate_context:
-        paired_rebates = dict(rebate_context["paired"])
-        # Only a confirmed receipt settles a fee. Cross-account attribution alone
-        # does not establish a pending rebate rate for the source wallet.
-        historical_rates = {}
-        for role in ("maker", "taker"):
-            own = [m for m in paired_rebates.values() if m["role"] == role
-                   and m["attribution"]["recipient_account_id"] == recipient_account]
-            if own:
-                historical_rates[role] = sum(m["rebate_usd"] for m in own) / sum(m["fee"] for m in own)
-        maker_reb_rate = historical_rates.get("maker", Decimal(0))
-        taker_reb_rate = historical_rates.get("taker", Decimal(0))
-    else:
-        paired_rebates = {}
-        maker_reb_rate = taker_reb_rate = Decimal(0)
-    if not has_wallet_rebates and partner_rebates:
-        # Preserve existing figures for local archives predating wallet collection.
-        # These estimates have no credited recipient and may not consume peer cash.
-        identities = account_uids(scope)
-        peer_receipts = rebate_context.get("peer_receipts", set())
-        archive = [r for r in partner_rebates if (norm_ms(r.get("commission_time")),
-                   dec(r.get("commission_amount"))) not in peer_receipts]
-        if len(identities) <= 1:
-            legacy, _, maker_reb_rate, taker_reb_rate = pair_futures_trades_with_rebates(
-                futures_trades, archive, account_uid=next(iter(identities), ""),
-            )
-            for fill_id, estimate in legacy.items():
-                paired_rebates.setdefault(fill_id, estimate)
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[OrderRebateGroup]]:
     order_map: dict[str, Mapping[str, Any]] = {
         str(o.get("id")): o for o in futures_orders if o.get("id")
     }
@@ -795,11 +753,6 @@ def build_gate_venue_ledger(
         keys = {key for key, row, share in fills if share == 1 and dec(row.get("size"))
                 and row.get("close_size") not in (None, "")}
         return [g for g in order_groups if g not in booked_groups and g.possible_fills <= keys]
-
-    def group_receipt(c, basis):
-        return dict(source_basis=basis, recipient_account_id=c.recipient,
-                    recipient_label=rebate_context["recipient_label"], currency=c.currency,
-                    amount=format(c.amount, "f"), time_ms=c.time)
 
     def _emit_gate_record(
         *,
@@ -890,7 +843,7 @@ def build_gate_venue_ledger(
             for group in groups:
                 booked_groups.add(group)
                 for c in group.credits:
-                    attributions.append({**group_receipt(c, "order_matched"), "order_id": group.order, "leg": leg})
+                    attributions.append({**_group_receipt(rebate_context, c, "order_matched"), "order_id": group.order, "leg": leg})
                     dated_rebates.append((c.time, c.amount))
             for key, _, share in fills:
                 match = paired_rebates.get(key)
@@ -1182,6 +1135,139 @@ def build_gate_venue_ledger(
         if raw.get("rebate_attributions"):
             trade["rebate_attributions"] = raw["rebate_attributions"]
 
+    return internal_records, public_trades, booked_groups
+
+
+def _gate_open_positions(
+    live_bundle: Mapping[str, Any], contract_specs: Mapping[str, Any], meta: AdapterMeta,
+) -> tuple[list[dict[str, Any]], Decimal]:
+    sl_protected_contracts: set[str] = set()
+    for po in live_bundle.get("futures_price_orders") or []:
+        c = str((po.get("initial") or {}).get("contract") or po.get("contract") or "")
+        is_close = bool(
+            (po.get("initial") or {}).get("is_close")
+            or (po.get("initial") or {}).get("is_reduce_only")
+            or po.get("is_close")
+        )
+        if c and is_close:
+            sl_protected_contracts.add(c)
+
+    open_positions: list[dict[str, Any]] = []
+    gate_open_upl = Decimal("0")
+    for p in live_bundle.get("futures_positions") or []:
+        c = str(p.get("contract") or "")
+        sz = dec(p.get("size"))
+        if sz == 0:
+            continue
+        mult = contract_mult(c, contract_specs)
+        qty_base = abs(sz) * mult
+        entry_px = dec(p.get("entry_price"))
+        mark_px = dec(p.get("mark_price"))
+        liq_px = dec(p.get("liq_price"))
+        unreal = dec(p.get("unrealised_pnl"))
+        notional = qty_base * mark_px
+        raw_lev = p.get("cross_leverage_limit") or p.get("leverage") or 1
+        try:
+            lev = max(1.0, float(raw_lev))
+        except (TypeError, ValueError):
+            lev = 1.0
+        notional_2dp = f2(notional, 2)
+        upnl_2dp = f2(unreal, 2)
+        uroi = round((upnl_2dp / (notional_2dp / lev)) * 100.0, 2) if notional_2dp > 0 else 0.0
+        gate_open_upl += dec(f2(unreal, 4))
+        open_positions.append(
+            {
+                "venue_id": "gate",
+                "venue_name": meta.display_name,
+                "color_token": meta.color_token,
+                "symbol": c,
+                "side": "LONG" if sz > 0 else "SHORT",
+                "leverage": lev,
+                "qty": f2(qty_base, 6),
+                "notional_usd": notional_2dp,
+                "entry_price": f2(entry_px, 4),
+                "mark_price": f2(mark_px, 4),
+                "liq_price": f2(liq_px, 4),
+                "unrealized_pnl_usd": upnl_2dp,
+                "unrealized_roi_pct": uroi,
+                "has_stop_order": c in sl_protected_contracts,
+            }
+        )
+
+    return open_positions, gate_open_upl
+
+
+def build_gate_venue_ledger(
+    store: "LedgerStore",
+    meta: AdapterMeta,
+    *,
+    journals: Mapping[str, Mapping[str, Any]],
+    now_s: float,
+    global_spot_prices: Mapping[str, float] | None = None,
+    family_capital: Mapping[str, Any] | None = None,
+) -> VenueLedgerBundle | None:
+    scope = store.venue_scope("gate")
+    live_bundle = scope.get_kv("live_bundle", None)
+    futures_closes = scope.load_records("futures_closes", desc=True)
+    spot_account_book = scope.load_records("spot_account_book", desc=True)
+    archived_stock_fills = scope.load_records("stock_token_fills")
+    # Keep pre-upgrade rows, including ones that have aged out at Gate. Prefer a
+    # newly fetched copy when both archives contain the same posting.
+    stock_transactions = distinct_transactions(
+        row for stream in ("stock_transactions", "stock_transaction_legs") for row in scope.load_records(stream)
+    )
+    if not any((live_bundle, futures_closes, spot_account_book, stock_transactions, archived_stock_fills)):
+        return None
+    live_bundle = live_bundle if isinstance(live_bundle, dict) else {}
+
+    futures_trades = scope.load_records("futures_trades", desc=True)
+    futures_orders = scope.load_records("futures_orders", desc=True)
+    partner_rebates = scope.load_records("partner_rebates", desc=True)
+    stock_deals = scope.load_records("stock_deals", desc=False)
+    contract_specs = scope.get_kv("contract_specs", {}) or {}
+    eod_snapshots = scope.load_records("eod_snapshots", desc=False)
+
+    recipient_account = getattr(store, "account_id", "gate")
+    rebate_context = getattr(store, "family_rebate_context", {})
+    has_wallet_rebates = any(r.get("type") == "pu_rebate" for r in spot_account_book)
+    if not rebate_context and has_wallet_rebates:
+        rebate_context = prepare_gate_family_rebate_context(store, [recipient_account]).get(recipient_account, {})
+    if rebate_context:
+        paired_rebates = dict(rebate_context["paired"])
+        # Only a confirmed receipt settles a fee. Cross-account attribution alone
+        # does not establish a pending rebate rate for the source wallet.
+        historical_rates = {}
+        for role in ("maker", "taker"):
+            own = [m for m in paired_rebates.values() if m["role"] == role
+                   and m["attribution"]["recipient_account_id"] == recipient_account]
+            if own:
+                historical_rates[role] = sum(m["rebate_usd"] for m in own) / sum(m["fee"] for m in own)
+        maker_reb_rate = historical_rates.get("maker", Decimal(0))
+        taker_reb_rate = historical_rates.get("taker", Decimal(0))
+    else:
+        paired_rebates = {}
+        maker_reb_rate = taker_reb_rate = Decimal(0)
+    if not has_wallet_rebates and partner_rebates:
+        # Preserve existing figures for local archives predating wallet collection.
+        # These estimates have no credited recipient and may not consume peer cash.
+        identities = account_uids(scope)
+        peer_receipts = rebate_context.get("peer_receipts", set())
+        archive = [r for r in partner_rebates if (norm_ms(r.get("commission_time")),
+                   dec(r.get("commission_amount"))) not in peer_receipts]
+        if len(identities) <= 1:
+            legacy, _, maker_reb_rate, taker_reb_rate = pair_futures_trades_with_rebates(
+                futures_trades, archive, account_uid=next(iter(identities), ""),
+            )
+            for fill_id, estimate in legacy.items():
+                paired_rebates.setdefault(fill_id, estimate)
+
+    internal_records, public_trades, booked_groups = _build_gate_futures_records(
+        futures_orders=futures_orders, futures_trades=futures_trades, futures_closes=futures_closes,
+        live_bundle=live_bundle, contract_specs=contract_specs, journals=journals,
+        paired_rebates=paired_rebates, rebate_context=rebate_context,
+        maker_reb_rate=maker_reb_rate, taker_reb_rate=taker_reb_rate, meta=meta, now_s=now_s,
+    )
+
     # Live balances & open positions
     wt = live_bundle.get("wallet_total") or {}
     wt_total = wt.get("total") if isinstance(wt, Mapping) else None
@@ -1239,58 +1325,7 @@ def build_gate_venue_ledger(
         )
         gate_total_equity_usd = base_core_eq + quant_equity_usd + stock_equity_usd + finance_equity_usd
 
-    sl_protected_contracts: set[str] = set()
-    for po in live_bundle.get("futures_price_orders") or []:
-        c = str((po.get("initial") or {}).get("contract") or po.get("contract") or "")
-        is_close = bool(
-            (po.get("initial") or {}).get("is_close")
-            or (po.get("initial") or {}).get("is_reduce_only")
-            or po.get("is_close")
-        )
-        if c and is_close:
-            sl_protected_contracts.add(c)
-
-    open_positions: list[dict[str, Any]] = []
-    gate_open_upl = Decimal("0")
-    for p in live_bundle.get("futures_positions") or []:
-        c = str(p.get("contract") or "")
-        sz = dec(p.get("size"))
-        if sz == 0:
-            continue
-        mult = contract_mult(c, contract_specs)
-        qty_base = abs(sz) * mult
-        entry_px = dec(p.get("entry_price"))
-        mark_px = dec(p.get("mark_price"))
-        liq_px = dec(p.get("liq_price"))
-        unreal = dec(p.get("unrealised_pnl"))
-        notional = qty_base * mark_px
-        raw_lev = p.get("cross_leverage_limit") or p.get("leverage") or 1
-        try:
-            lev = max(1.0, float(raw_lev))
-        except (TypeError, ValueError):
-            lev = 1.0
-        notional_2dp = f2(notional, 2)
-        upnl_2dp = f2(unreal, 2)
-        uroi = round((upnl_2dp / (notional_2dp / lev)) * 100.0, 2) if notional_2dp > 0 else 0.0
-        gate_open_upl += dec(f2(unreal, 4))
-        open_positions.append(
-            {
-                "venue_id": "gate",
-                "venue_name": meta.display_name,
-                "color_token": meta.color_token,
-                "symbol": c,
-                "side": "LONG" if sz > 0 else "SHORT",
-                "leverage": lev,
-                "qty": f2(qty_base, 6),
-                "notional_usd": notional_2dp,
-                "entry_price": f2(entry_px, 4),
-                "mark_price": f2(mark_px, 4),
-                "liq_price": f2(liq_px, 4),
-                "unrealized_pnl_usd": upnl_2dp,
-                "unrealized_roi_pct": uroi,
-                "has_stop_order": c in sl_protected_contracts,
-            }
-        )
+    open_positions, gate_open_upl = _gate_open_positions(live_bundle, contract_specs, meta)
 
     # Gate Copy Trading
     copy_labels = {
@@ -1511,9 +1546,9 @@ def build_gate_venue_ledger(
     wallet_receipts = [dict(r, own_fill=True) if r.get("wallet_index") in booked_wallets else r
                        for r in rebate_context.get("cash", [])]
     unassigned_receipts = list(rebate_context.get("unassigned_rebate_receipts", []))
-    for group in order_groups:
+    for group in rebate_context.get("order_groups", []):
         if group not in booked_groups:
-            unassigned_receipts.extend({**group_receipt(c, "unknown"), "source_type": "pu_rebate",
+            unassigned_receipts.extend({**_group_receipt(rebate_context, c, "unknown"), "source_type": "pu_rebate",
                                         "source_id": c.source_id} for c in group.credits)
     # A new deposit after a redemption starts a new observed funding period.
     # Keep the gap between sessions and all cash after a settled wallet out.

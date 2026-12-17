@@ -7,6 +7,7 @@ import { PositionTimeline, PartialSettlement, isScaleOutTrade, lifecycleStatus }
 import { VenueBadge } from '../components/VenueBadge'
 import { hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel, tradeNetLabel } from '../lib/tradeRebate'
 import { SettlementRebateRows, TradeRebateDetails } from '../components/TradeRebateDetails'
+import { useTradeJournal } from '../lib/useTradeJournal'
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
@@ -22,10 +23,6 @@ const TAG_KEYS: Array<{ id: string; key: MessageKey }> = [
   { id: 'chased', key: 'tag_chased' },
   { id: 'overheld', key: 'tag_overheld' },
 ]
-
-function tagsEqual(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((v, idx) => v === b[idx])
-}
 
 function LegFeeCard({
   title,
@@ -254,18 +251,6 @@ export const TradesPage = memo(function TradesPage({
   const [sortBy, setSortBy] = useState<'CLOSE_DESC' | 'OPEN_DESC' | 'PNL_DESC' | 'PNL_ASC'>('CLOSE_DESC')
   const [selectedId, setSelectedId] = useState<string>('')
   const [swapDir, setSwapDir] = useState<'next' | 'prev'>('next')
-  const [draftMap, setDraftMap] = useState<Record<string, { tags: string[]; note: string }>>({})
-  const draftMapRef = useRef<Record<string, { tags: string[]; note: string }>>({})
-  const [committedMap, setCommittedMap] = useState<
-    Record<
-      string,
-      { tags: string[]; note: string; prevServerTags: string[]; prevServerNote: string }
-    >
-  >({})
-  const [savingCountById, setSavingCountById] = useState<Record<string, number>>({})
-  const [savedAckById, setSavedAckById] = useState<Record<string, boolean>>({})
-  const [saveErrorById, setSaveErrorById] = useState<Record<string, string>>({})
-  const savedTimersRef = useRef<Record<string, number>>({})
   const detailRef = useRef<HTMLElement>(null)
   const tableWrapRef = useRef<HTMLDivElement | null>(null)
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({})
@@ -274,26 +259,6 @@ export const TradesPage = memo(function TradesPage({
     height: 0,
     visible: false,
   })
-
-  const clearSavedIndicatorsFor = (tradeId: string) => {
-    if (!tradeId) return
-    const timer = savedTimersRef.current[tradeId]
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      delete savedTimersRef.current[tradeId]
-    }
-    setSavedAckById(prev => (prev[tradeId] ? { ...prev, [tradeId]: false } : prev))
-    setSaveErrorById(prev => (prev[tradeId] ? { ...prev, [tradeId]: '' } : prev))
-  }
-
-  useEffect(() => {
-    const timers = savedTimersRef.current
-    return () => {
-      for (const timer of Object.values(timers)) {
-        window.clearTimeout(timer)
-      }
-    }
-  }, [])
 
   useEffect(() => {
     setSelectedId('')
@@ -348,30 +313,9 @@ export const TradesPage = memo(function TradesPage({
 
   const selectedScaleOut = isScaleOutTrade(selected)
   const selectedIndex = selected ? sortedTrades.indexOf(selected) : -1
-  const activeTradeId = selected?.trade_id ?? ''
-  const currentDraft = activeTradeId ? draftMap[activeTradeId] : undefined
-  const committedForSelected = useMemo(() => {
-    if (!selected) return undefined
-    const c = committedMap[selected.trade_id]
-    if (!c) return undefined
-    const serverUnchanged =
-      (selected.note ?? '') === c.prevServerNote && tagsEqual(selected.tags ?? [], c.prevServerTags)
-    return serverUnchanged ? c : undefined
-  }, [selected, committedMap])
-  const draftTags = currentDraft
-    ? currentDraft.tags
-    : committedForSelected
-      ? committedForSelected.tags
-      : (selected?.tags ?? [])
-  const draftNote = currentDraft
-    ? currentDraft.note
-    : committedForSelected
-      ? committedForSelected.note
-      : (selected?.note ?? '')
-  const saving = activeTradeId ? (savingCountById[activeTradeId] ?? 0) > 0 : false
-  const savedAck = activeTradeId ? Boolean(savedAckById[activeTradeId]) : false
-  const saveError = activeTradeId ? (saveErrorById[activeTradeId] ?? '') : ''
   const canSaveJournal = Boolean(selected && effectiveScopeReady && !scopeLoading && !scopeError)
+  const { draftTags, draftNote, saving, savedAck, saveError, handleSave, toggleTag, editNote } =
+    useTradeJournal(selected, canSaveJournal, onSaveJournal)
 
   useEffect(() => {
     if (selected && !window.matchMedia?.('(max-width: 1279px)').matches) {
@@ -415,87 +359,6 @@ export const TradesPage = memo(function TradesPage({
     if (next) {
       setSwapDir(offset < 0 ? 'prev' : 'next')
       setSelectedId(next.trade_id)
-    }
-  }
-
-  const handleSave = async () => {
-    if (!selected || !canSaveJournal) return
-    const targetId = selected.trade_id
-    const sentTags = [...draftTags]
-    const sentNote = draftNote
-    const origServerTags = [...(selected.tags ?? [])]
-    const origServerNote = selected.note ?? ''
-
-    const existingTimer = savedTimersRef.current[targetId]
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer)
-      delete savedTimersRef.current[targetId]
-    }
-    setSavingCountById(prev => ({ ...prev, [targetId]: (prev[targetId] ?? 0) + 1 }))
-    setSaveErrorById(prev => (prev[targetId] ? { ...prev, [targetId]: '' } : prev))
-    setSavedAckById(prev => (prev[targetId] ? { ...prev, [targetId]: false } : prev))
-
-    try {
-      await onSaveJournal(targetId, sentTags, sentNote)
-      setCommittedMap(prev => ({
-        ...prev,
-        [targetId]: {
-          tags: sentTags,
-          note: sentNote,
-          prevServerTags: origServerTags,
-          prevServerNote: origServerNote,
-        },
-      }))
-
-      const latestDraft = draftMapRef.current[targetId]
-      const unchanged =
-        !latestDraft || (latestDraft.note === sentNote && tagsEqual(latestDraft.tags, sentTags))
-
-      setDraftMap(prev => {
-        const cur = prev[targetId]
-        if (!cur || (cur.note === sentNote && tagsEqual(cur.tags, sentTags))) {
-          if (!(targetId in prev)) return prev
-          const next = { ...prev }
-          delete next[targetId]
-          draftMapRef.current = next
-          return next
-        }
-        return prev
-      })
-
-      if (unchanged) {
-        if (targetId in draftMapRef.current) {
-          const nextRef = { ...draftMapRef.current }
-          delete nextRef[targetId]
-          draftMapRef.current = nextRef
-        }
-        setSavedAckById(prev => ({ ...prev, [targetId]: true }))
-        const prevTimer = savedTimersRef.current[targetId]
-        if (prevTimer !== undefined) window.clearTimeout(prevTimer)
-        savedTimersRef.current[targetId] = window.setTimeout(() => {
-          setSavedAckById(prev => (prev[targetId] ? { ...prev, [targetId]: false } : prev))
-          delete savedTimersRef.current[targetId]
-        }, 2000)
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : locale === 'en'
-            ? 'Failed to save journal note'
-            : '保存复盘笔记失败，请稍后重试'
-      setSaveErrorById(prev => ({ ...prev, [targetId]: msg }))
-    } finally {
-      setSavingCountById(prev => {
-        const nextCount = Math.max(0, (prev[targetId] ?? 1) - 1)
-        if (nextCount === 0) {
-          if (!(targetId in prev)) return prev
-          const next = { ...prev }
-          delete next[targetId]
-          return next
-        }
-        return { ...prev, [targetId]: nextCount }
-      })
     }
   }
 
@@ -931,31 +794,7 @@ export const TradesPage = memo(function TradesPage({
                       <button
                         key={tk.id}
                         type="button"
-                        onClick={() => {
-                          const targetId = selected.trade_id
-                          clearSavedIndicatorsFor(targetId)
-                          const base = draftMapRef.current[targetId] ?? {
-                            tags: draftTags,
-                            note: draftNote,
-                          }
-                          const nextTags = base.tags.includes(tk.id)
-                            ? base.tags.filter(x => x !== tk.id)
-                            : [...base.tags, tk.id]
-                          const nextEntry = { tags: nextTags, note: base.note }
-                          draftMapRef.current = { ...draftMapRef.current, [targetId]: nextEntry }
-                          setDraftMap(prev => {
-                            const curBase = prev[targetId] ?? base
-                            const updatedTags = curBase.tags.includes(tk.id)
-                              ? curBase.tags.filter(x => x !== tk.id)
-                              : [...curBase.tags, tk.id]
-                            const next = {
-                              ...prev,
-                              [targetId]: { tags: updatedTags, note: curBase.note },
-                            }
-                            draftMapRef.current = next
-                            return next
-                          })
-                        }}
+                        onClick={() => toggleTag(tk.id)}
                         className="px-2.5 py-1 rounded-[5px] text-[12px] font-medium border cursor-pointer"
                         style={{
                           background: on ? 'var(--accent-soft)' : 'transparent',
@@ -971,25 +810,7 @@ export const TradesPage = memo(function TradesPage({
                 <textarea
                   rows={2}
                   value={draftNote}
-                  onChange={e => {
-                    const targetId = selected.trade_id
-                    clearSavedIndicatorsFor(targetId)
-                    const val = e.target.value
-                    const baseTags = draftMapRef.current[targetId]?.tags ?? draftTags
-                    draftMapRef.current = {
-                      ...draftMapRef.current,
-                      [targetId]: { tags: baseTags, note: val },
-                    }
-                    setDraftMap(prev => {
-                      const curTags = prev[targetId]?.tags ?? baseTags
-                      const next = {
-                        ...prev,
-                        [targetId]: { tags: curTags, note: val },
-                      }
-                      draftMapRef.current = next
-                      return next
-                    })
-                  }}
+                  onChange={e => editNote(e.target.value)}
                   placeholder={t('journal_placeholder')}
                   className="otl-input w-full h-auto py-2 placeholder:text-[var(--fg-3)]"
                 />

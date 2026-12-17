@@ -12,13 +12,14 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
-import math
 import time
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlsplit
 
 import httpx
 
+from opentradeledger.adapters.balance_validation import is_finite_number
+from opentradeledger.adapters.read_transport import optional_reader
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
@@ -66,25 +67,9 @@ class HtxApiError(RuntimeError):
     """Raised when HTX returns an error status/code or HTTP failure."""
 
 
-def _is_valid_htx_num(val: Any) -> bool:
-    if val is None or isinstance(val, bool):
-        return False
-    if isinstance(val, (int, float)):
-        return math.isfinite(float(val))
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return False
-        try:
-            return math.isfinite(float(s))
-        except ValueError:
-            return False
-    return False
-
-
 def htx_swap_equity(row: dict[str, Any]) -> float:
     for key in ("margin_balance", "margin_available", "margin_static"):
-        if key in row and not _is_valid_htx_num(row[key]):
+        if key in row and not is_finite_number(row[key]):
             raise HtxApiError("Malformed HTX swap account payload")
     if "margin_balance" in row:
         return float(row["margin_balance"])
@@ -293,7 +278,7 @@ class HtxReadOnlyClient:
                     or not isinstance(item.get("currency"), str)
                     or not item["currency"].strip()
                     or "balance" not in item
-                    or not _is_valid_htx_num(item.get("balance"))
+                    or not is_finite_number(item.get("balance"))
                 ):
                     raise HtxApiError("Malformed HTX spot accounts/balance payload")
                 item_tp = str(item.get("type") or "").strip().lower()
@@ -597,15 +582,7 @@ class HtxReadOnlyClient:
             warnings.append(f"spot_balances: {sp_exc}")
             failed_fields.append("spot_balances")
 
-        async def _opt(name: str, coro: Any, default: Any) -> Any:
-            try:
-                return await coro
-            except Exception as exc:
-                if _is_fatal(exc):
-                    raise
-                warnings.append(f"{name}: {exc}")
-                failed_fields.append(name)
-                return default
+        _opt = optional_reader(_is_fatal, warnings, failed_fields)
 
         positions = await _opt("positions", self.get_swap_positions(), [])
         history_start = self._clock_ms()

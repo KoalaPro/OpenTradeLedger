@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from opentradeledger.adapters.family_read import verified_peers
 from opentradeledger.adapters.cycle_evidence import event_fill
@@ -159,27 +159,10 @@ def _classify_bn_leg_mode(
     return "MARKET_TAKER", "市价吃单"
 
 
-def _build_binance_closed_records(
-    *,
+def _commission_resolver(
     binance_fills: Sequence[Mapping[str, Any]],
-    binance_income: Sequence[Mapping[str, Any]],
-    binance_orders: Sequence[Mapping[str, Any]],
-    binance_cashflows: Sequence[Mapping[str, Any]],
-    binance_bnb_prices: Mapping[str, Any] | None,
     binance_commission_rates: Mapping[str, Mapping[str, Any]] | None,
-    journals: Mapping[str, Mapping[str, Any]],
-    now_f: float,
-    account_id: str = "binance",
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    px_by_day, dated_bnb = _build_bnb_price_lookup(binance_bnb_prices, binance_cashflows)
-
-    order_type_by_key: dict[tuple[str, str], str] = {}
-    for o in binance_orders:
-        sym_o = str(o.get("symbol") or "").upper()
-        oid_o = str(o.get("orderId") or "").strip()
-        if sym_o and oid_o:
-            order_type_by_key[(sym_o, oid_o)] = str(o.get("origType") or o.get("type") or "")
-
+) -> Callable[[str, str], Decimal | None]:
     sym_base_rates: dict[str, dict[str, Decimal]] = {}
     if isinstance(binance_commission_rates, Mapping):
         for sym_k, cr_v in binance_commission_rates.items():
@@ -220,6 +203,153 @@ def _build_binance_closed_records(
             vals = sorted(obs_usdt_rates_cat[(cat_tok, role)])
             return vals[len(vals) // 2]
         return None
+
+    return _resolve_bn_base_rate
+
+
+def _build_bn_leg(leg_items: Sequence[Mapping[str, Any]], *, is_exit: bool) -> dict[str, Any]:
+    roles = {str(it["role"]) for it in leg_items}
+    otypes = {str(it["order_type"]) for it in leg_items if it.get("order_type")}
+    mode_code, mode_zh = _classify_bn_leg_mode(roles, is_exit=is_exit, order_types=otypes)
+
+    tot_q = sum((it["qty"] for it in leg_items), Decimal("0"))
+    tot_not = sum((it["notional"] for it in leg_items), Decimal("0"))
+    avg_p = (tot_not / tot_q) if tot_q > 0 else Decimal("0")
+    g_fee = sum((it["fee_usd"] for it in leg_items), Decimal("0"))
+    m_not = sum((it["notional"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
+    t_not = sum((it["notional"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
+    m_fee = sum((it["fee_usd"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
+    t_fee = sum((it["fee_usd"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
+    s_reb = sum((it["settled_reb_usd"] for it in leg_items), Decimal("0"))
+    p_reb = sum((it["pending_reb_usd"] for it in leg_items), Decimal("0"))
+    m_reb = sum((it["settled_reb_usd"] + it["pending_reb_usd"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
+    t_reb = sum((it["settled_reb_usd"] + it["pending_reb_usd"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
+    bnb_q = sum((it["bnb_qty"] for it in leg_items), Decimal("0"))
+    bnb_saved = sum((it["bnb_saved_usd"] for it in leg_items), Decimal("0"))
+    assets_used = {str(it["fee_asset"]) for it in leg_items if it["fee_usd"] > 0}
+    f_asset = "BNB" if assets_used == {"BNB"} else ("MIXED" if "BNB" in assets_used else "USDT")
+
+    t_leg = (
+        max((float(it["ts_sec"]) for it in leg_items), default=0.0)
+        if is_exit
+        else min((float(it["ts_sec"]) for it in leg_items), default=0.0)
+    )
+    last_reb_s = max((int(it["reb_sec"]) for it in leg_items), default=0)
+    eff_reb = s_reb + p_reb
+    bps = (g_fee / tot_not * Decimal("10000")) if tot_not > 0 else Decimal("0")
+    reb_pct = (eff_reb / g_fee * Decimal("100")) if g_fee > 0 else Decimal("0")
+
+    if p_reb > 0 and s_reb > 0:
+        r_stat = "PARTIAL_PENDING"
+    elif p_reb > 0:
+        r_stat = "PENDING"
+    elif s_reb > 0:
+        r_stat = "SETTLED"
+    else:
+        r_stat = "NONE"
+
+    return {
+        "mode": mode_code,
+        "mode_zh": mode_zh,
+        "fill_count": len(leg_items),
+        "fee_known": all(it["currency_priced"] for it in leg_items),
+        "qty_base": f2(tot_q, 6),
+        "avg_price": f2(avg_p, 6),
+        "notional_usd": f2(tot_not, 2),
+        "maker_notional_usd": f2(m_not, 2),
+        "taker_notional_usd": f2(t_not, 2),
+        "time_sec": int(t_leg),
+        "time_bj": fmt_bj(t_leg, "%m-%d %H:%M:%S") if t_leg > 0 else "—",
+        "gross_fee_usd": float(g_fee),
+        "maker_fee_usd": float(m_fee),
+        "taker_fee_usd": float(t_fee),
+        "maker_rebate_usd": float(m_reb),
+        "taker_rebate_usd": float(t_reb),
+        "maker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] == "maker")),
+        "taker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] != "maker")),
+        "fee_bps": f2(bps, 2),
+        "fee_asset": f_asset,
+        "bnb_fee_qty": float(bnb_q),
+        "bnb_discount_saved_usd": float(bnb_saved),
+        "settled_rebate_usd": float(s_reb),
+        "pending_rebate_usd": float(p_reb),
+        "net_fee_usd": float(g_fee - eff_reb),
+        "rebate_pct": f2(reb_pct, 2),
+        "rebate_status": r_stat,
+        "rebate_settled_bj": fmt_bj(last_reb_s, "%m-%d %H:%M") if last_reb_s > 0 else "",
+    }
+
+
+def _slice_entries(pool: list[dict[str, Any]], share: Decimal) -> list[dict[str, Any]]:
+    if share >= Decimal("1") - Decimal("1e-11"):
+        taken = list(pool)
+        pool.clear()
+        return taken
+    taken = []
+    for en in pool:
+        a_qty = en["qty"] * share
+        a_not = en["notional"] * share
+        a_rpnl = en["rpnl"] * share
+        a_fee = en["fee_usd"] * share
+        a_credit = en["fee_credit"] * share
+        a_bnb = en["bnb_qty"] * share
+        a_sav = en["bnb_saved_usd"] * share
+        a_sreb = en["settled_reb_usd"] * share
+        a_srebb = en["settled_reb_bnb"] * share
+        a_preb = en["pending_reb_usd"] * share
+
+        en["qty"] -= a_qty
+        en["notional"] -= a_not
+        en["rpnl"] -= a_rpnl
+        en["fee_usd"] -= a_fee
+        en["fee_credit"] -= a_credit
+        en["bnb_qty"] -= a_bnb
+        en["bnb_saved_usd"] -= a_sav
+        en["settled_reb_usd"] -= a_sreb
+        en["settled_reb_bnb"] -= a_srebb
+        en["pending_reb_usd"] -= a_preb
+
+        taken.append(
+            {
+                **en,
+                "qty": a_qty,
+                "notional": a_not,
+                "rpnl": a_rpnl,
+                "fee_usd": a_fee,
+                "fee_credit": a_credit,
+                "bnb_qty": a_bnb,
+                "bnb_saved_usd": a_sav,
+                "settled_reb_usd": a_sreb,
+                "settled_reb_bnb": a_srebb,
+                "pending_reb_usd": a_preb,
+            }
+        )
+        en["bnb_counted"] = True
+    return taken
+
+
+def _build_binance_closed_records(
+    *,
+    binance_fills: Sequence[Mapping[str, Any]],
+    binance_income: Sequence[Mapping[str, Any]],
+    binance_orders: Sequence[Mapping[str, Any]],
+    binance_cashflows: Sequence[Mapping[str, Any]],
+    binance_bnb_prices: Mapping[str, Any] | None,
+    binance_commission_rates: Mapping[str, Mapping[str, Any]] | None,
+    journals: Mapping[str, Mapping[str, Any]],
+    now_f: float,
+    account_id: str = "binance",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    px_by_day, dated_bnb = _build_bnb_price_lookup(binance_bnb_prices, binance_cashflows)
+
+    order_type_by_key: dict[tuple[str, str], str] = {}
+    for o in binance_orders:
+        sym_o = str(o.get("symbol") or "").upper()
+        oid_o = str(o.get("orderId") or "").strip()
+        if sym_o and oid_o:
+            order_type_by_key[(sym_o, oid_o)] = str(o.get("origType") or o.get("type") or "")
+
+    _resolve_bn_base_rate = _commission_resolver(binance_fills, binance_commission_rates)
 
     rebates_by_trade: dict[tuple[str, str], dict[str, Any]] = {}
     account_rebate_rates = defaultdict(Decimal)
@@ -379,130 +509,11 @@ def _build_binance_closed_records(
             "bnb_counted": False,
         }
 
-    def _build_bn_leg(leg_items: Sequence[Mapping[str, Any]], *, is_exit: bool) -> dict[str, Any]:
-        roles = {str(it["role"]) for it in leg_items}
-        otypes = {str(it["order_type"]) for it in leg_items if it.get("order_type")}
-        mode_code, mode_zh = _classify_bn_leg_mode(roles, is_exit=is_exit, order_types=otypes)
-
-        tot_q = sum((it["qty"] for it in leg_items), Decimal("0"))
-        tot_not = sum((it["notional"] for it in leg_items), Decimal("0"))
-        avg_p = (tot_not / tot_q) if tot_q > 0 else Decimal("0")
-        g_fee = sum((it["fee_usd"] for it in leg_items), Decimal("0"))
-        m_not = sum((it["notional"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
-        t_not = sum((it["notional"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
-        m_fee = sum((it["fee_usd"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
-        t_fee = sum((it["fee_usd"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
-        s_reb = sum((it["settled_reb_usd"] for it in leg_items), Decimal("0"))
-        p_reb = sum((it["pending_reb_usd"] for it in leg_items), Decimal("0"))
-        m_reb = sum((it["settled_reb_usd"] + it["pending_reb_usd"] for it in leg_items if it["role"] == "maker"), Decimal("0"))
-        t_reb = sum((it["settled_reb_usd"] + it["pending_reb_usd"] for it in leg_items if it["role"] != "maker"), Decimal("0"))
-        bnb_q = sum((it["bnb_qty"] for it in leg_items), Decimal("0"))
-        bnb_saved = sum((it["bnb_saved_usd"] for it in leg_items), Decimal("0"))
-        assets_used = {str(it["fee_asset"]) for it in leg_items if it["fee_usd"] > 0}
-        f_asset = "BNB" if assets_used == {"BNB"} else ("MIXED" if "BNB" in assets_used else "USDT")
-
-        t_leg = (
-            max((float(it["ts_sec"]) for it in leg_items), default=0.0)
-            if is_exit
-            else min((float(it["ts_sec"]) for it in leg_items), default=0.0)
-        )
-        last_reb_s = max((int(it["reb_sec"]) for it in leg_items), default=0)
-        eff_reb = s_reb + p_reb
-        bps = (g_fee / tot_not * Decimal("10000")) if tot_not > 0 else Decimal("0")
-        reb_pct = (eff_reb / g_fee * Decimal("100")) if g_fee > 0 else Decimal("0")
-
-        if p_reb > 0 and s_reb > 0:
-            r_stat = "PARTIAL_PENDING"
-        elif p_reb > 0:
-            r_stat = "PENDING"
-        elif s_reb > 0:
-            r_stat = "SETTLED"
-        else:
-            r_stat = "NONE"
-
-        return {
-            "mode": mode_code,
-            "mode_zh": mode_zh,
-            "fill_count": len(leg_items),
-            "fee_known": all(it["currency_priced"] for it in leg_items),
-            "qty_base": f2(tot_q, 6),
-            "avg_price": f2(avg_p, 6),
-            "notional_usd": f2(tot_not, 2),
-            "maker_notional_usd": f2(m_not, 2),
-            "taker_notional_usd": f2(t_not, 2),
-            "time_sec": int(t_leg),
-            "time_bj": fmt_bj(t_leg, "%m-%d %H:%M:%S") if t_leg > 0 else "—",
-            "gross_fee_usd": float(g_fee),
-            "maker_fee_usd": float(m_fee),
-            "taker_fee_usd": float(t_fee),
-            "maker_rebate_usd": float(m_reb),
-            "taker_rebate_usd": float(t_reb),
-            "maker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] == "maker")),
-            "taker_settled_rebate_usd": float(sum(it["settled_reb_usd"] for it in leg_items if it["role"] != "maker")),
-            "fee_bps": f2(bps, 2),
-            "fee_asset": f_asset,
-            "bnb_fee_qty": float(bnb_q),
-            "bnb_discount_saved_usd": float(bnb_saved),
-            "settled_rebate_usd": float(s_reb),
-            "pending_rebate_usd": float(p_reb),
-            "net_fee_usd": float(g_fee - eff_reb),
-            "rebate_pct": f2(reb_pct, 2),
-            "rebate_status": r_stat,
-            "rebate_settled_bj": fmt_bj(last_reb_s, "%m-%d %H:%M") if last_reb_s > 0 else "",
-        }
-
     records: list[dict[str, Any]] = []
     used_record_keys: set[str] = set()
     total_bnb_burned_qty = Decimal("0")
     total_bnb_rebate_qty = Decimal("0")
     total_bnb_saved_usd = Decimal("0")
-
-    def _slice_entries(pool: list[dict[str, Any]], share: Decimal) -> list[dict[str, Any]]:
-        if share >= Decimal("1") - Decimal("1e-11"):
-            taken = list(pool)
-            pool.clear()
-            return taken
-        taken = []
-        for en in pool:
-            a_qty = en["qty"] * share
-            a_not = en["notional"] * share
-            a_rpnl = en["rpnl"] * share
-            a_fee = en["fee_usd"] * share
-            a_credit = en["fee_credit"] * share
-            a_bnb = en["bnb_qty"] * share
-            a_sav = en["bnb_saved_usd"] * share
-            a_sreb = en["settled_reb_usd"] * share
-            a_srebb = en["settled_reb_bnb"] * share
-            a_preb = en["pending_reb_usd"] * share
-
-            en["qty"] -= a_qty
-            en["notional"] -= a_not
-            en["rpnl"] -= a_rpnl
-            en["fee_usd"] -= a_fee
-            en["fee_credit"] -= a_credit
-            en["bnb_qty"] -= a_bnb
-            en["bnb_saved_usd"] -= a_sav
-            en["settled_reb_usd"] -= a_sreb
-            en["settled_reb_bnb"] -= a_srebb
-            en["pending_reb_usd"] -= a_preb
-
-            taken.append(
-                {
-                    **en,
-                    "qty": a_qty,
-                    "notional": a_not,
-                    "rpnl": a_rpnl,
-                    "fee_usd": a_fee,
-                    "fee_credit": a_credit,
-                    "bnb_qty": a_bnb,
-                    "bnb_saved_usd": a_sav,
-                    "settled_reb_usd": a_sreb,
-                    "settled_reb_bnb": a_srebb,
-                    "pending_reb_usd": a_preb,
-                }
-            )
-            en["bnb_counted"] = True
-        return taken
 
     def _emit_close_order(
         sym_u: str,

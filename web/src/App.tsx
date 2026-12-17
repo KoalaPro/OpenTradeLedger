@@ -8,8 +8,10 @@ import { TradeDrilldownDrawer } from './components/TradeDrilldownDrawer'
 import { I18nProvider } from './i18n'
 import { api, ApiError } from './lib/api'
 import { collectActiveWarnings } from './lib/format'
+import { useLedgerNavigation } from './lib/ledgerNavigation'
+import { readStoredOnboardingWarning, useOnboardingWarnings } from './lib/onboardingWarnings'
 import { useLedgerSession } from './lib/ledgerSession'
-import { refreshDashboard } from './lib/dashboardRefresh'
+import { refreshDashboard, withJournal, type SavedJournal } from './lib/dashboardRefresh'
 import { CurrencyProvider, DEFAULT_FX } from './lib/currency'
 import { attachVelvetRippleListener } from './lib/velvetRipple'
 import type {
@@ -20,7 +22,6 @@ import type {
   ExtensionSubTab,
   FxRatesPayload,
   Locale,
-  NavPage,
   UserSettings,
   VersionCheckPayload,
 } from './lib/types'
@@ -55,40 +56,6 @@ const DEFAULT_SETTINGS: UserSettings = {
 
 const DISPLAY_SETTINGS = new Set(['theme', 'polarity', 'display_currency', 'locale', 'privacy_mode'])
 
-const VALID_PAGES: NavPage[] = ['overview', 'trades', 'analytics', 'fees', 'extensions', 'settings']
-
-function enabledExtensionTabs(modules: UserSettings['modules']): ExtensionSubTab[] {
-  const tabs: ExtensionSubTab[] = []
-  if (modules.copy_watcher !== false) tabs.push('watcher')
-  if (modules.copy_trading) tabs.push('copy')
-  if (modules.stocks) tabs.push('stock')
-  return tabs
-}
-
-function parseHashRoute(
-  hash: string,
-  enabledTabs: ExtensionSubTab[],
-): { page: NavPage; extTab?: ExtensionSubTab; redirectToOverview?: boolean } {
-  const cleaned = hash.replace(/^#\/?/, '').trim()
-  if (!cleaned) return { page: 'overview' }
-  const [seg0, ...rest] = cleaned.replace(/\/+$/, '').split('/')
-  const matched = VALID_PAGES.find(p => p === seg0)
-  if (!matched) return { page: 'overview' }
-  if (matched === 'extensions') {
-    const requestedTab = rest.join('/')
-    const extTab = requestedTab ? enabledTabs.find(tab => tab === requestedTab) : enabledTabs[0]
-    return extTab ? { page: matched, extTab } : { page: 'overview', redirectToOverview: true }
-  }
-  return { page: matched }
-}
-
-function buildHashRoute(page: NavPage, extTab?: ExtensionSubTab): string {
-  if (page === 'extensions' && extTab) {
-    return `#/extensions/${extTab}`
-  }
-  return `#/${page}`
-}
-
 function normVenue(v?: string): string {
   return !v || v.toUpperCase() === 'ALL' ? 'ALL' : v.toLowerCase()
 }
@@ -97,58 +64,7 @@ function normSymbol(s?: string): string {
   return !s || s.toUpperCase() === 'ALL' ? 'ALL' : s.toUpperCase()
 }
 
-const ONBOARDING_WARNING_STORAGE_KEY = 'otl_onboarding_warning_v1'
-
-type OnboardingFailedSubaccount = {
-  address: string
-  name: string
-  error?: string
-  error_zh?: string
-}
-
-function readStoredOnboardingWarning(): OnboardingFailedSubaccount[] {
-  try {
-    const local = window.localStorage
-    const legacy = window.sessionStorage?.getItem(ONBOARDING_WARNING_STORAGE_KEY)
-    const stored = local?.getItem(ONBOARDING_WARNING_STORAGE_KEY)
-    if (legacy && local) {
-      if (!stored) local.setItem(ONBOARDING_WARNING_STORAGE_KEY, legacy)
-      window.sessionStorage.removeItem(ONBOARDING_WARNING_STORAGE_KEY)
-    }
-    const raw = stored || legacy
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is OnboardingFailedSubaccount =>
-        Boolean(
-          item &&
-            typeof item === 'object' &&
-            typeof item.address === 'string' &&
-            typeof item.name === 'string',
-        ),
-    )
-  } catch {
-    return []
-  }
-}
-
-function writeStoredOnboardingWarning(items: OnboardingFailedSubaccount[]): void {
-  try {
-    const storage = window.localStorage ?? window.sessionStorage
-    if (items.length > 0) {
-      storage.setItem(ONBOARDING_WARNING_STORAGE_KEY, JSON.stringify(items))
-    } else {
-      storage.removeItem(ONBOARDING_WARNING_STORAGE_KEY)
-      window.sessionStorage?.removeItem(ONBOARDING_WARNING_STORAGE_KEY)
-    }
-  } catch {
-    /* Storage may be unavailable in restricted environments. */
-  }
-}
-
 export default function App() {
-  const [hash, setHash] = useState(() => typeof window !== 'undefined' ? window.location.hash : '')
   const [settings, setSettings] = useState<UserSettings>(() => {
     try {
       const savedLocale = window.localStorage.getItem('otl.locale')
@@ -165,8 +81,6 @@ export default function App() {
     } catch { /* Device storage can be unavailable in private browsing. */ }
     return DEFAULT_SETTINGS
   })
-  const enabledTabs = enabledExtensionTabs(settings.modules)
-  const { page, extTab, redirectToOverview } = parseHashRoute(hash, enabledTabs)
   const [passwordReceipt, setPasswordReceipt] = useState('')
   const clearPasswordReceipt = useCallback(() => setPasswordReceipt(''), [])
   const [privacyMode, setPrivacyMode] = useState(true)
@@ -186,6 +100,7 @@ export default function App() {
   const [venueFilter, setVenueFilter] = useState('ALL')
   const [symbolFilter, setSymbolFilter] = useState('ALL')
   const [data, setData] = useState<DashboardData | null>(null)
+  const { page, extTab, enabledTabs, navigateTo } = useLedgerNavigation(settings.modules, data)
   const [appliedScope, setAppliedScope] = useState<{
     rangeKey: string
     venueFilter: string
@@ -193,22 +108,7 @@ export default function App() {
   } | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [bootstrapLoading, setBootstrapLoading] = useState(false)
-  const [onboardingWarning, setOnboardingWarningState] = useState<OnboardingFailedSubaccount[]>(
-    () => (typeof window !== 'undefined' ? readStoredOnboardingWarning() : []),
-  )
-  const updateOnboardingWarning = useCallback((next: OnboardingFailedSubaccount[]) => {
-    setOnboardingWarningState(next)
-    writeStoredOnboardingWarning(next)
-  }, [])
-  useEffect(() => {
-    const syncWarning = (event: StorageEvent) => {
-      if (event.key === ONBOARDING_WARNING_STORAGE_KEY || event.key === null) {
-        setOnboardingWarningState(readStoredOnboardingWarning())
-      }
-    }
-    window.addEventListener('storage', syncWarning)
-    return () => window.removeEventListener('storage', syncWarning)
-  }, [])
+  const { onboardingWarning, updateOnboardingWarning } = useOnboardingWarnings()
   const authGateLocaleRef = useRef<Locale | null>(null)
   const [adapters, setAdapters] = useState<ExchangeAdapterInfo[]>([])
   const [exchangeErrorCount, setExchangeErrorCount] = useState(0)
@@ -256,26 +156,6 @@ export default function App() {
 
   const handlePossibleAuthError = useCallback((err: unknown): boolean =>
     err instanceof ApiError && err.status === 401 && err.authRequired, [])
-
-  useEffect(() => {
-    const onHashChange = () => setHash(window.location.hash)
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
-
-  const navigateTo = useCallback(
-    (nextPage: NavPage, nextExtTab?: ExtensionSubTab) => {
-      const targetHash = buildHashRoute(nextPage, nextExtTab)
-      setHash(targetHash)
-      if (typeof window !== 'undefined') {
-        if (window.location.hash !== targetHash) {
-          window.location.hash = targetHash
-        }
-        if (window.scrollY) window.scrollTo(0, 0)
-      }
-    },
-    [],
-  )
 
   const goToSettings = useCallback(() => navigateTo('settings'), [navigateTo])
   const changeExtension = useCallback((tab: ExtensionSubTab) => navigateTo('extensions', tab), [navigateTo])
@@ -342,31 +222,34 @@ export default function App() {
     if (isAuthLocked || page !== 'settings') clearPasswordReceipt()
   }, [isAuthLocked, page, clearPasswordReceipt])
 
-  const loadDashboardOnly = useCallback(async () => {
+  const loadDashboardOnly = useCallback(async (saved?: SavedJournal) => {
     if (!allowed.current) return false
+    const epoch = ledgerEpoch.current
     const id = ++dashboardRequest.current
     const query = { ...currentQuery.current }
-    setDashboardLoading(true)
-    setDashboardError('')
+    // Recheck a saved journal silently so editing can continue uninterrupted.
+    if (!saved) {
+      setDashboardLoading(true)
+      setDashboardError('')
+    }
     try {
       const dash = await api.getDashboard(query.rangeKey, query.effVenue, query.effSymbol)
-      if (id !== dashboardRequest.current) return false
-      setData(prev => refreshDashboard(prev, dash))
+      if (epoch !== ledgerEpoch.current || id !== dashboardRequest.current || !allowed.current) return false
+      const next = saved ? withJournal(dash, saved, true) : dash
+      setData(prev => refreshDashboard(prev, next))
       setAppliedScope({
         rangeKey: dash.range_key || query.rangeKey,
         venueFilter: normVenue(dash.venue_filter ?? query.effVenue),
         symbolFilter: normSymbol(dash.symbol_filter ?? query.effSymbol),
       })
-      setDashboardError('')
+      if (!saved) setDashboardError('')
       return true
     } catch (e) {
-      if (id !== dashboardRequest.current || handlePossibleAuthError(e)) return false
+      if (id !== dashboardRequest.current || handlePossibleAuthError(e) || saved) return false
       setDashboardError(e instanceof Error ? e.message : 'Failed to load data')
       return false
     } finally {
-      if (id === dashboardRequest.current) {
-        setDashboardLoading(false)
-      }
+      if (id === dashboardRequest.current) setDashboardLoading(false)
     }
   }, [allowed, handlePossibleAuthError])
 
@@ -551,61 +434,13 @@ export default function App() {
   }
 
   const handleSaveJournal = useCallback(async (tradeId: string, tags: string[], note: string) => {
-    const nextTags = [...tags]
-    try {
-      await api.saveJournal(tradeId, tags, note, data?.demo_mode)
-    } catch (e) {
-      handlePossibleAuthError(e)
-      throw e
-    }
-    setData(prev =>
-      prev
-        ? {
-            ...prev,
-            trades: prev.trades.map(tr =>
-              tr.trade_id === tradeId ? { ...tr, tags: nextTags, note } : tr,
-            ),
-          }
-        : prev,
-    )
-    if (!allowed.current) return
+    const saved = { tradeId, tags: [...tags], note }
     const epoch = ledgerEpoch.current
-    const id = ++dashboardRequest.current
-    const query = { ...currentQuery.current }
-    void api
-      .getDashboard(query.rangeKey, query.effVenue, query.effSymbol)
-      .then(dash => {
-        if (epoch !== ledgerEpoch.current || id !== dashboardRequest.current || !allowed.current) return
-        setData(
-          dash.trades.some(tr => tr.trade_id === tradeId)
-            ? {
-                ...dash,
-                trades: dash.trades.map(tr =>
-                  tr.trade_id === tradeId &&
-                  !tr.note &&
-                  (!tr.tags || tr.tags.length === 0) &&
-                  (note || nextTags.length > 0)
-                    ? { ...tr, tags: nextTags, note }
-                    : tr,
-                ),
-              }
-            : dash,
-        )
-        setAppliedScope({
-          rangeKey: dash.range_key || query.rangeKey,
-          venueFilter: normVenue(dash.venue_filter ?? query.effVenue),
-          symbolFilter: normSymbol(dash.symbol_filter ?? query.effSymbol),
-        })
-      })
-      .catch(e => {
-        handlePossibleAuthError(e)
-      })
-      .finally(() => {
-        if (id === dashboardRequest.current) {
-          setDashboardLoading(false)
-        }
-      })
-  }, [allowed, data?.demo_mode, handlePossibleAuthError])
+    await api.saveJournal(tradeId, tags, note, data?.demo_mode)
+    if (epoch !== ledgerEpoch.current || !allowed.current) return
+    setData(prev => prev && withJournal(prev, saved))
+    void loadDashboardOnly(saved)
+  }, [allowed, data?.demo_mode, loadDashboardOnly])
 
   const handleGenerateAi = useCallback(async (mode: 'auto' | 'ai' | 'local_rules' = 'auto') => {
     const epoch = ledgerEpoch.current
@@ -638,12 +473,6 @@ export default function App() {
     setSymbolFilter(symbol)
     navigateTo('trades')
   }
-
-  useEffect(() => {
-    if (!data || !redirectToOverview || window.location.hash !== hash) return
-    window.history.replaceState(window.history.state, '', '#/overview')
-    setHash('#/overview')
-  }, [data, hash, redirectToOverview])
 
   useLayoutEffect(() => {
     setDrilldown(null)

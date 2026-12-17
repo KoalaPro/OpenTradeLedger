@@ -113,6 +113,79 @@ export const AnalyticsPage = memo(function AnalyticsPage({
     }
   }
 
+  const goalEnabled = Boolean(data.goal?.enabled)
+  const goalForm = onUpdateSettings && editingGoal && (
+    <div data-testid="analytics-goal-form" className={`${goalEnabled ? 'pt-3.5' : 'pt-3'} space-y-2 overflow-visible`}>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <input
+          type="text"
+          value={goalLabel}
+          onChange={e => setGoalLabel(e.target.value)}
+          placeholder={locale === 'en'
+              ? goalEnabled ? 'Goal name (e.g. 2026 Equity Target)' : 'Goal name (e.g. Milestone 50k)'
+              : '目标名称（如：阶段净值目标）'}
+          className="otl-input flex-1 min-w-[160px]"
+        />
+        <div className="relative inline-flex items-center">
+          <input
+            type="number"
+            data-testid="analytics-goal-amount-input"
+            aria-label={locale === 'en' ? 'Target Equity (Fixed in USDT)' : '目标净值 (固定以 USDT 计价)'}
+            value={goalAmount}
+            onChange={e => {
+              setGoalAmount(e.target.value)
+              if (goalError) setGoalError('')
+            }}
+            placeholder={t('set_goal_target')}
+            className="otl-input w-48 pr-14 sensitive"
+          />
+          <span className="pointer-events-none absolute right-3 text-[11.5px] font-semibold text-[var(--fg-3)]">
+            USDT
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="analytics-save-goal-btn"
+          disabled={savingGoal}
+          onClick={() => void handleSaveGoal()}
+          className="otl-btn otl-btn-primary h-[34px]"
+        >
+          {t('save_config')}
+        </button>
+        {goalEnabled ? (
+          <button
+            type="button"
+            disabled={savingGoal}
+            onClick={() => void handleDisableGoal()}
+            className="otl-btn h-[34px] text-[var(--fg-2)]"
+          >
+            {locale === 'en' ? 'Hide Goal' : '关闭进度条'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setGoalError('')
+              setEditingGoal(false)
+            }}
+            className="otl-btn h-[34px]"
+          >
+            {t('cancel')}
+          </button>
+        )}
+      </div>
+      {goalError && (
+        <div
+          role="alert"
+          data-testid="analytics-goal-error"
+          className="otl-status-err px-3 py-1.5 rounded-md text-[12px] font-medium"
+        >
+          {goalError}
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <div data-testid="analytics-page" className="otl-stagger">
       {/* Compact Single-Row Custom Equity Goal Strip or Inline Setup Trigger */}
@@ -170,62 +243,7 @@ export const AnalyticsPage = memo(function AnalyticsPage({
             </div>
           </div>
 
-          {onUpdateSettings && editingGoal && (
-            <div data-testid="analytics-goal-form" className="pt-3.5 space-y-2 overflow-visible">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <input
-                  type="text"
-                  value={goalLabel}
-                  onChange={e => setGoalLabel(e.target.value)}
-                  placeholder={locale === 'en' ? 'Goal name (e.g. 2026 Equity Target)' : '目标名称（如：阶段净值目标）'}
-                  className="otl-input flex-1 min-w-[160px]"
-                />
-                <div className="relative inline-flex items-center">
-                  <input
-                    type="number"
-                    data-testid="analytics-goal-amount-input"
-                    aria-label={locale === 'en' ? 'Target Equity (Fixed in USDT)' : '目标净值 (固定以 USDT 计价)'}
-                    value={goalAmount}
-                    onChange={e => {
-                      setGoalAmount(e.target.value)
-                      if (goalError) setGoalError('')
-                    }}
-                    placeholder={t('set_goal_target')}
-                    className="otl-input w-48 pr-14 sensitive"
-                  />
-                  <span className="pointer-events-none absolute right-3 text-[11.5px] font-semibold text-[var(--fg-3)]">
-                    USDT
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="analytics-save-goal-btn"
-                  disabled={savingGoal}
-                  onClick={() => void handleSaveGoal()}
-                  className="otl-btn otl-btn-primary h-[34px]"
-                >
-                  {t('save_config')}
-                </button>
-                <button
-                  type="button"
-                  disabled={savingGoal}
-                  onClick={() => void handleDisableGoal()}
-                  className="otl-btn h-[34px] text-[var(--fg-2)]"
-                >
-                  {locale === 'en' ? 'Hide Goal' : '关闭进度条'}
-                </button>
-              </div>
-              {goalError && (
-                <div
-                  role="alert"
-                  data-testid="analytics-goal-error"
-                  className="otl-status-err px-3 py-1.5 rounded-md text-[12px] font-medium"
-                >
-                  {goalError}
-                </div>
-              )}
-            </div>
-          )}
+          {goalForm}
         </section>
       ) : (
         onUpdateSettings && (
@@ -243,64 +261,7 @@ export const AnalyticsPage = memo(function AnalyticsPage({
                 {locale === 'en' ? 'Set Custom Equity Goal' : '设置自定义净值目标'}
               </button>
             </div>
-            {editingGoal && (
-              <div data-testid="analytics-goal-form" className="pt-3 space-y-2 overflow-visible">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <input
-                    type="text"
-                    value={goalLabel}
-                    onChange={e => setGoalLabel(e.target.value)}
-                    placeholder={locale === 'en' ? 'Goal name (e.g. Milestone 50k)' : '目标名称（如：阶段净值目标）'}
-                    className="otl-input flex-1 min-w-[160px]"
-                  />
-                  <div className="relative inline-flex items-center">
-                    <input
-                      type="number"
-                      data-testid="analytics-goal-amount-input"
-                      aria-label={locale === 'en' ? 'Target Equity (Fixed in USDT)' : '目标净值 (固定以 USDT 计价)'}
-                      value={goalAmount}
-                      onChange={e => {
-                        setGoalAmount(e.target.value)
-                        if (goalError) setGoalError('')
-                      }}
-                      placeholder={t('set_goal_target')}
-                      className="otl-input w-48 pr-14 sensitive"
-                    />
-                    <span className="pointer-events-none absolute right-3 text-[11.5px] font-semibold text-[var(--fg-3)]">
-                      USDT
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="analytics-save-goal-btn"
-                    disabled={savingGoal}
-                    onClick={() => void handleSaveGoal()}
-                    className="otl-btn otl-btn-primary h-[34px]"
-                  >
-                    {t('save_config')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGoalError('')
-                      setEditingGoal(false)
-                    }}
-                    className="otl-btn h-[34px]"
-                  >
-                    {t('cancel')}
-                  </button>
-                </div>
-                {goalError && (
-                  <div
-                    role="alert"
-                    data-testid="analytics-goal-error"
-                    className="otl-status-err px-3 py-1.5 rounded-md text-[12px] font-medium"
-                  >
-                    {goalError}
-                  </div>
-                )}
-              </div>
-            )}
+            {goalForm}
           </div>
         )
       )}

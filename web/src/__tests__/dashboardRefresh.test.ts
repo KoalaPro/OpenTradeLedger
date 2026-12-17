@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { refreshDashboard } from '../lib/dashboardRefresh'
+import { refreshDashboard, withJournal } from '../lib/dashboardRefresh'
 import type { DashboardData } from '../lib/types'
 
 function sample() {
@@ -43,4 +43,17 @@ it('preserves order, new rows, nested corrections, removals and notes', () => {
   edited.trades.pop()
   expect(refreshDashboard(prev, edited)).toStrictEqual(edited)
   expect(refreshDashboard(edited, prev)).toStrictEqual(prev)
+})
+
+it('keeps a saved draft over an empty refresh and accepts a populated response', () => {
+  const saved = { tradeId: 'first', tags: ['new'], note: 'edited' }
+  const server = sample()
+  const optimistic = withJournal(server, saved)
+  expect(optimistic.trades[0]).toMatchObject({ note: saved.note, tags: saved.tags })
+  expect(optimistic.trades[1]).toBe(server.trades[1])
+  expect(withJournal(server, saved, true)).toStrictEqual(server)
+  const empty = withJournal(server, { ...saved, tags: [], note: '' })
+  expect(empty.trades[0].note).toBe('')
+  expect(withJournal(empty, saved, true)).toStrictEqual(optimistic)
+  expect(server.trades[0].note).toBe('entry')
 })

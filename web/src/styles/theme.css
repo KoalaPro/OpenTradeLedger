@@ -1106,10 +1106,6 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   animation: otlSwapPrev 220ms var(--ease-spring) backwards;
 }
 
-.otl-backdrop-in {
-  animation: otlBackdropIn 220ms ease-out both;
-}
-
 /* Two-Way CSS Grid Height Disclosure (AnimatedCollapse: 0fr <-> 1fr) */
 .otl-collapse-grid {
   display: grid;
@@ -1493,7 +1489,6 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   .otl-panel-swap,
   .otl-swap-next,
   .otl-swap-prev,
-  .otl-backdrop-in,
   .otl-shake,
   .otl-ceremony-logo,
   .otl-ceremony-shimmer,
@@ -1547,8 +1542,7 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
 }
 .otl-position-lifecycle > header,
 .otl-position-heading,
-.otl-position-heading > div,
-.otl-position-fees > summary {
+.otl-position-heading > div {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

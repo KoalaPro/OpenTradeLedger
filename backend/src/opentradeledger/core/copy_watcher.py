@@ -15,8 +15,6 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import logging
 import math
 import random
@@ -28,11 +26,15 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from opentradeledger.config import AlertKind, NotificationPolicy, NotificationSettings, UserPreferences
+from opentradeledger.config import NotificationSettings, UserPreferences
+from opentradeledger.core.copy_watcher_alerts import (
+    ORDER_HISTORY_WINDOW_MS, build_close_cursor, fmt_bj_ms, order_group, position_messages, receipt_key, trade_kind,
+)
+from opentradeledger.core.copy_watcher_demo import build_demo_copy_watcher_status
 from opentradeledger.core.copy_watcher_closes import close_summary, positions_with_leverage_estimates
 from opentradeledger.core.lead_performance import PerformanceCache
 from opentradeledger.core.network_errors import HTTP_CLIENT_ERRORS
-from opentradeledger.core.notifier import bark_configured, bark_destination, bark_number, dispatch_notification, with_order_details
+from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError
 
 if TYPE_CHECKING:
@@ -59,10 +61,8 @@ _BINANCE_PAGE = r"(?i:https://(?:www\.)?binance\.com)/(?:[a-zA-Z]{2}(?:-[a-zA-Z]
 _SHARE_URL_RE = re.compile(_BINANCE_PAGE + r"qr/dplk[a-zA-Z0-9]+/?")
 _LEAD_URL_RE = re.compile(_BINANCE_PAGE + r"copy-trading/lead-details/([0-9]{15,22})/?")
 _PASTED_URL_RE = re.compile(r"https?://[^\s<>\[\]()\u3000-\u9fff，；（）]+", re.IGNORECASE)
-_BJ_TZ = timezone(timedelta(hours=8))
 
 WATCHER_META_KEY = "copy_watcher_state_v1"
-ORDER_HISTORY_WINDOW_MS = 14 * 86_400_000
 _HISTORY_POST_MIN_INTERVAL_SEC = 2.6
 _HISTORY_BUSY_BACKOFF_SECS = (2.8, 4.5, 6.5)
 
@@ -203,11 +203,6 @@ def _legacy_order_keys(orders: Sequence[LeadOrderRecord]) -> dict[str, LeadOrder
     return result
 
 
-def _order_group(order: LeadOrderRecord) -> str:
-    # Public order time has millisecond precision. A bucket may contain several genuine orders.
-    return f"{order.order_time_ms}:{order.symbol}:{order.side}:{order.position_side}:{order.order_type}"
-
-
 def _order_signature(order: LeadOrderRecord) -> list[float]:
     return [order.executed_qty, order.avg_price, order.realized_pnl]
 
@@ -268,7 +263,7 @@ def _advance_cursor(
         for batch in (previous, orders):
             for key, order in _legacy_order_keys(batch).items():
                 if key in legacy:
-                    buckets.setdefault(_order_group(order), []).append([order.order_id, _order_signature(order)])
+                    buckets.setdefault(order_group(order), []).append([order.order_id, _order_signature(order)])
                     del legacy[key]
 
     # Very old entries missing from the saved 15-row snapshot may have only an opaque hash and time.
@@ -284,7 +279,7 @@ def _advance_cursor(
             continue
         if order.order_id:
             ids_seen.add(identity)
-        by_group[_order_group(order)].append(order)
+        by_group[order_group(order)].append(order)
 
     known_ids = {(group.split(":")[1], record_id)
                  for group, rows in buckets.items() for record_id, _ in rows if record_id}
@@ -338,12 +333,6 @@ def _watch_target_inputs(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _fmt_bj_ms(ts_ms: int) -> str:
-    if ts_ms <= 0:
-        return "-"
-    return datetime.fromtimestamp(ts_ms / 1000.0, tz=_BJ_TZ).strftime("%m-%d %H:%M:%S")
-
-
 def _classify_order_action(side: str, position_side: str) -> tuple[str, str]:
     s = (side or "").upper()
     ps = (position_side or "").upper()
@@ -352,15 +341,6 @@ def _classify_order_action(side: str, position_side: str) -> tuple[str, str]:
     if ps == "SHORT":
         return ("开空", "Open Short") if s == "SELL" else ("平空", "Close Short")
     return ("买入", "Buy") if s == "BUY" else ("卖出", "Sell")
-
-
-def _public_fill_line(at_ms: int, qty: float, price: float | None, pnl: float | None = None) -> str:
-    parts = [f"{_fmt_bj_ms(at_ms)}.{at_ms % 1000:03}", f"数量 {bark_number(qty)}"]
-    if price is not None:
-        parts.append(f"均价 {bark_number(price)}")
-    if pnl is not None:
-        parts.append(f"已实现 {bark_number(pnl)} U")
-    return " · ".join(parts)
 
 
 class PublicCopyWatcherClient:
@@ -732,7 +712,7 @@ class PublicCopyWatcherClient:
             parsed_orders.append(
                 LeadOrderRecord(
                     order_time_ms=ts_ms,
-                    time_bj=_fmt_bj_ms(ts_ms),
+                    time_bj=fmt_bj_ms(ts_ms),
                     symbol=sym,
                     side=side,
                     position_side=pside,
@@ -853,8 +833,8 @@ class PublicCopyWatcherClient:
                     unrealized_pnl_usd=round(upnl, 8),
                     unrealized_roi_pct=round(uroi, 2),
                     opened_at_ms=int(opened_ms),
-                    opened_at_bj=_fmt_bj_ms(int(opened_ms)),
-                    last_action_bj=_fmt_bj_ms(int(last_ms)),
+                    opened_at_bj=fmt_bj_ms(int(opened_ms)),
+                    last_action_bj=fmt_bj_ms(int(last_ms)),
                 )
             )
 
@@ -908,162 +888,6 @@ def humanize_watcher_error(exc: Exception) -> tuple[str, str]:
             f"未找到该币安公开带单组合（可能链接有误或交易员已关闭公开带单）：{raw}",
         )
     return raw, f"盯盘查询异常：{raw}"
-
-
-def build_demo_copy_watcher_status(
-    *,
-    interval_sec: int = 10,
-    trade_poll_sec: int = 30,
-    cooldown_sec: int = 180,
-    has_bark: bool = False,
-) -> dict[str, Any]:
-    """Sanitized demonstration radar payload for Demo Mode (zero personal IDs)."""
-    now_ms = int(time.time() * 1000)
-    demo_id_1 = "3900000000000000101"
-    demo_id_2 = "3900000000000000202"
-    return {
-        "demo_mode": True,
-        "watcher_running": True,
-        "interval_sec": int(interval_sec),
-        "trade_poll_sec": int(trade_poll_sec),
-        "cooldown_sec": int(cooldown_sec),
-        "updated_at_ms": now_ms,
-        "last_error": "",
-        "last_error_zh": "",
-        "open_slot_count": 2,
-        "channels": {"bark": has_bark},
-        "configured_targets": [demo_id_1, demo_id_2],
-        "items": [
-            {
-                "portfolio_id": demo_id_1,
-                "close_summary": {"pnl_usd": 642.5, "positions": [{
-                    "id": "demo-close", "symbol": "SOLUSDT", "side": "LONG", "closed_at_ms": now_ms - 5400_000,
-                    "qty": 120, "avg_close_price": 244.8, "pnl_usd": 642.5, "orders_complete": True,
-                    "orders": [{"at_ms": now_ms - 5400_000, "qty": 120, "price": 244.8, "pnl_usd": 642.5}],
-                }]},
-                "venue": "binance",
-                "nickname": "ApexTrend · 趋势量化 (演示)",
-                "status": "ACTIVE",
-                "portfolio_type": "PUBLIC",
-                "enabled": True,
-                "slot_alert": True,
-                "trade_alert": True,
-                "current_copy_count": 398,
-                "max_copy_count": 400,
-                "available_slots": 2,
-                "has_open_slot": True,
-                "min_copy_usd": 100.0,
-                "aum_usd": 850000.0,
-                "copier_assets_usd": 725000.0,
-                "lead_margin_balance_usd": 125000.0,
-                "public_position_leverages": [{"symbol": "BTCUSDT", "position_side": "LONG", "leverage": 5}],
-                "profit_sharing_rate": "10",
-                "lead_url": f"https://www.binance.com/zh-CN/copy-trading/lead-details/{demo_id_1}",
-                "app_deeplink": "",
-                "last_alert_ms": now_ms - 45_000,
-                "inferred_positions": [
-                    {
-                        "symbol": "BTCUSDT",
-                        "position_side": "LONG",
-                        "side_zh": "多",
-                        "qty": 1.25,
-                        "avg_entry_price": 91420.0,
-                        "notional_usd": 114275.0,
-                        "mark_price": 92860.0,
-                        "unrealized_pnl_usd": 1800.0,
-                        "unrealized_roi_pct": 1.58,
-                        "opened_at_bj": "11-24 20:15:08",
-                        "last_action_bj": "11-24 22:40:12",
-                    },
-                    {
-                        "symbol": "ETHUSDT",
-                        "position_side": "SHORT",
-                        "side_zh": "空",
-                        "qty": 18.0,
-                        "avg_entry_price": 3390.5,
-                        "notional_usd": 61029.0,
-                        "mark_price": 3348.0,
-                        "unrealized_pnl_usd": 765.0,
-                        "unrealized_roi_pct": 1.25,
-                        "opened_at_bj": "11-24 21:05:44",
-                        "last_action_bj": "11-24 21:05:44",
-                    },
-                ],
-                "recent_orders": [
-                    {
-                        "order_time_ms": now_ms - 1800_000,
-                        "time_bj": "11-24 22:40:12",
-                        "symbol": "BTCUSDT",
-                        "side": "BUY",
-                        "position_side": "LONG",
-                        "action_zh": "开多",
-                        "action_en": "Open Long",
-                        "order_type": "LIMIT",
-                        "executed_qty": 0.45,
-                        "avg_price": 91680.0,
-                        "realized_pnl": 0.0,
-                    },
-                    {
-                        "order_time_ms": now_ms - 5400_000,
-                        "time_bj": "11-24 21:10:30",
-                        "symbol": "SOLUSDT",
-                        "side": "SELL",
-                        "position_side": "LONG",
-                        "action_zh": "平多",
-                        "action_en": "Close Long",
-                        "order_type": "MARKET",
-                        "executed_qty": 120.0,
-                        "avg_price": 244.8,
-                        "realized_pnl": 642.5,
-                    },
-                ],
-            },
-            {
-                "portfolio_id": demo_id_2,
-                "close_summary": {"pnl_usd": 418.2, "positions": [{
-                    "id": "demo-close", "symbol": "ETHUSDT", "side": "LONG", "closed_at_ms": now_ms - 7200_000,
-                    "qty": 15, "avg_close_price": 3385, "pnl_usd": 418.2, "orders_complete": True,
-                    "orders": [{"at_ms": now_ms - 7200_000, "qty": 15, "price": 3385, "pnl_usd": 418.2}],
-                }]},
-                "venue": "binance",
-                "nickname": "SteadyAlpha · 稳健波段 (演示)",
-                "status": "ACTIVE",
-                "portfolio_type": "PUBLIC",
-                "enabled": True,
-                "slot_alert": True,
-                "trade_alert": False,
-                "current_copy_count": 500,
-                "max_copy_count": 500,
-                "available_slots": 0,
-                "has_open_slot": False,
-                "min_copy_usd": 200.0,
-                "aum_usd": 320000.0,
-                "copier_assets_usd": 272000.0,
-                "lead_margin_balance_usd": 48000.0,
-                "public_position_leverages": [],
-                "profit_sharing_rate": "15",
-                "lead_url": f"https://www.binance.com/zh-CN/copy-trading/lead-details/{demo_id_2}",
-                "app_deeplink": "",
-                "last_alert_ms": 0,
-                "inferred_positions": [],
-                "recent_orders": [
-                    {
-                        "order_time_ms": now_ms - 7200_000,
-                        "time_bj": "11-24 19:52:05",
-                        "symbol": "ETHUSDT",
-                        "side": "SELL",
-                        "position_side": "LONG",
-                        "action_zh": "平多",
-                        "action_en": "Close Long",
-                        "order_type": "LIMIT",
-                        "executed_qty": 15.0,
-                        "avg_price": 3385.0,
-                        "realized_pnl": 418.2,
-                    }
-                ],
-            },
-        ],
-    }
 
 
 class CopyWatcherService:
@@ -1385,7 +1209,7 @@ class CopyWatcherService:
 
                 snap_dict = self._snapshot(snap, act, snapshots.get(pid, {}), now_ms, history_error=history_error)
                 if "close_alerts" not in snap_dict:
-                    snap_dict["close_alerts"] = self._close_cursor(previous, initial["watermarks"].get(pid, {}), now_ms)
+                    snap_dict["close_alerts"] = build_close_cursor(previous, initial["watermarks"].get(pid, {}), now_ms)
                 snapshots[pid] = snap_dict
                 added_rows.append(snap_dict)
 
@@ -1453,7 +1277,7 @@ class CopyWatcherService:
                 if (enabled is True and not t.get("enabled", True)) or (trade_alert is True and not t.get("trade_alert", True)):
                     resumed = int(time.time() * 1000)
                     state["watermarks"][pid] = {"floor_ms": resumed, "seen": {}}
-                    previous["close_alerts"] = self._close_cursor({}, {}, resumed)
+                    previous["close_alerts"] = build_close_cursor({}, {}, resumed)
                 if enabled is not None:
                     t["enabled"] = bool(enabled)
                 if slot_alert is not None:
@@ -1527,182 +1351,6 @@ class CopyWatcherService:
         return row
 
     @staticmethod
-    def _trade_kind(action: str) -> AlertKind:
-        if action in ("开多", "开空"):
-            return "watch_open"
-        if action.startswith("首次减仓") or action in ("平多", "平空"):
-            return "watch_reduce"
-        if action.endswith("全部平仓"):
-            return "watch_close"
-        return "watch_one_way"
-
-    @staticmethod
-    def _trade_messages(
-        snap: PortfolioSlotSnapshot, act: LeadTradeActivity, fresh: Sequence[tuple[LeadOrderRecord, str]], policy: NotificationPolicy
-    ) -> list[dict]:
-        groups: dict[tuple[str, str, str], list[tuple[LeadOrderRecord, str]]] = {}
-        for order, event_key in fresh:
-            if not policy.allows(CopyWatcherService._trade_kind(order.action_zh), at_ms=order.order_time_ms):
-                continue
-            groups.setdefault((order.symbol, order.position_side, order.action_zh), []).append((order, event_key))
-        positions = {(p.symbol, p.position_side): p for p in act.inferred_positions}
-        messages = []
-        for (symbol, side, action), events in groups.items():
-            legs = sorted((order for order, _ in events), key=lambda o: o.order_time_ms)
-            collapse_key = json.dumps(["copy-trade", snap.portfolio_id, sorted(key for _, key in events)])
-            bark_id = hashlib.sha256(collapse_key.encode()).hexdigest()
-            qty = sum(Decimal(str(o.executed_qty)) for o in legs)
-            avg = sum(o.executed_qty * o.avg_price for o in legs) / float(qty)
-            pnl = sum(o.realized_pnl for o in legs)
-            parts = [
-                f"({len(legs)}笔合并) " if len(legs) > 1 else "",
-                f"数量 {qty:f} 均价 {bark_number(avg)}",
-            ]
-            is_exit = CopyWatcherService._trade_kind(action) == "watch_reduce"
-            if (is_exit or pnl) and all(o.pnl_disclosed for o in legs):
-                parts.append(f"｜已实现 {bark_number(pnl)} U")
-            position = positions.get((symbol, side))
-            if position:
-                parts.append(
-                    f"｜在途{position.side_zh} {position.qty:g} 推算均价 {bark_number(position.avg_entry_price)}"
-                )
-            elif side in ("LONG", "SHORT"):
-                parts.append(f"｜未推算到在途{'多' if side == 'LONG' else '空'}仓")
-            parts.append(f" (北京时间 {legs[-1].time_bj}.{legs[-1].order_time_ms % 1000:03})")
-            body = "".join(parts)
-            if len(legs) > 1:
-                lines = (_public_fill_line(o.order_time_ms, o.executed_qty, o.avg_price,
-                                           o.realized_pnl if is_exit and o.pnl_disclosed else None) for o in reversed(legs))
-                body = with_order_details(body, lines, len(legs))
-            messages.append(
-                {
-                    "category": CopyWatcherService._trade_kind(action),
-                    "title": f"📊 {snap.nickname} {symbol} {action}",
-                    "body": body,
-                    "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
-                }
-            )
-        return messages
-
-    @staticmethod
-    def _receipt_key(pos: dict) -> str:
-        # Fallback IDs in older snapshots include the mutable settlement time.
-        identity = str(pos["id"])
-        prefix, sep, rest = identity.partition(":")
-        opened = rest.partition(":")[0]
-        if sep and prefix == pos["side"] and opened.isdecimal() and int(opened) > 0:
-            identity = f"opened-{opened}"
-        return f"{pos['symbol']}:{pos['side']}:{identity}"
-
-    @staticmethod
-    def _close_cursor(previous: dict, order_cursor: dict | None, start_ms: int) -> dict:
-        if "close_alerts" in previous:
-            return previous["close_alerts"]
-        # An upgraded target may already have alerted for dozens of reductions.
-        # Seed it from its durable order cursor, including orders outside the 15-row preview.
-        receipts = (previous.get("close_summary") or {}).get("positions", [])
-        settled = {CopyWatcherService._receipt_key(p): p["closed_at_ms"] for p in receipts}
-        last_close = {}
-        for p in receipts:
-            key = (p["symbol"], p["side"])
-            last_close[key] = max(last_close.get(key, 0), p["closed_at_ms"])
-        reductions = {}
-        for group in (order_cursor.get("buckets", {}) if isinstance(order_cursor, dict) else {}):
-            at, symbol, direction, side, _ = group.split(":", 4)
-            if (side, direction) in (("LONG", "SELL"), ("SHORT", "BUY")) and int(at) > last_close.get((symbol, side), 0):
-                key = f"{symbol}:{side}"
-                reductions[key] = min(reductions.get(key, int(at)), int(at))
-        return {"since_ms": previous.get("trade_updated_at_ms") or start_ms, "settled": settled, "reductions": reductions}
-
-    @staticmethod
-    def _exit_side(order: LeadOrderRecord) -> str:
-        side = "LONG" if order.side == "SELL" else "SHORT"
-        if order.position_side == side or (order.position_side == "BOTH" and (order.one_way_reduction or order.realized_pnl)):
-            return side
-        return ""
-
-    def _position_messages(
-        self, snap: PortfolioSlotSnapshot, summary: dict, act: LeadTradeActivity | None,
-        fresh: Sequence[tuple[LeadOrderRecord, str]], cursor: dict, wall_ms: int, policy: NotificationPolicy,
-    ) -> list[dict]:
-        settled = cursor["settled"]
-        reductions = cursor["reductions"]
-        cutoff = wall_ms - ORDER_HISTORY_WINDOW_MS
-        closed_through = {}
-        for identity, closed in list(settled.items()):
-            if closed < cutoff:
-                del settled[identity]
-                continue
-            key = ":".join(identity.split(":", 2)[:2])
-            closed_through[key] = max(closed_through.get(key, 0), closed)
-        messages = []
-        ended_reductions = cursor.setdefault("recheck_after_close", {})
-        for pos in reversed(summary["positions"]):
-            side, symbol, closed = pos["side"], pos["symbol"], pos["closed_at_ms"]
-            key = f"{symbol}:{side}"
-            identity = self._receipt_key(pos)
-            new = identity not in settled and closed >= cursor["since_ms"]
-            settled[identity] = max(settled.get(identity, 0), closed)
-            closed_through[key] = max(closed_through.get(key, 0), closed)
-            if key in reductions and reductions[key] <= closed:
-                reductions.pop(key)
-                ended_reductions[key] = closed
-            if not new or not policy.allows("watch_close", at_ms=closed):
-                continue
-            label = {"LONG": "多仓", "SHORT": "空仓"}.get(side, "仓位")
-            parts = []
-            if pos["qty"] is not None:
-                parts.append(f"累计平仓数量 {Decimal(str(pos['qty'])):f}")
-            if pos["avg_close_price"] is not None:
-                parts.append(f"平仓均价 {bark_number(pos['avg_close_price'])}")
-            if pos["orders_complete"]:
-                parts.append(f"{len(pos['orders'])} 笔平仓")
-            pnl = pos["pnl_usd"]
-            parts.append(f"结算收益 {'+' if pnl > 0 else ''}{bark_number(pnl)} U" if pnl is not None else "结算收益未公开")
-            parts.append(f"北京时间 {_fmt_bj_ms(closed)}")
-            orders = pos["orders"]
-            if not pos["orders_complete"]:
-                parts.append(f"已匹配 {len(orders)} 笔，逐笔明细不全" if orders else "逐笔明细未取得")
-            lines = (_public_fill_line(o["at_ms"], o["qty"], o.get("price"), o.get("pnl_usd")) for o in orders)
-            bark_id = hashlib.sha256(f"copy-settlement:{snap.portfolio_id}:{identity}".encode()).hexdigest()
-            messages.append({
-                "category": "watch_close",
-                "title": f"📊 {snap.nickname} {symbol} {label}全部平仓",
-                "body": with_order_details("｜".join(parts), lines, len(orders)),
-                "bark_params": {"id": bark_id, "sound": "bell", "level": "timeSensitive", "group": "binance-copy-trade"},
-            })
-
-        if act is None:
-            return messages
-        # A late receipt can split a series of reductions that was previously
-        # treated as a single position. Recover the first exit of the reopened side.
-        candidates = list(fresh)
-        if ended_reductions:
-            fresh_orders = {order for order, _ in fresh}
-            for order in reversed(act.orders):
-                side = self._exit_side(order)
-                key = f"{order.symbol}:{side}"
-                if key in ended_reductions and order.order_time_ms > closed_through.get(key, ended_reductions[key]):
-                    if order not in fresh_orders:
-                        candidates.append((order, f"reopened:{_order_group(order)}:{order.order_id}"))
-                    del ended_reductions[key]
-            ended_reductions.clear()
-            candidates.sort(key=lambda pair: pair[0].order_time_ms)
-        ordinary = []
-        for order, event_key in candidates:
-            side = self._exit_side(order)
-            if not side:
-                ordinary.append((order, event_key))
-                continue
-            key = f"{order.symbol}:{side}"
-            if key in reductions or order.order_time_ms <= closed_through.get(key, 0):
-                continue
-            reductions[key] = order.order_time_ms
-            first = replace(order, position_side=side, action_zh="首次减仓（多）" if side == "LONG" else "首次减仓（空）")
-            ordinary.append((first, event_key))
-        return messages + self._trade_messages(snap, act, ordinary, policy)
-
-    @staticmethod
     def _target(state: dict, original: dict) -> dict | None:
         return next(
             (
@@ -1728,7 +1376,7 @@ class CopyWatcherService:
         if row.get("pending_destination") != bark_destination(notifications):
             return
         # Queues created before categories were stored still obey the user's filters.
-        category = "watch_slot" if slot else message.get("category") or self._trade_kind(message["title"].rsplit(" ", 1)[-1])
+        category = "watch_slot" if slot else message.get("category") or trade_kind(message["title"].rsplit(" ", 1)[-1])
         result = await dispatch_notification(notifications, **{**message, "category": category}, client=self._injected_client)
         if not result["ok"] and not result.get("skipped"):
             return
@@ -1842,13 +1490,13 @@ class CopyWatcherService:
         if settlements is not None:
             previous = state["snapshots"].get(pid, {})
             if act is None:
-                cached = {self._receipt_key(p): p for p in (previous.get("close_summary") or {}).get("positions", [])}
+                cached = {receipt_key(p): p for p in (previous.get("close_summary") or {}).get("positions", [])}
                 for pos in settlements["positions"]:
-                    old = cached.get(self._receipt_key(pos))
+                    old = cached.get(receipt_key(pos))
                     if old and old["qty"] == pos["qty"] and old["closed_at_ms"] == pos["closed_at_ms"]:
                         pos.update(orders=old["orders"], orders_complete=old["orders_complete"])
                 row["close_summary"] = settlements
-            close_cursor = self._close_cursor(previous, state["watermarks"].get(pid), current.get("added_at_ms", wall_ms))
+            close_cursor = build_close_cursor(previous, state["watermarks"].get(pid), current.get("added_at_ms", wall_ms))
             row["close_alerts"] = close_cursor
             fresh = []
             if act is not None:
@@ -1856,7 +1504,7 @@ class CopyWatcherService:
                     state["watermarks"].get(pid), act.orders, wall_ms, state["snapshots"].get(pid, {}).get("recent_orders", [])
                 )
                 state["watermarks"][pid] = cursor
-            messages = self._position_messages(snap, settlements, act, fresh, close_cursor, wall_ms, notifications.policy)
+            messages = position_messages(snap, settlements, act, fresh, close_cursor, wall_ms, notifications.policy)
             if enabled and has_bark and current.get("trade_alert", True):
                 row.setdefault("pending_trades", []).extend(
                     m for m in messages if notifications.policy.allows(m["category"])

@@ -11,12 +11,26 @@ class InvalidWalletSnapshot(ValueError):
     """A stored balance cannot be used to value this account."""
 
 
-def finite_amount(value: Any) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+def is_finite_number(val: Any) -> bool:
+    if val is None or isinstance(val, bool):
         return False
+    if isinstance(val, (int, float)):
+        return isfinite(float(val))
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return False
+        try:
+            return isfinite(float(s))
+        except ValueError:
+            return False
+    return False
+
+
+def finite_amount(value: Any) -> bool:
     try:
-        return isfinite(float(value))
-    except (ValueError, OverflowError):
+        return is_finite_number(value)
+    except OverflowError:
         return False
 
 

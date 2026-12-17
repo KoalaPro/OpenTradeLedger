@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from opentradeledger.adapters.balance_validation import is_finite_number
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.venue_primitives import sum_fees
@@ -48,22 +49,6 @@ HYPERLIQUID_ALLOWED_POST_TYPES: tuple[str, ...] = HYPERLIQUID_ALLOWED_INFO_TYPES
 
 class HyperliquidApiError(RuntimeError):
     """Raised when Hyperliquid `/info` returns an HTTP error or unexpected payload."""
-
-
-def _is_valid_hl_num(val: Any) -> bool:
-    if val is None or isinstance(val, bool):
-        return False
-    if isinstance(val, (int, float)):
-        return math.isfinite(float(val))
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return False
-        try:
-            return math.isfinite(float(s))
-        except ValueError:
-            return False
-    return False
 
 
 def standalone_perp_equity(snapshot: dict[str, Any]) -> float:
@@ -145,7 +130,7 @@ class HyperliquidReadOnlyClient:
             not isinstance(res, dict)
             or not isinstance(res.get("marginSummary"), dict)
             or "accountValue" not in res["marginSummary"]
-            or not _is_valid_hl_num(res["marginSummary"].get("accountValue"))
+            or not is_finite_number(res["marginSummary"].get("accountValue"))
             or ("assetPositions" in res and not isinstance(res.get("assetPositions"), list))
         ):
             raise HyperliquidApiError("Malformed clearinghouseState payload")
@@ -161,7 +146,7 @@ class HyperliquidReadOnlyClient:
                 or not isinstance(bal.get("coin"), str)
                 or not bal["coin"].strip()
                 or "total" not in bal
-                or not _is_valid_hl_num(bal.get("total"))
+                or not is_finite_number(bal.get("total"))
             ):
                 raise HyperliquidApiError("Malformed spotClearinghouseState payload")
         return res
@@ -224,7 +209,7 @@ class HyperliquidReadOnlyClient:
             raise HyperliquidApiError("Malformed userVaultEquities payload")
         out: list[dict[str, Any]] = []
         for r in res:
-            if not isinstance(r, dict) or "equity" not in r or not _is_valid_hl_num(r.get("equity")):
+            if not isinstance(r, dict) or "equity" not in r or not is_finite_number(r.get("equity")):
                 raise HyperliquidApiError("Malformed userVaultEquities payload")
             out.append(r)
         return out
@@ -655,7 +640,7 @@ def build_hyperliquid_spot_prices(
         pair_id = ctx["coin"].strip().upper()
         volume = ctx.get("dayNtlVlm")
         # Ambiguous or invalid observations cannot establish zero turnover.
-        if pair_id in volumes or not _is_valid_hl_num(volume) or float(volume) < 0:
+        if pair_id in volumes or not is_finite_number(volume) or float(volume) < 0:
             volumes[pair_id] = None
         else:
             volumes[pair_id] = float(volume)
@@ -754,7 +739,7 @@ def resolve_hyperliquid_spot_market(
         return {"liquidity": "unknown"}
     volume = market.get("volume_24h_quote")
     liquidity = "unknown"
-    if _is_valid_hl_num(volume) and float(volume) >= 0:
+    if is_finite_number(volume) and float(volume) >= 0:
         volume = float(volume)
         if volume == 0:
             liquidity = "zero_volume"

@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.read_transport import optional_reader
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.adapters.bingx.fill_history import (
     FillHistory, IncompleteFills, fill_sort_key, fill_time, parse_bingx_ts_ms,
@@ -577,15 +578,7 @@ class BingxReadOnlyClient:
                 or "parameter" in msg_low
             )
 
-        async def _opt(name: str, coro: Any, default: Any) -> Any:
-            try:
-                return await coro
-            except Exception as exc:
-                if _is_fatal(exc):
-                    raise
-                warnings.append(f"{name}: {exc}")
-                failed_fields.append(name)
-                return default
+        _opt = optional_reader(_is_fatal, warnings, failed_fields)
 
         positions = await _opt("positions", self.get_positions(), [])
         income = await _opt("income", self.get_income(since_ms=since_ms), [])

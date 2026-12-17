@@ -160,6 +160,13 @@ OpenTradeLedger/
     └── screenshots/         # README 演示模式界面截图
 ```
 
+### 账本模块分工
+
+- `core/file_importer.py` 按持仓、成交、订单、划转和账单分派解析。平台字段、记录 ID、时间单位、去重指纹和目标分区由各分支处理，成功后统一写入文件来源与批次标记，保持原 JSON 字段顺序。
+- `core/venue_primitives.py` 提供行情快照读取、币种估值和成交时间展示。仅取数规则相同的平台复用这些函数。各平台仍独立决定价格优先级、手续费、返佣、关联标识和缺失数据的处理。Gate 分开处理合约成交归属、在途持仓和账户核对，币安分开处理费率、开平仓明细和部分平仓分摊。
+- `core/dashboard_metrics.py` 生成日历、收益曲线、回撤、胜率和品种归因。日历保留全账户每日口径，曲线保留周期、平台和合约筛选。公开盯盘通知与演示数据分别位于 `copy_watcher_alerts.py` 和 `copy_watcher_demo.py`，网络请求、轮询和消息投递仍由监控服务负责。
+- 前端导航、开户提示和交易笔记分别由 `useLedgerNavigation`、`useOnboardingWarnings`、`useTradeJournal` 管理。普通刷新和笔记保存后的静默回读复用同一请求流程，账本切换后丢弃旧响应。持仓详情和带单员动态由 `HoldingDetails` 与 `WatcherActivity` 展示。
+
 ---
 
 ## 3. 核心业务口径与模块约定

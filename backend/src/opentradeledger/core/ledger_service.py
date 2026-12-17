@@ -27,7 +27,9 @@ from opentradeledger.core.account_partition import (
 from opentradeledger.core.ai_reviewer import build_zero_trade_texts, reconcile_review_transmission
 from opentradeledger.core.demo_provider import build_demo_dashboard
 from opentradeledger.core.rebate_evidence import annotate_rebate_recipients
-from opentradeledger.core.position_lifecycle import exit_counts_by_day, trade_daily_amounts
+from opentradeledger.core.dashboard_metrics import (
+    date_matches_range, build_calendar, build_equity_curve, build_symbol_attribution, win_statistics,
+)
 from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
 from opentradeledger.core.store import LedgerStore
@@ -339,17 +341,6 @@ def _summarize_venue_warnings(
         en_parts.append(first_w)
         zh_parts.append(f"同步产生数据完整性提示：{first_w}" if first_w else "")
     return "; ".join(en_parts), "；".join(zh_parts)
-
-
-def _date_matches_range(date_str: str, range_key: str, cutoff_day_bj: str) -> bool:
-    rk = (range_key or "all").strip().lower()
-    if rk == "all" or not rk:
-        return True
-    if len(rk) == 7 and rk[4] == "-" and rk[:4].isdigit() and rk[5:].isdigit():
-        return date_str.startswith(rk)
-    if cutoff_day_bj:
-        return date_str >= cutoff_day_bj
-    return True
 
 
 class LedgerService:
@@ -957,100 +948,24 @@ class LedgerService:
         reconcile_items = _format_numbered_reconcile_items(raw_reconcile_all, target_total_2dp=whole_net)
 
         # 4. Calendar days (all-time whole-account daily PnL across all active venues)
-        all_daily_pnl: dict[str, Decimal] = defaultdict(Decimal)
-        activity_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for trade in all_trades_unfiltered:
-            counts = exit_counts_by_day(trade)
-            actual = trade.get("realized_pnl_usd", trade.get("realized_net_pnl_usd", trade["net_pnl_usd"]))
-            daily = trade_daily_amounts(trade, dec(actual))
-            for day in daily.keys() | counts.keys():
-                activity_by_day[day].append({
-                    "trade_id": trade["trade_id"], "venue_id": trade["venue_id"],
-                    "symbol": trade["symbol"], "side": trade["side"],
-                    "amount_usd": f2(daily.get(day, Decimal("0")), 6) if trade.get("net_pnl_known", True) else None,
-                    "exit_count": counts.get(day, 0),
-                })
-        for _, b in active_entries:
-            for d_k, v_dec in b.daily_pnl.items():
-                all_daily_pnl[d_k] += v_dec
-
-        calendar_days: list[dict[str, Any]] = []
-        for d_sorted in sorted(all_daily_pnl.keys() | activity_by_day.keys()):
-            d_val = all_daily_pnl[d_sorted]
-            if abs(d_val) < Decimal("0.0005") and d_sorted != today_bj_str and not activity_by_day.get(d_sorted):
-                continue
-            calendar_days.append(
-                {
-                    "date": d_sorted,
-                    "net_pnl_usd": f2(d_val, 2),
-                    "trade_count": sum(1 for row in activity_by_day[d_sorted] if row["exit_count"]),
-                    "trade_activity": activity_by_day[d_sorted],
-                }
-            )
+        calendar_days, today_delta = build_calendar(active_entries, all_trades_unfiltered, today_bj_str)
 
         # 5. Equity curve & drawdown (strictly honoring BOTH `venue_filter` and `symbol_filter`!)
-        curve_by_date: dict[str, dict[str, Decimal]] = {}
         range_comp_by_vid: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
 
         # Compute whole-account range_whole_net across all active venues for `summary.range_whole_net_pnl_usd`
         range_all_venues_cum = Decimal("0")
         for _, b in active_entries:
             for d_k, v_dec in b.daily_pnl.items():
-                if _date_matches_range(d_k, rk_norm, cutoff_day_bj):
+                if date_matches_range(d_k, rk_norm, cutoff_day_bj):
                     range_all_venues_cum += v_dec
                     for ck, cv in (b.daily_components.get(d_k) or {}).items():
                         range_comp_by_vid[b.venue_id][ck] += cv
 
-        if sf_norm not in ("ALL", ""):
-            for tr in venue_scoped_all_time_trades:
-                if str(tr["symbol"]).upper() != sf_norm:
-                    continue
-                daily_net = trade_daily_amounts(tr, dec(tr.get("realized_net_pnl_usd", tr["net_pnl_usd"])))
-                daily_book = trade_daily_amounts(tr, dec(tr["book_pnl_usd"]), include_rebates=False)
-                for day, amount in daily_net.items():
-                    if _date_matches_range(day, rk_norm, cutoff_day_bj):
-                        bucket = curve_by_date.setdefault(day, {"delta": Decimal("0"), "book": Decimal("0")})
-                        bucket["delta"] += amount
-                        bucket["book"] += daily_book.get(day, Decimal("0"))
-        else:
-            scoped_bundles = [
-                b for _, b in active_entries if (vf_norm == "all" or b.venue_id == vf_norm)
-            ]
-            merged_scoped_daily: dict[str, Decimal] = defaultdict(Decimal)
-            for b in scoped_bundles:
-                for d_k, v_dec in b.daily_pnl.items():
-                    merged_scoped_daily[d_k] += v_dec
-            for d_k in sorted(merged_scoped_daily.keys()):
-                v_dec = merged_scoped_daily[d_k]
-                if abs(v_dec) < Decimal("0.0005") and d_k != today_bj_str:
-                    continue
-                if _date_matches_range(d_k, rk_norm, cutoff_day_bj):
-                    curve_by_date[d_k] = {"delta": v_dec, "book": v_dec}
-
-        equity_curve: list[dict[str, Any]] = []
-        run_net = Decimal("0")
-        run_book = Decimal("0")
-        peak_net = Decimal("0")
-        max_dd_dec = Decimal("0")
-        for idx_c, d_str in enumerate(sorted(curve_by_date.keys()), start=1):
-            d_net = curve_by_date[d_str]["delta"]
-            d_book = curve_by_date[d_str]["book"]
-            run_net += d_net
-            run_book += d_book
-            if run_net > peak_net:
-                peak_net = run_net
-            if peak_net - run_net > max_dd_dec:
-                max_dd_dec = peak_net - run_net
-            equity_curve.append(
-                {
-                    "seq": idx_c,
-                    "date": d_str,
-                    "label": d_str[5:] if len(d_str) >= 10 else d_str,
-                    "delta_usd": f2(d_net, 2),
-                    "cum_net_usd": f2(run_net, 2),
-                    "cum_book_usd": f2(run_book, 2),
-                }
-            )
+        equity_curve, max_dd_dec = build_equity_curve(
+            active_entries, venue_scoped_all_time_trades, sf_norm=sf_norm, vf_norm=vf_norm,
+            rk_norm=rk_norm, cutoff_day_bj=cutoff_day_bj, today_bj_str=today_bj_str,
+        )
 
         # Range reconciliation items
         if rk_norm == "all":
@@ -1076,55 +991,11 @@ class LedgerService:
             range_reconcile_items = _format_numbered_reconcile_items(raw_r_streams, target_total_2dp=range_whole_net)
 
         # 6. Symbol attribution across matched `trades`
-        sym_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-        for tr in trades:
-            sym_groups[(str(tr["venue_id"]), str(tr["symbol"]))].append(tr)
-
-        ex_card_by_vid = {str(ex["venue_id"]): ex for ex in exchanges}
-        symbol_attribution: list[dict[str, Any]] = []
-        for (s_vid, s_sym), grp in sym_groups.items():
-            ex_meta = ex_card_by_vid.get(s_vid)
-            ad_obj = self.registry.get(parse_adapter_id(s_vid))
-            meta_sb = ad_obj.meta if ad_obj else None
-            known_results = [t for t in grp if t.get("net_pnl_known", True)]
-            wins_cnt = sum(1 for t in known_results if realized_trade_net(t) > 0)
-            symbol_attribution.append(
-                {
-                    "venue_id": s_vid,
-                    "venue_name": (
-                        str(ex_meta["display_name"])
-                        if ex_meta
-                        else (meta_sb.display_name if meta_sb else s_vid.upper())
-                    ),
-                    "venue_name_zh": (
-                        str(ex_meta.get("display_name_zh") or ex_meta["display_name"])
-                        if ex_meta
-                        else (meta_sb.display_name_zh if meta_sb else s_vid.upper())
-                    ),
-                    "color_token": (
-                        str(ex_meta["color_token"])
-                        if ex_meta
-                        else (meta_sb.color_token if meta_sb else parse_adapter_id(s_vid))
-                    ),
-                    "symbol": s_sym,
-                    "trade_count": len(grp),
-                    "net_pnl_known": s_vid not in incomplete_trade_accounts and len(known_results) == len(grp),
-                    "total_fee_known": s_vid not in incomplete_trade_accounts and all(t.get("total_fee_known", True) for t in grp),
-                    "win_rate_pct": f2(Decimal(wins_cnt) / Decimal(len(known_results)) * Decimal("100"), 1) if known_results else 0.0,
-                    "gross_fee_usd": f2(sum((dec(x["total_fee_usd"]) for x in grp), Decimal("0")), 2),
-                    "rebate_usd": f2(sum((settled_trade_rebate(x) for x in grp), Decimal("0")), 2),
-                    "discount_saved_usd": f2(sum((dec(x["total_discount_saved_usd"]) for x in grp), Decimal("0")), 2),
-                    "book_pnl_usd": f2(sum((dec(x["book_pnl_usd"]) for x in grp), Decimal("0")), 2),
-                    "net_pnl_usd": f2(sum((realized_trade_net(x) for x in grp), Decimal("0")), 2),
-                }
-            )
-        symbol_attribution.sort(key=lambda r: (r["trade_count"], abs(r["net_pnl_usd"])), reverse=True)
+        symbol_attribution = build_symbol_attribution(trades, exchanges, self.registry, incomplete_trade_accounts)
 
         # 7. Unified summary stats with exact 4-decimal intermediate precision
         t_cnt = len(trades)
-        known_results = [t for t in trades if t.get("net_pnl_known", True)]
-        t_wins = sum(1 for t in known_results if realized_trade_net(t) > 0)
-        sum_win_rate = f2(Decimal(t_wins) / Decimal(len(known_results)) * Decimal("100"), 1) if known_results else 0.0
+        known_count, sum_win_rate = win_statistics(trades)
         fee_dec = sum((dec(t["total_fee_usd"]) for t in trades), Decimal("0"))
         reb_dec = sum((settled_trade_rebate(t) for t in trades), Decimal("0"))
         disc_dec = sum((dec(t["total_discount_saved_usd"]) for t in trades), Decimal("0"))
@@ -1188,7 +1059,7 @@ class LedgerService:
                 "is_reached": total_equity >= goal_target,
                 "progress_pct": f2(prog_dec, 1),
                 "needed_gain_pct": f2(need_dec, 2) if eq_dec > 0 and rem > 0 else 0.0,
-                "today_delta_usd": f2(all_daily_pnl.get(today_bj_str, Decimal("0")), 2),
+                "today_delta_usd": f2(today_delta, 2),
             }
 
         ai_out = latest_ai_review
@@ -1311,7 +1182,7 @@ class LedgerService:
                 "futures_net_pnl_usd": f2(fut_net_dec, 2),
                 "futures_book_pnl_usd": f2(fut_book_dec, 2),
                 "trade_count": t_cnt,
-                "net_pnl_known": trade_history_complete and len(known_results) == t_cnt,
+                "net_pnl_known": trade_history_complete and known_count == t_cnt,
                 "total_fee_known": trade_history_complete and all(t.get("total_fee_known", True) for t in trades),
                 "all_time_trade_count": len(venue_scoped_all_time_trades),
                 "win_rate_pct": sum_win_rate,

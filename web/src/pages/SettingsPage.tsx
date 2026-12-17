@@ -193,6 +193,67 @@ export function SettingsPage({
     }
   }
 
+  function accountDetails(
+    ad: ExchangeAdapterInfo,
+    acct: ExchangeAccountInstance,
+    { inferredRole, customLbl, passLabel }: { inferredRole?: string; customLbl?: string; passLabel?: string },
+  ) {
+    const vStatus = getAccountVisualStatus(acct)
+    const roleBadge = formatRoleLabel(inferredRole || acct.account_role || acct.credential?.account_role, isZh)
+    const uidTag = acct.masked_uid || acct.credential?.masked_uid
+    const maskedKey = acct.configured && acct.credential?.masked_api_key
+    const archived = passLabel === undefined
+      ? (isZh ? '本地历史记录已封存' : 'Local history archived')
+      : (isZh ? '本地历史记录已封存（凭证已解绑）' : 'Local history archived (unbound)')
+    const errReason = isZh
+      ? acct.health?.error_reason_zh || acct.health?.error_reason || ''
+      : acct.health?.error_reason || acct.health?.error_reason_zh || ''
+    const rawErr = acct.health?.raw_error || ''
+    const acctWarnings = resolveAccountWarnings(acct, dashboardWarnings, isZh)
+    return {
+      vStatus,
+      badges: (
+        <>
+          {roleBadge && (
+            <span className="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--surface-2)] text-[11px] text-[var(--fg-2)]">
+              {roleBadge}
+            </span>
+          )}
+          <AccountStatusPill
+            accountId={acct.account_id}
+            status={vStatus}
+            hasWarnings={acctWarnings.length > 0}
+            connectedLabel={t('set_connected')}
+            isZh={isZh}
+          />
+        </>
+      ),
+      credentials: (
+        <div className="text-[12px] text-[var(--fg-3)] mt-0.5 truncate">
+          {maskedKey && customLbl && <span className="text-[var(--fg-2)]">{customLbl} · </span>}
+          {uidTag && (!maskedKey || ad.auth_mode !== 'wallet_address') && (
+            <><span className="font-mono text-[var(--fg-2)] sensitive">UID {uidTag}</span>{' · '}</>
+          )}
+          {maskedKey ? (
+            <>
+              <span className="font-mono text-[var(--fg-2)] sensitive">{maskedKey}</span>
+              {passLabel !== undefined && ` · ${passLabel}`}
+            </>
+          ) : archived}
+        </div>
+      ),
+      alerts: (
+        <AccountHealthAlerts
+          accountId={acct.account_id}
+          status={vStatus}
+          errReason={errReason}
+          rawErr={rawErr}
+          warnings={acctWarnings}
+        />
+      ),
+    }
+  }
+
   const renderAccountActions = (
     ad: ExchangeAdapterInfo,
     acct: ExchangeAccountInstance,
@@ -405,12 +466,6 @@ export function SettingsPage({
 
               if (accounts.length === 1 && !discoveredOnly) {
                 const acct = accounts[0]
-                const vStatus = getAccountVisualStatus(acct)
-                const roleBadge = formatRoleLabel(
-                  acct.account_role || acct.credential?.account_role,
-                  isZh,
-                )
-                const uidTag = acct.masked_uid || acct.credential?.masked_uid || ''
                 const rawSingleLbl = (acct.credential?.label || acct.label || '').trim()
                 const customLbl =
                   rawSingleLbl &&
@@ -419,13 +474,7 @@ export function SettingsPage({
                   rawSingleLbl.toLowerCase() !== ad.venue_id.toLowerCase()
                     ? rawSingleLbl
                     : ''
-                const maskedKey =
-                  acct.configured && acct.credential ? acct.credential.masked_api_key : ''
-                const errReason = isZh
-                  ? acct.health?.error_reason_zh || acct.health?.error_reason || ''
-                  : acct.health?.error_reason || acct.health?.error_reason_zh || ''
-                const rawErr = acct.health?.raw_error || ''
-                const acctWarnings = resolveAccountWarnings(acct, dashboardWarnings, isZh)
+                const { vStatus, badges, credentials, alerts } = accountDetails(ad, acct, { customLbl, passLabel })
                 const acctDisplayLabel = customLbl ? `${adName} · ${customLbl}` : adName
 
                 return (
@@ -438,53 +487,10 @@ export function SettingsPage({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <VenueBadge strong venueId={ad.venue_id} name={adName} />
-                          {roleBadge && (
-                            <span className="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--surface-2)] text-[11px] text-[var(--fg-2)]">
-                              {roleBadge}
-                            </span>
-                          )}
-                          <AccountStatusPill
-                            accountId={acct.account_id}
-                            status={vStatus}
-                            hasWarnings={acctWarnings.length > 0}
-                            connectedLabel={t('set_connected')}
-                            isZh={isZh}
-                          />
+                          {badges}
                         </div>
 
-                        <div className="text-[12px] text-[var(--fg-3)] mt-0.5 truncate">
-                          {maskedKey ? (
-                            <>
-                              {customLbl && <span className="text-[var(--fg-2)]">{customLbl} · </span>}
-                              {uidTag && ad.auth_mode !== 'wallet_address' && (
-                                <>
-                                  <span className="font-mono text-[var(--fg-2)] sensitive">
-                                    UID {uidTag}
-                                  </span>
-                                  {' · '}
-                                </>
-                              )}
-                              <span className="font-mono text-[var(--fg-2)] sensitive">
-                                {maskedKey}
-                              </span>{' '}
-                              · {passLabel}
-                            </>
-                          ) : (
-                            <>
-                              {uidTag && (
-                                <>
-                                  <span className="font-mono text-[var(--fg-2)] sensitive">
-                                    UID {uidTag}
-                                  </span>
-                                  {' · '}
-                                </>
-                              )}
-                              {isZh
-                                ? '本地历史记录已封存（凭证已解绑）'
-                                : 'Local history archived (unbound)'}
-                            </>
-                          )}
-                        </div>
+                        {credentials}
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
@@ -507,13 +513,7 @@ export function SettingsPage({
                     </div>
 
                     {!demoMode && <ExchangeSubaccounts view={acct.subaccounts ?? acct.gate_subaccounts} platform={adName} accountLabel={acctDisplayLabel} />}
-                    <AccountHealthAlerts
-                      accountId={acct.account_id}
-                      status={vStatus}
-                      errReason={errReason}
-                      rawErr={rawErr}
-                      warnings={acctWarnings}
-                    />
+                    {alerts}
                   </div>
                 )
               }
@@ -545,19 +545,7 @@ export function SettingsPage({
 
                   <AccountFamilyList adapter={ad} accounts={accounts} platform={adName} isZh={isZh} demoMode={demoMode}
                     renderAccount={(acct, rawLbl, inferredRole) => {
-                      const vStatus = getAccountVisualStatus(acct)
-                      const roleBadge = formatRoleLabel(
-                        inferredRole || acct.account_role || acct.credential?.account_role,
-                        isZh,
-                      )
-                      const uidTag = acct.masked_uid || acct.credential?.masked_uid || ''
-                      const maskedKey =
-                        acct.configured && acct.credential ? acct.credential.masked_api_key : ''
-                      const errReason = isZh
-                        ? acct.health?.error_reason_zh || acct.health?.error_reason || ''
-                        : acct.health?.error_reason || acct.health?.error_reason_zh || ''
-                      const rawErr = acct.health?.raw_error || ''
-                      const acctWarnings = resolveAccountWarnings(acct, dashboardWarnings, isZh)
+                      const { vStatus, badges, credentials, alerts } = accountDetails(ad, acct, { inferredRole })
                       const fullDisplayLabel = rawLbl
                         .toLowerCase()
                         .startsWith(adName.toLowerCase())
@@ -576,48 +564,9 @@ export function SettingsPage({
                                 <span className="sensitive break-all text-[13px] font-medium text-[var(--fg)]">
                                   {rawLbl}
                                 </span>
-                                {roleBadge && (
-                                  <span className="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--surface-2)] text-[11px] text-[var(--fg-2)]">
-                                    {roleBadge}
-                                  </span>
-                                )}
-                                <AccountStatusPill
-                                  accountId={acct.account_id}
-                                  status={vStatus}
-                                  hasWarnings={acctWarnings.length > 0}
-                                  connectedLabel={t('set_connected')}
-                                  isZh={isZh}
-                                />
+                                {badges}
                               </div>
-                              <div className="text-[12px] text-[var(--fg-3)] mt-0.5 truncate">
-                                {maskedKey ? (
-                                  <>
-                                    {uidTag && ad.auth_mode !== 'wallet_address' && (
-                                      <>
-                                        <span className="font-mono text-[var(--fg-2)] sensitive">
-                                          UID {uidTag}
-                                        </span>
-                                        {' · '}
-                                      </>
-                                    )}
-                                    <span className="font-mono text-[var(--fg-2)] sensitive">
-                                      {maskedKey}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    {uidTag && (
-                                      <>
-                                        <span className="font-mono text-[var(--fg-2)] sensitive">
-                                          UID {uidTag}
-                                        </span>
-                                        {' · '}
-                                      </>
-                                    )}
-                                    {isZh ? '本地历史记录已封存' : 'Local history archived'}
-                                  </>
-                                )}
-                              </div>
+                              {credentials}
                             </div>
 
                             <div className="flex items-center gap-2 flex-wrap">
@@ -626,13 +575,7 @@ export function SettingsPage({
                           </div>
 
                           {!demoMode && <ExchangeSubaccounts view={acct.subaccounts ?? acct.gate_subaccounts} platform={adName} accountLabel={fullDisplayLabel} />}
-                          <AccountHealthAlerts
-                            accountId={acct.account_id}
-                            status={vStatus}
-                            errReason={errReason}
-                            rawErr={rawErr}
-                            warnings={acctWarnings}
-                          />
+                          {alerts}
                         </div>
                       )
                     }}

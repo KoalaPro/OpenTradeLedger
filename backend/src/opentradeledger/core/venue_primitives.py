@@ -150,6 +150,35 @@ def fmt_ms(ms: int, fmt: str = "%Y-%m-%d %H:%M") -> str:
     return _format_beijing(ms / 1000.0, fmt)
 
 
+def snapshot_spot_prices(snap: Any) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if isinstance(snap, dict) and isinstance(snap.get("tickers"), dict):
+        for sym, raw_px in (snap.get("tickers") or {}).items():
+            try:
+                px = float(raw_px)
+                if px > 0:
+                    out[str(sym).strip().upper()] = px
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def coin_usd(px_map: Mapping[str, float], ccy_raw: str, amt: float) -> float:
+    c = (ccy_raw or "").strip().upper()
+    if not c or amt == 0:
+        return 0.0
+    if c in STABLECOINS:
+        return amt
+    return amt * float(px_map.get(c, 0.0))
+
+
+def set_trade_times(trade: dict[str, Any]) -> None:
+    trade["open_time_str"] = fmt_ms(trade["open_time_ms"])
+    trade["close_time_str"] = fmt_ms(trade["close_time_ms"])
+    trade["close_date"] = fmt_ms(trade["close_time_ms"], "%Y-%m-%d")
+    trade["holding_sec"] = max(0, (trade["close_time_ms"] - trade["open_time_ms"]) // 1000)
+
+
 def norm_sec(raw_ts: Any) -> float:
     val = float(dec(raw_ts))
     if val > 10_000_000_000:

@@ -24,12 +24,14 @@ from opentradeledger.adapters.kucoin.client import (
     normalize_kucoin_symbol,
 )
 from opentradeledger.core.venue_primitives import (
-    STABLECOINS,
     build_spot_wallet_balances,
     build_venue_stock_perpetuals,
     clamp_reconcile_streams_to_target,
     dec,
     fmt_ms,
+    set_trade_times,
+    coin_usd,
+    snapshot_spot_prices,
     merge_legacy_journal_entries,
     spot_holdings_from_wallets,
 )
@@ -46,17 +48,7 @@ def _is_completed_kucoin_cashflow(row: Mapping[str, Any]) -> bool:
 
 
 def extract_kucoin_spot_prices(store: "LedgerStore") -> dict[str, float]:
-    snap = store.venue_scope("kucoin").get_kv("snapshot")
-    out: dict[str, float] = {}
-    if isinstance(snap, dict) and isinstance(snap.get("tickers"), dict):
-        for sym, raw_px in (snap.get("tickers") or {}).items():
-            try:
-                px = float(raw_px)
-                if px > 0:
-                    out[str(sym).strip().upper()] = px
-            except (TypeError, ValueError):
-                continue
-    return out
+    return snapshot_spot_prices(store.venue_scope("kucoin").get_kv("snapshot"))
 
 
 def build_kucoin_venue_ledger(
@@ -72,15 +64,7 @@ def build_kucoin_venue_ledger(
     if not isinstance(snap, dict):
         return None
 
-    px_map = {**(global_spot_prices or {}), **extract_kucoin_spot_prices(store)}
-
-    def _coin_usd(ccy_raw: str, amt: float) -> float:
-        c = (ccy_raw or "").strip().upper()
-        if not c or amt == 0:
-            return 0.0
-        if c in STABLECOINS:
-            return amt
-        return amt * float(px_map.get(c, 0.0))
+    px_map = {**(global_spot_prices or {}), **snapshot_spot_prices(snap)}
 
     fut_ov = snap.get("futures_overview") if isinstance(snap.get("futures_overview"), dict) else {}
     fut_equity = kucoin_futures_equity(fut_ov) if fut_ov else 0.0
@@ -98,7 +82,7 @@ def build_kucoin_venue_ledger(
         bal = kucoin_spot_balance(acct)
         if not ccy or bal <= 0:
             continue
-        u_val = _coin_usd(ccy, bal)
+        u_val = coin_usd(px_map, ccy, bal)
         spot_equity += u_val
         raw_spot_rows.append((ccy, bal, u_val, acct_tp))
 
@@ -107,13 +91,13 @@ def build_kucoin_venue_ledger(
 
     equity_2dp = round(fut_equity + spot_equity, 2)
     dep = sum(
-        _coin_usd(str(x.get("currency") or ""), float(x.get("amount") or 0.0))
+        coin_usd(px_map, str(x.get("currency") or ""), float(x.get("amount") or 0.0))
         for x in (snap.get("deposits") or [])
         if isinstance(x, dict) and _is_completed_kucoin_cashflow(x)
     )
     family_uids = verified_peers(store, "kucoin")
     wd = sum(
-        _coin_usd(str(x.get("currency") or ""), float(x.get("amount") or 0.0) + float(x.get("fee") or 0.0))
+        coin_usd(px_map, str(x.get("currency") or ""), float(x.get("amount") or 0.0) + float(x.get("fee") or 0.0))
         for x in (snap.get("withdrawals") or [])
         if isinstance(x, dict) and _is_completed_kucoin_cashflow(x)
         and not (x.get("isInner") is True and not x.get("chain")
@@ -172,10 +156,7 @@ def build_kucoin_venue_ledger(
 
     for rt in raw_trades:
         rt["color_token"] = meta.color_token
-        rt["open_time_str"] = fmt_ms(rt["open_time_ms"])
-        rt["close_time_str"] = fmt_ms(rt["close_time_ms"])
-        rt["close_date"] = fmt_ms(rt["close_time_ms"], "%Y-%m-%d")
-        rt["holding_sec"] = max(0, (rt["close_time_ms"] - rt["open_time_ms"]) // 1000)
+        set_trade_times(rt)
         base_f = rt["total_fee_usd"] + rt["total_discount_saved_usd"]
         rt["effective_relief_pct"] = (
             round(((rt["total_rebate_usd"] + rt["total_discount_saved_usd"]) / base_f) * 100.0, 1)

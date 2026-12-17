@@ -3,182 +3,14 @@ import { Bell, Check, ChevronDown, Copy, Info, Plus, RefreshCw } from 'lucide-re
 import { useI18n } from '../i18n'
 import { api, ApiError } from '../lib/api'
 import { useCurrency } from '../lib/currency'
-import { beijingDateTime, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
-import type { CopyWatcherInferredPosition, CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
+import { beijingDateTime } from '../lib/format'
+import type { CopyWatcherStatusPayload, CopyWatcherTargetItem } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
 import { createChartReader, LeadChart, LeadSelector } from './LeadPerformancePanel'
-import { WatcherClosedPositions } from './WatcherClosedPositions'
-import { InstrumentMark } from './InstrumentMark'
+import { WatcherActivity } from './WatcherActivity'
 
 interface PublicCopyWatcherPanelProps {
   onGoConfigureBark?: () => void
-}
-
-type WatcherPosition = { symbol: string; position_side: string; inferred?: CopyWatcherInferredPosition } & Partial<
-  Pick<NonNullable<CopyWatcherTargetItem['public_position_leverages']>[number], 'leverage' | 'basis'>
->
-
-function positionLeverage(pos: WatcherPosition) {
-  const value = pos.leverage ?? pos.inferred?.leverage_estimate?.value
-  return value != null && Number.isFinite(value) && value > 0 ? value : undefined
-}
-
-function WatcherLeverage({ pos, isZh }: { pos: WatcherPosition; isZh: boolean }) {
-  const value = positionLeverage(pos)
-  if (value == null) return <>{isZh ? '杠杆未公开 · 暂无同合约参考' : 'Leverage undisclosed · No contract reference'}</>
-  if (pos.leverage != null && !pos.basis) {
-    return (
-      <>
-        {isZh ? '公开杠杆' : 'Disclosed leverage'} <span className="sensitive">{value}×</span>
-      </>
-    )
-  }
-  const history = pos.inferred?.leverage_estimate
-  let source = isZh ? '按该仓位初始保证金' : 'From position initial margin'
-  if (pos.leverage == null && history) {
-    const date = beijingDateTime(history.closed_at_ms).slice(0, 16)
-    const side = history.side === 'LONG' ? (isZh ? '平多' : 'long close') : isZh ? '平空' : 'short close'
-    source = isZh ? `参考 ${date} ${side}（北京时间）` : `Based on ${date} ${side} (UTC+8)`
-  }
-  return (
-    <>
-      {isZh ? '推算杠杆' : 'Estimated leverage'} <b className="sensitive">≈{value}×</b> <small>{source}</small>
-    </>
-  )
-}
-
-function WatcherPnl({ pos, isZh }: { pos: WatcherPosition; isZh: boolean }) {
-  const cur = useCurrency()
-  const p = pos.inferred
-  if (!p || !(p.mark_price > 0) || !Number.isFinite(p.unrealized_pnl_usd)) return null
-  const leverage = positionLeverage(pos)
-  const notionalReturn = (p.unrealized_pnl_usd / p.notional_usd) * 100
-  return (
-    <b className={`sensitive ${pnlTone(p.unrealized_pnl_usd)}`}>
-      {isZh ? '推算浮盈亏' : 'Estimated PnL'} {cur.signedMoney(p.unrealized_pnl_usd)}
-      {p.notional_usd > 0 &&
-        Number.isFinite(notionalReturn) &&
-        (leverage == null ? (
-          <>
-            {' '}
-            · {isZh ? '名义仓位收益率' : 'Return on entry notional'} {fmtSignedPct(notionalReturn)}
-          </>
-        ) : (
-          <span
-            title={
-              isZh
-                ? '浮盈亏除以估算的开仓保证金，开仓保证金按开仓名义价值除以本行杠杆计算。'
-                : 'PnL divided by estimated entry margin (entry notional divided by the leverage shown).'
-            }
-          >
-            {' · '}
-            {isZh ? '保证金收益率' : 'Return on margin'} ≈{fmtSignedPct(notionalReturn * leverage)}
-          </span>
-        ))}
-    </b>
-  )
-}
-
-function LivePositions({ rows, item, isZh }: { rows: WatcherPosition[]; item: CopyWatcherTargetItem; isZh: boolean }) {
-  const cur = useCurrency()
-  const known = rows.flatMap(({ inferred: p }) =>
-    p &&
-    p.mark_price > 0 &&
-    p.notional_usd > 0 &&
-    Number.isFinite(p.unrealized_pnl_usd) &&
-    Number.isFinite(p.notional_usd)
-      ? [p]
-      : [],
-  )
-  const complete = known.length === rows.length && !item.uncertain_symbols?.length
-  const total = known.reduce((sum, p) => sum + p.unrealized_pnl_usd, 0)
-  const capital = known.reduce((sum, p) => sum + p.notional_usd, 0)
-  const closed = item.close_summary?.pnl_usd
-  const entryLabel = isZh ? '持仓均价' : 'Avg. entry'
-  return (
-    <div className="lead-positions">
-      <div className="ext-stats">
-        <div>
-          {isZh ? '持仓浮盈亏（推算）' : 'Estimated open PnL'}
-          <b className={'sensitive ' + (complete ? pnlTone(total) : '')}>{complete ? cur.signedMoney(total) : '—'}</b>
-        </div>
-        <div>
-          {isZh ? '整体名义收益率' : 'Total notional return'}
-          <b className={'sensitive ' + (complete ? pnlTone(total) : '')}>
-            {complete && capital > 0 ? fmtSignedPct((total / capital) * 100) : '—'}
-          </b>
-        </div>
-        <div>
-          {isZh ? '近 14 天平仓盈亏' : '14D settled PnL'}
-          <b className={'sensitive ' + pnlTone(closed ?? 0)}>{closed == null ? '—' : cur.signedMoney(closed)}</b>
-        </div>
-      </div>
-      {!complete && (
-        <small>
-          {isZh ? '部分持仓或价格未知，暂不汇总。' : 'Totals unavailable due to missing positions or prices.'}
-        </small>
-      )}
-      <div className="lead-row lead-labels">
-        <span>{isZh ? '合约 / 方向' : 'Symbol / Side'}</span>
-        <span className="lead-leverage">{isZh ? '杠杆' : 'Leverage'}</span>
-        <span className="lead-entry">{entryLabel}</span>
-        <span className="lead-notional">{isZh ? '开仓名义价值' : 'Entry notional'}</span>
-        <span>{isZh ? '推算浮盈亏' : 'Est. PnL'}</span>
-        <span>{isZh ? '名义收益率' : 'Return'}</span>
-        <span />
-      </div>
-      {rows.map((pos) => {
-        const p = pos.inferred
-        const lev = positionLeverage(pos)
-        const pnl = p && p.mark_price > 0 && Number.isFinite(p.unrealized_pnl_usd) ? p.unrealized_pnl_usd : null
-        const long = pos.position_side === 'LONG'
-        return (
-          <details key={pos.symbol + pos.position_side}>
-            <summary className="lead-row">
-              <span className="lead-symbol">
-                <InstrumentMark instrument={pos.symbol} exchange="BINANCE" />
-                <b>{pos.symbol}</b>
-                <em className={long ? 'txt-pos' : 'txt-neg'}>{isZh ? (long ? '多' : '空') : pos.position_side}</em>
-              </span>
-              <span className="lead-leverage sensitive">{lev ? (pos.leverage && !pos.basis ? '' : '≈') + lev + '×' : '—'}</span>
-              <span className="lead-entry">
-                <small>{entryLabel}</small>
-                <span className="sensitive">{p && p.avg_entry_price > 0 ? fmtPrice(p.avg_entry_price) : '—'}</span>
-              </span>
-              <span className="lead-notional sensitive">{p ? cur.plainMoney(p.notional_usd, 0) : '—'}</span>
-              <b className={'sensitive ' + pnlTone(pnl ?? 0)}>{pnl == null ? '—' : cur.signedPlainMoney(pnl)}</b>
-              <b className={'sensitive ' + pnlTone(pnl ?? 0)}>
-                {pnl != null && p && p.notional_usd > 0 ? fmtSignedPct((pnl / p.notional_usd) * 100) : '—'}
-              </b>
-              <ChevronDown size={14} />
-            </summary>
-            <div className="ext-extra">
-              {p && (
-                <>
-                  <span>
-                    {isZh ? '推算数量' : 'Inferred quantity'}{' '}
-                    <b className="sensitive">{p.qty.toLocaleString('en-US', { maximumFractionDigits: 12 })}</b>
-                  </span>
-                  <span>
-                    {isZh ? '开仓名义价值' : 'Entry notional'} <b className="sensitive">{cur.money(p.notional_usd)}</b>
-                  </span>
-                  {p.mark_price > 0 && (
-                    <span>
-                      {isZh ? '标记价格' : 'Mark price'} <b className="sensitive">{fmtPrice(p.mark_price)}</b>
-                    </span>
-                  )}
-                </>
-              )}
-              <WatcherPnl pos={pos} isZh={isZh} />
-              <span className="basis-full">
-                <WatcherLeverage pos={pos} isZh={isZh} />
-              </span>
-            </div>
-          </details>
-        )
-      })}
-    </div>
-  )
 }
 
 export const PublicCopyWatcherPanel = memo(function PublicCopyWatcherPanel({ onGoConfigureBark }: PublicCopyWatcherPanelProps) {
@@ -483,6 +315,10 @@ export const PublicCopyWatcherPanel = memo(function PublicCopyWatcherPanel({ onG
   const [money, setMoney] = useState(false)
   const [showAdd, setShowAdd] = useState(false)
   const current = items.find((i) => i.portfolio_id === selected) ?? items[0]
+  const currentId = current?.portfolio_id
+  const toggleOrders = useCallback(() => {
+    if (currentId) setExpandedOrders(prev => ({ ...prev, [currentId]: !prev[currentId] }))
+  }, [currentId])
 
   return (
     <div data-testid="public-watcher-view" className="otl-panel-swap">
@@ -828,416 +664,228 @@ export const PublicCopyWatcherPanel = memo(function PublicCopyWatcherPanel({ onG
               />
             ))}
           </div>
-          {items
-            .filter((item) => item === current)
-            .map((item) => {
-              const showOrders = Boolean(expandedOrders[item.portfolio_id])
-              const idTail = item.portfolio_id.slice(-6)
-              const positions = new Map<string, WatcherPosition>()
-              for (const p of item.inferred_positions) {
-                positions.set(`${p.symbol}:${p.position_side}`, {
-                  symbol: p.symbol,
-                  position_side: p.position_side,
-                  inferred: p,
-                })
-              }
-              for (const p of item.public_position_leverages ?? []) {
-                const key = `${p.symbol}:${p.position_side}`
-                positions.set(key, { ...positions.get(key), ...p })
-              }
-              return (
-                <article
-                  key={item.portfolio_id}
-                  aria-labelledby={`watcher-name-${item.portfolio_id}`}
-                  data-testid={`watcher-card-${item.portfolio_id}`}
-                  className="otl-watcher-card min-w-0 space-y-3"
-                >
-                  <div className="lead-pair">
-                    <LeadChart
-                      readChart={readChart}
-                      id={item.portfolio_id}
-                      demo={!!status?.demo_mode}
-                      days={days}
-                      setDays={setDays}
-                      money={money}
-                      setMoney={setMoney}
-                    />
-                    <aside className="ext-card lead-meta">
-                      <div className="flex flex-wrap items-center gap-2.5 min-w-0 text-[12px]">
-                        <h3 id={`watcher-name-${item.portfolio_id}`} className="text-[17px] font-semibold">
-                          {item.nickname}
-                        </h3>
+          <article
+            key={current.portfolio_id}
+            aria-labelledby={`watcher-name-${current.portfolio_id}`}
+            data-testid={`watcher-card-${current.portfolio_id}`}
+            className="otl-watcher-card min-w-0 space-y-3"
+          >
+            <div className="lead-pair">
+              <LeadChart
+                readChart={readChart}
+                id={current.portfolio_id}
+                demo={!!status?.demo_mode}
+                days={days}
+                setDays={setDays}
+                money={money}
+                setMoney={setMoney}
+              />
+              <aside className="ext-card lead-meta">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0 text-[12px]">
+                  <h3 id={`watcher-name-${current.portfolio_id}`} className="text-[17px] font-semibold">
+                    {current.nickname}
+                  </h3>
 
-                        {!item.enabled ? (
-                          <span className="text-[var(--fg-3)]">· {isZh ? '已暂停盯盘' : 'Paused'}</span>
-                        ) : item.probe_error ? (
-                          <span className="text-[var(--warn)]">
-                            · {isZh ? '名额数据待更新' : 'Slot data unavailable'}
-                          </span>
-                        ) : item.has_open_slot ? (
-                          <span
-                            data-testid={`slot-open-badge-${item.portfolio_id}`}
-                            className="inline-flex items-center gap-1.5 font-semibold txt-pos"
-                          >
-                            <span className="otl-venue-dot" style={{ background: 'var(--pos)' }} />
-                            <span>
-                              {isZh
-                                ? `空出 ${item.available_slots} 个名额 (${item.current_copy_count} / ${item.max_copy_count})`
-                                : `${item.available_slots} Slots Open (${item.current_copy_count} / ${item.max_copy_count})`}
-                            </span>
-                          </span>
-                        ) : item.max_copy_count > 0 ? (
-                          <span className="text-[var(--fg-2)]">
-                            {isZh
-                              ? `满员盯盘中 (${item.current_copy_count} / ${item.max_copy_count})`
-                              : `Full · Watching (${item.current_copy_count} / ${item.max_copy_count})`}
-                          </span>
-                        ) : (
-                          <span className="text-[var(--fg-3)]">· {isZh ? '等待首次探测…' : 'Probing…'}</span>
-                        )}
+                  {!current.enabled ? (
+                    <span className="text-[var(--fg-3)]">· {isZh ? '已暂停盯盘' : 'Paused'}</span>
+                  ) : current.probe_error ? (
+                    <span className="text-[var(--warn)]">
+                      · {isZh ? '名额数据待更新' : 'Slot data unavailable'}
+                    </span>
+                  ) : current.has_open_slot ? (
+                    <span
+                      data-testid={`slot-open-badge-${current.portfolio_id}`}
+                      className="inline-flex items-center gap-1.5 font-semibold txt-pos"
+                    >
+                      <span className="otl-venue-dot" style={{ background: 'var(--pos)' }} />
+                      <span>
+                        {isZh
+                          ? `空出 ${current.available_slots} 个名额 (${current.current_copy_count} / ${current.max_copy_count})`
+                          : `${current.available_slots} Slots Open (${current.current_copy_count} / ${current.max_copy_count})`}
+                      </span>
+                    </span>
+                  ) : current.max_copy_count > 0 ? (
+                    <span className="text-[var(--fg-2)]">
+                      {isZh
+                        ? `满员盯盘中 (${current.current_copy_count} / ${current.max_copy_count})`
+                        : `Full · Watching (${current.current_copy_count} / ${current.max_copy_count})`}
+                    </span>
+                  ) : (
+                    <span className="text-[var(--fg-3)]">· {isZh ? '等待首次探测…' : 'Probing…'}</span>
+                  )}
 
-                        <span className="text-[var(--fg-3)]">
-                          {isZh ? '币安带单' : 'Binance Copy'}
-                          {item.min_copy_usd > 0
-                            ? isZh
-                              ? ` · 起跟 ${item.min_copy_usd.toLocaleString()} U`
-                              : ` · Min ${item.min_copy_usd.toLocaleString()} U`
-                            : ''}
-                          {item.profit_sharing_rate
-                            ? isZh
-                              ? ` · 分润 ${Number(item.profit_sharing_rate).toFixed(0)}%`
-                              : ` · Share ${Number(item.profit_sharing_rate).toFixed(0)}%`
-                            : ''}
-                          {` · #${idTail}`}
-                        </span>
+                  <span className="text-[var(--fg-3)]">
+                    {isZh ? '币安带单' : 'Binance Copy'}
+                    {current.min_copy_usd > 0
+                      ? isZh
+                        ? ` · 起跟 ${current.min_copy_usd.toLocaleString()} U`
+                        : ` · Min ${current.min_copy_usd.toLocaleString()} U`
+                      : ''}
+                    {current.profit_sharing_rate
+                      ? isZh
+                        ? ` · 分润 ${Number(current.profit_sharing_rate).toFixed(0)}%`
+                        : ` · Share ${Number(current.profit_sharing_rate).toFixed(0)}%`
+                      : ''}
+                    {` · #${current.portfolio_id.slice(-6)}`}
+                  </span>
 
-                        <a
-                          href={item.lead_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium text-[var(--accent)] hover:underline"
-                        >
-                          {isZh ? '带单主页 ↗' : 'Profile ↗'}
-                        </a>
+                  <a
+                    href={current.lead_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--accent)] hover:underline"
+                  >
+                    {isZh ? '带单主页 ↗' : 'Profile ↗'}
+                  </a>
 
-                        <button
-                          type="button"
-                          data-testid={`copy-trader-link-${item.portfolio_id}`}
-                          onClick={() => void copyLinkSafe(item.portfolio_id, item.lead_url)}
-                          className="otl-btn-ghost h-6 px-1.5"
-                          title={item.lead_url}
-                        >
-                          {copiedId === item.portfolio_id ? <Check size={12} /> : <Copy size={12} />}
-                          <span>
-                            {copiedId === item.portfolio_id
-                              ? isZh
-                                ? '已复制 ✓'
-                                : 'Copied ✓'
-                              : isZh
-                                ? '复制链接'
-                                : 'Copy Link'}
-                          </span>
-                        </button>
-                      </div>
+                  <button
+                    type="button"
+                    data-testid={`copy-trader-link-${current.portfolio_id}`}
+                    onClick={() => void copyLinkSafe(current.portfolio_id, current.lead_url)}
+                    className="otl-btn-ghost h-6 px-1.5"
+                    title={current.lead_url}
+                  >
+                    {copiedId === current.portfolio_id ? <Check size={12} /> : <Copy size={12} />}
+                    <span>
+                      {copiedId === current.portfolio_id
+                        ? isZh
+                          ? '已复制 ✓'
+                          : 'Copied ✓'
+                        : isZh
+                          ? '复制链接'
+                          : 'Copy Link'}
+                    </span>
+                  </button>
+                </div>
 
-                      <dl className="lead-funds">
-                        <div className="flex flex-col gap-0.5">
-                          <dt
-                            className="text-[var(--fg-3)]"
-                            title={
-                              isZh
-                                ? '币安公布的资产管理规模，含带单员及跟单者资金'
-                                : 'Binance AUM includes lead trader and copier funds'
-                            }
-                          >
-                            {isZh ? '资产管理规模' : 'Assets under management'}
-                          </dt>
-                          <dd className="sensitive tabular-nums font-medium">
-                            {item.aum_usd == null ? '—' : cur.money(item.aum_usd)}
-                          </dd>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          <dt className="text-[var(--fg-3)]">{isZh ? '跟单者总资产' : 'Copier assets'}</dt>
-                          <dd className="sensitive tabular-nums font-medium">
-                            {item.copier_assets_usd == null ? '—' : cur.money(item.copier_assets_usd)}
-                          </dd>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          <dt className="text-[var(--fg-3)]">
-                            {isZh ? '带单保证金余额' : 'Lead trader margin balance'}
-                          </dt>
-                          <dd className="sensitive tabular-nums font-medium">
-                            {item.lead_margin_balance_usd == null ? '—' : cur.money(item.lead_margin_balance_usd)}
-                          </dd>
-                        </div>
-                      </dl>
-                      {!!item.trade_updated_at_ms && (
-                        <small>
-                          {isZh ? '持仓快照' : 'Snapshot'}　{beijingDateTime(item.trade_updated_at_ms).slice(5, 16)}{' '}
-                          (UTC+8)
-                        </small>
-                      )}
-                      {!status?.demo_mode && (
-                        <div className="flex flex-wrap items-center gap-3.5 text-[12px]">
-                          {!hasBark && (
-                            <span className="text-[var(--fg-3)]">
-                              {isZh ? '手机提醒待配置' : 'Set up Bark for mobile alerts'}
-                            </span>
-                          )}
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
-                            <span>{isZh ? '空位响铃' : 'Slot Alarm'}</span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-label={isZh ? '空位响铃' : 'Slot Alarm'}
-                              disabled={!hasBark || busyTargets.has(item.portfolio_id)}
-                              aria-checked={hasBark && item.slot_alert}
-                              data-testid={`toggle-slot-alert-${item.portfolio_id}`}
-                              onClick={() => void handlePatch(item, { slot_alert: !item.slot_alert })}
-                              className="otl-switch disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              <span className="otl-switch-knob" />
-                            </button>
-                          </label>
-
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
-                            <span>{isZh ? '调仓推送' : 'Trade Chime'}</span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-label={isZh ? '调仓推送' : 'Trade Chime'}
-                              disabled={!hasBark || busyTargets.has(item.portfolio_id)}
-                              aria-checked={hasBark && item.trade_alert}
-                              data-testid={`toggle-trade-alert-${item.portfolio_id}`}
-                              onClick={() => void handlePatch(item, { trade_alert: !item.trade_alert })}
-                              className="otl-switch disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              <span className="otl-switch-knob" />
-                            </button>
-                          </label>
-
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
-                            <span>{isZh ? '启用' : 'Active'}</span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-label={isZh ? '启用盯盘' : 'Enable Watcher'}
-                              disabled={busyTargets.has(item.portfolio_id)}
-                              aria-checked={item.enabled}
-                              data-testid={`toggle-enabled-${item.portfolio_id}`}
-                              onClick={() => void handlePatch(item, { enabled: !item.enabled })}
-                              className="otl-switch"
-                            >
-                              <span className="otl-switch-knob" />
-                            </button>
-                          </label>
-
-                          <button
-                            type="button"
-                            data-testid={`test-ring-${item.portfolio_id}`}
-                            disabled={!hasBark || testingId === item.portfolio_id}
-                            onClick={() => void handleTestRing(item.portfolio_id)}
-                            className="otl-btn"
-                          >
-                            {testingId === item.portfolio_id
-                              ? isZh
-                                ? '推送中…'
-                                : 'Sending…'
-                              : isZh
-                                ? '测试响铃'
-                                : 'Test Ring'}
-                          </button>
-
-                          <button
-                            type="button"
-                            data-testid={`remove-watcher-${item.portfolio_id}`}
-                            disabled={busyTargets.has(item.portfolio_id)}
-                            onClick={() => void handleDelete(item.portfolio_id, item.nickname)}
-                            className="otl-btn text-[var(--fg-3)] hover:text-[var(--err)]"
-                            title={isZh ? '移除该盯盘目标' : 'Remove watched trader'}
-                          >
-                            {isZh ? '移除' : 'Remove'}
-                          </button>
-                        </div>
-                      )}
-                    </aside>
+                <dl className="lead-funds">
+                  <div className="flex flex-col gap-0.5">
+                    <dt
+                      className="text-[var(--fg-3)]"
+                      title={
+                        isZh
+                          ? '币安公布的资产管理规模，含带单员及跟单者资金'
+                          : 'Binance AUM includes lead trader and copier funds'
+                      }
+                    >
+                      {isZh ? '资产管理规模' : 'Assets under management'}
+                    </dt>
+                    <dd className="sensitive tabular-nums font-medium">
+                      {current.aum_usd == null ? '—' : cur.money(current.aum_usd)}
+                    </dd>
                   </div>
-                  <section className="ext-card space-y-3">
-                    {(item.probe_error || item.probe_error_zh) && (
-                      <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
-                        {isZh ? item.probe_error_zh || item.probe_error : item.probe_error}
-                        {item.slot_updated_at_ms
-                          ? (isZh ? ' · 上次名额数据 ' : ' · Last slot data ') +
-                            new Date(item.slot_updated_at_ms).toLocaleString(locale)
-                          : ''}
-                      </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className="text-[var(--fg-3)]">{isZh ? '跟单者总资产' : 'Copier assets'}</dt>
+                    <dd className="sensitive tabular-nums font-medium">
+                      {current.copier_assets_usd == null ? '—' : cur.money(current.copier_assets_usd)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className="text-[var(--fg-3)]">
+                      {isZh ? '带单保证金余额' : 'Lead trader margin balance'}
+                    </dt>
+                    <dd className="sensitive tabular-nums font-medium">
+                      {current.lead_margin_balance_usd == null ? '—' : cur.money(current.lead_margin_balance_usd)}
+                    </dd>
+                  </div>
+                </dl>
+                {!!current.trade_updated_at_ms && (
+                  <small>
+                    {isZh ? '持仓快照' : 'Snapshot'}　{beijingDateTime(current.trade_updated_at_ms).slice(5, 16)}{' '}
+                    (UTC+8)
+                  </small>
+                )}
+                {!status?.demo_mode && (
+                  <div className="flex flex-wrap items-center gap-3.5 text-[12px]">
+                    {!hasBark && (
+                      <span className="text-[var(--fg-3)]">
+                        {isZh ? '手机提醒待配置' : 'Set up Bark for mobile alerts'}
+                      </span>
                     )}
-
-                    {item.leverage_lookup_failed && (
-                      <div className="text-[13px] text-[var(--warn)]">
-                        {isZh
-                          ? '公开仓位读取失败，杠杆待刷新。'
-                          : 'Public positions are unavailable. Leverage will be refreshed.'}
-                      </div>
-                    )}
-                    {item.trade_stale && (
-                      <div className="pl-3 border-l-2 border-[var(--err)] text-[13px] text-[var(--err)]">
-                        {(isZh ? item.trade_error_zh || item.trade_error : item.trade_error) ||
-                          (isZh ? '公开成交数据暂不可用。' : 'Public trade data unavailable.')}{' '}
-                        {item.trade_updated_at_ms
-                          ? (isZh ? '上次成功读取于 ' : 'Last updated ') +
-                            new Date(item.trade_updated_at_ms).toLocaleString(locale)
-                          : isZh
-                            ? '尚无可核实的更新时间。'
-                            : 'Last update time is unknown.'}
-                      </div>
-                    )}
-                    {Boolean(item.pending_alert_count) && (
-                      <div className="text-[13px] text-[var(--warn)]">
-                        {isZh
-                          ? `${item.pending_alert_count} 条手机提醒待重试`
-                          : `${item.pending_alert_count} mobile alerts awaiting retry`}
-                      </div>
-                    )}
-
-                    <div className="space-y-3">
-                      <div>
-                        <div className="ext-head">
-                          <h3>
-                            {item.trade_stale || !item.enabled
-                              ? isZh
-                                ? '上次持仓快照'
-                                : 'Last position snapshot'
-                              : isZh
-                                ? '当前持仓'
-                                : 'Current positions'}
-                          </h3>
-                          <small>
-                            {positions.size} {isZh ? '个仓位 · 推算数据' : 'positions · estimated'} · {cur.code}
-                          </small>
-                        </div>
-                        {positions.size > 0 ? (
-                          <LivePositions rows={Array.from(positions.values())} item={item} isZh={isZh} />
-                        ) : (
-                          <span className="inline-flex items-center gap-2 flex-wrap text-[var(--fg-3)]">
-                            <span>{isZh ? '暂无可展示的推算持仓' : 'No inferred positions to display'}</span>
-                            {item.recent_orders[0] && (
-                              <>
-                                <span>· {isZh ? '最近动作：' : 'Last: '}</span>
-                                <InstrumentMark instrument={item.recent_orders[0].symbol} exchange="BINANCE" />
-                                <span>
-                                  {`${item.recent_orders[0].time_bj} ${item.recent_orders[0].symbol} ${
-                                    isZh
-                                      ? item.recent_orders[0].action_zh
-                                      : item.recent_orders[0].action_en || item.recent_orders[0].action_zh
-                                  } `}
-                                  <span className="sensitive">
-                                    {`${item.recent_orders[0].executed_qty} @ ${fmtPrice(item.recent_orders[0].avg_price)}`}
-                                  </span>
-                                </span>
-                              </>
-                            )}
-                          </span>
-                        )}
-                      </div>
-
-                      {Boolean(item.uncertain_symbols?.length) && (
-                        <span className="text-[13px] text-[var(--fg-2)]">
-                          {item.uncertain_symbols?.join('、')}
-                          {isZh
-                            ? ' 的单向成交缺少持仓基线，无法确认净持仓。'
-                            : ' one-way fills lack a position baseline. Net exposure is unknown.'}
-                        </span>
-                      )}
-                    </div>
-                  </section>
-                  <WatcherClosedPositions item={item} isZh={isZh} />
-                  {item.recent_orders.length > 0 && (
-                    <section className="ext-card">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
+                      <span>{isZh ? '空位响铃' : 'Slot Alarm'}</span>
                       <button
                         type="button"
-                        data-no-press="true"
-                        onClick={() =>
-                          setExpandedOrders((prev) => ({
-                            ...prev,
-                            [item.portfolio_id]: !prev[item.portfolio_id],
-                          }))
-                        }
-                        className="inline-flex items-center gap-1 text-[13px] text-[var(--fg-2)] hover:text-[var(--fg)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                        role="switch"
+                        aria-label={isZh ? '空位响铃' : 'Slot Alarm'}
+                        disabled={!hasBark || busyTargets.has(current.portfolio_id)}
+                        aria-checked={hasBark && current.slot_alert}
+                        data-testid={`toggle-slot-alert-${current.portfolio_id}`}
+                        onClick={() => void handlePatch(current, { slot_alert: !current.slot_alert })}
+                        className="otl-switch disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <span>
-                          {showOrders
-                            ? isZh
-                              ? '收起公开成交记录'
-                              : 'Hide Recent Orders'
-                            : isZh
-                              ? `查看最近公开成交 (${item.recent_orders.length} 笔)`
-                              : `Recent Public Orders (${item.recent_orders.length})`}
-                        </span>
-                        <ChevronDown
-                          size={13}
-                          className={`transition-transform duration-150 ${showOrders ? 'rotate-180' : ''}`}
-                        />
+                        <span className="otl-switch-knob" />
                       </button>
+                    </label>
 
-                      {/* Expandable Recent Public Orders Table */}
-                      <AnimatedCollapse open={showOrders && item.recent_orders.length > 0}>
-                        <div className="overflow-x-auto border-t border-[var(--border)] mt-1">
-                          <table className="otl-table">
-                            <thead>
-                              <tr>
-                                <th>{isZh ? '成交时间 (北京)' : 'Time (UTC+8)'}</th>
-                                <th>{isZh ? '合约标的' : 'Symbol'}</th>
-                                <th>{isZh ? '开平动作' : 'Action'}</th>
-                                <th className="text-right">{isZh ? '成交数量' : 'Qty'}</th>
-                                <th className="text-right">{isZh ? '成交均价' : 'Avg Price'}</th>
-                                <th className="text-right">{isZh ? '已实现盈亏' : 'Realized PnL'}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {item.recent_orders.map((ord, idx) => (
-                                <tr key={`${ord.order_time_ms}-${ord.symbol}-${idx}`}>
-                                  <td className="whitespace-nowrap text-[var(--fg-2)]">{ord.time_bj}</td>
-                                  <td className="whitespace-nowrap">
-                                    <span className="inline-flex items-center gap-2">
-                                      <InstrumentMark instrument={ord.symbol} exchange="BINANCE" />
-                                      <b>{ord.symbol}</b>
-                                      <span className="text-[13px] text-[var(--fg-3)]">
-                                        {ord.order_type === 'MARKET'
-                                          ? isZh
-                                            ? '市价'
-                                            : 'Market'
-                                          : isZh
-                                            ? '限价'
-                                            : 'Limit'}
-                                      </span>
-                                    </span>
-                                  </td>
-                                  <td className="whitespace-nowrap font-medium">
-                                    {isZh ? ord.action_zh : ord.action_en || ord.action_zh}
-                                  </td>
-                                  <td className="text-right whitespace-nowrap sensitive">{ord.executed_qty}</td>
-                                  <td className="text-right whitespace-nowrap">{fmtPrice(ord.avg_price)}</td>
-                                  <td
-                                    className={`text-right font-semibold whitespace-nowrap sensitive ${
-                                      Math.abs(ord.realized_pnl) > 0.005
-                                        ? pnlTone(ord.realized_pnl)
-                                        : 'text-[var(--fg-3)]'
-                                    }`}
-                                  >
-                                    {Math.abs(ord.realized_pnl) > 0.005 ? cur.signedMoney(ord.realized_pnl) : '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </AnimatedCollapse>
-                    </section>
-                  )}
-                </article>
-              )
-            })}
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
+                      <span>{isZh ? '调仓推送' : 'Trade Chime'}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={isZh ? '调仓推送' : 'Trade Chime'}
+                        disabled={!hasBark || busyTargets.has(current.portfolio_id)}
+                        aria-checked={hasBark && current.trade_alert}
+                        data-testid={`toggle-trade-alert-${current.portfolio_id}`}
+                        onClick={() => void handlePatch(current, { trade_alert: !current.trade_alert })}
+                        className="otl-switch disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <span className="otl-switch-knob" />
+                      </button>
+                    </label>
+
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--fg-2)]">
+                      <span>{isZh ? '启用' : 'Active'}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={isZh ? '启用盯盘' : 'Enable Watcher'}
+                        disabled={busyTargets.has(current.portfolio_id)}
+                        aria-checked={current.enabled}
+                        data-testid={`toggle-enabled-${current.portfolio_id}`}
+                        onClick={() => void handlePatch(current, { enabled: !current.enabled })}
+                        className="otl-switch"
+                      >
+                        <span className="otl-switch-knob" />
+                      </button>
+                    </label>
+
+                    <button
+                      type="button"
+                      data-testid={`test-ring-${current.portfolio_id}`}
+                      disabled={!hasBark || testingId === current.portfolio_id}
+                      onClick={() => void handleTestRing(current.portfolio_id)}
+                      className="otl-btn"
+                    >
+                      {testingId === current.portfolio_id
+                        ? isZh
+                          ? '推送中…'
+                          : 'Sending…'
+                        : isZh
+                          ? '测试响铃'
+                          : 'Test Ring'}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid={`remove-watcher-${current.portfolio_id}`}
+                      disabled={busyTargets.has(current.portfolio_id)}
+                      onClick={() => void handleDelete(current.portfolio_id, current.nickname)}
+                      className="otl-btn text-[var(--fg-3)] hover:text-[var(--err)]"
+                      title={isZh ? '移除该盯盘目标' : 'Remove watched trader'}
+                    >
+                      {isZh ? '移除' : 'Remove'}
+                    </button>
+                  </div>
+                )}
+              </aside>
+            </div>
+            <WatcherActivity
+              item={current}
+              showOrders={Boolean(expandedOrders[current.portfolio_id])}
+              onToggleOrders={toggleOrders}
+            />
+          </article>
         </div>
       )}
     </div>
