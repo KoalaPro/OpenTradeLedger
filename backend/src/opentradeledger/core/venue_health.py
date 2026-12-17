@@ -10,9 +10,8 @@ from typing import Any
 
 import httpx
 
-from opentradeledger.adapters.easicoin.identity import EasiCoinIdentityError
 from opentradeledger.adapters.gate.client import is_unopened_gate_copy_probe
-from opentradeledger.core.account_partition import AccountIdentityError, parse_adapter_id
+from opentradeledger.core.account_partition import AccountIdentityError, PreWriteIdentityError, parse_adapter_id
 from opentradeledger.core.store import LedgerStore
 
 VENUE_HEALTH_META_KEY = "venue_health"
@@ -136,7 +135,7 @@ def _sanitize_raw_error(raw: Any, max_len: int = 280) -> str:
 
 def humanize_exchange_error(venue_id: str, raw_err: Any) -> dict[str, str]:
     """Classify cryptic exchange HTTP/API errors into clear bilingual explanations + sanitized raw detail."""
-    if isinstance(raw_err, (EasiCoinIdentityError, AccountIdentityError)):
+    if isinstance(raw_err, (PreWriteIdentityError, AccountIdentityError)):
         return {"code": raw_err.code, "reason": raw_err.reason, "reason_zh": raw_err.reason_zh, "raw": ""}
     raw_clean = _sanitize_raw_error(raw_err)
     status = getattr(raw_err, "status_code", None)

@@ -113,6 +113,14 @@ def mint_account_id(
     return f"{base}{ACCOUNT_SEP}{uuid4().hex[:12]}"
 
 
+class PreWriteIdentityError(RuntimeError):
+    """The adapter rejected the account before writing any partition data."""
+
+    code: str
+    reason: str
+    reason_zh: str
+
+
 class AccountIdentityError(RuntimeError):
     """Raised when an account credential duplicates an active/archived UID or mismatches a bound partition."""
 

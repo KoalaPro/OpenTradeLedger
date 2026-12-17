@@ -431,10 +431,19 @@ class BaseExchangeAdapter(ABC):
                             fps.add(fp)
         return fps
 
+    reports_fiat_buys = False
+    subaccounts_alias: str | None = None
+    subaccount_equity_alias: str | None = None
     family_client_type: type | None = None
 
     fetch_family = None
     attach_peer_receipts = None
+
+    def prepare_family_capital_context(
+        self, store: "LedgerStore", identities: Mapping[str, tuple[str, str]],
+    ) -> dict[str, dict[str, Any]]:
+        """Map each local account to its internal transfers using only this venue's UID and role pairs."""
+        return {}
 
     def prepare_family_rebate_context(self, store: "LedgerStore", account_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Provide receipt evidence for the visible accounts of this exchange only."""

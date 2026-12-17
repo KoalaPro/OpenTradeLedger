@@ -7,13 +7,13 @@ from typing import Any, Protocol
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from opentradeledger.adapters.easicoin.identity import EasiCoinIdentityError
 from opentradeledger.adapters.registry import AdapterRegistry
 from opentradeledger.api.routes_accounts import register_account_list
 from opentradeledger.api.routes_imports import register_import_routes
 from opentradeledger.api.schemas import ExchangeUpsertRequest
 from opentradeledger.core.account_partition import (
     AccountIdentityError,
+    PreWriteIdentityError,
     deterministic_uid_suffix,
     is_secondary_account_id,
     mask_uid,
@@ -169,7 +169,7 @@ def register_exchange_routes(
             res = await sync_manager.sync_candidate_and_commit(temp_cred, eff_expected_rev)
         except CredentialEditConflict:
             raise
-        except (EasiCoinIdentityError, AccountIdentityError) as exc:
+        except (PreWriteIdentityError, AccountIdentityError) as exc:
             return JSONResponse(status_code=409, content={
                 "detail": exc.reason, "detail_zh": exc.reason_zh,
                 "error_code": exc.code, "committed": False,
@@ -341,7 +341,7 @@ def register_exchange_routes(
                 ]
             out_payload.pop("remote_uid", None)
             return JSONResponse(content=out_payload)
-        except (AccountIdentityError, EasiCoinIdentityError) as exc:
+        except (AccountIdentityError, PreWriteIdentityError) as exc:
             return JSONResponse(
                 status_code=409,
                 content={

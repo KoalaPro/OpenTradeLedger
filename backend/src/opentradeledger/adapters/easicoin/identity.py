@@ -4,8 +4,10 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from opentradeledger.core.account_partition import PreWriteIdentityError
 
-class EasiCoinIdentityError(RuntimeError):
+
+class EasiCoinIdentityError(PreWriteIdentityError):
     """Raised before any venue write when the signed account cannot own this archive."""
 
     messages = {

@@ -8,26 +8,28 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
+from collections import defaultdict
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from opentradeledger.adapters.easicoin.identity import EasiCoinIdentityError
 from opentradeledger.adapters.registry import AdapterRegistry
 from opentradeledger.core.account_partition import (
     AccountIdentityError,
+    PreWriteIdentityError,
     is_secondary_account_id,
     mask_uid,
     parse_adapter_id,
 )
 from opentradeledger.core.booked_close_alerts import BookedCloseAlerts
+from opentradeledger.core.exchange_sync import ExchangeSync
 from opentradeledger.core.ledger_service import LedgerService
-from opentradeledger.core.notifier import bark_configured, bark_destination, dispatch_notification
+from opentradeledger.core.notifier import bark_configured, dispatch_notification
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.sync_schedule import (
     ACTIVE_EQUITY_THRESHOLD_USD,
     BASE_ACTIVE_INTERVAL_SEC,
     IDLE_BACKOFF_LADDER_SEC,
-    should_sync_venue,
+    should_sync_venue as should_sync_venue,
     update_venue_schedule,
 )
 from opentradeledger.core.sync_schedule import EQUITY_CHANGE_DEADBAND_USD as EQUITY_CHANGE_DEADBAND_USD
@@ -64,9 +66,12 @@ class SyncManager:
         self.ledger_service = ledger_service
         self.health_tracker = health_tracker or VenueHealthTracker(store)
         self.poll_interval_sec = max(1.0, float(poll_interval_sec))
-        self._stop_event: asyncio.Event | None = None
         self._bg_task: asyncio.Task[None] | None = None
-        self._sync_lock = asyncio.Lock()
+        self._venue_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Limit exchange fan-out separately from each client’s own rate limits.
+        self._slots = asyncio.Semaphore(3)
+        self._credential_lock = asyncio.Lock()
+        self._active_syncs = 0
 
     def _load_schedule(self) -> dict[str, Any]:
         raw = self.store.get_meta("sync_schedule", {})
@@ -264,12 +269,9 @@ class SyncManager:
     async def start(self) -> None:
         if self._bg_task and not self._bg_task.done():
             return
-        self._stop_event = asyncio.Event()
         self._bg_task = asyncio.create_task(self._poll_loop(), name="otl-adaptive-sync")
 
     async def stop(self) -> None:
-        if self._stop_event is not None:
-            self._stop_event.set()
         if self._bg_task is not None:
             self._bg_task.cancel()
             try:
@@ -278,20 +280,74 @@ class SyncManager:
                 pass
             self._bg_task = None
 
+    @contextmanager
+    def _activity(self):
+        self._active_syncs += 1
+        self.ledger_service.syncing = True
+        try:
+            yield
+        finally:
+            self._active_syncs -= 1
+            self.ledger_service.syncing = self._active_syncs > 0
+
+    def _enabled_venues(self, target: str | None = None) -> list[str]:
+        return list(dict.fromkeys(
+            cred.effective_adapter_id for cred in self.vault.list_decrypted()
+            if cred.enabled and (not target or target in {cred.venue_id.lower(), cred.effective_adapter_id})
+            and self.registry.get(cred.effective_adapter_id) is not None
+        ))
+
     async def _poll_loop(self) -> None:
-        assert self._stop_event is not None
-        while not self._stop_event.is_set():
-            try:
-                if not self.ledger_service.is_demo_active() and self.vault.list_decrypted():
-                    await self.sync_all(force_all=False)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("Background adaptive sync tick failed: %s", exc)
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self.poll_interval_sec)
-            except asyncio.TimeoutError:
-                continue
+        pending: dict[str, asyncio.Task[None]] = {}
+        # A slow response can span multiple ticks. Never queue duplicate polls.
+        async with asyncio.TaskGroup() as group:
+            while True:
+                try:
+                    if not self.ledger_service.is_demo_active():
+                        for venue in self._enabled_venues():
+                            if venue in pending and not pending[venue].done():
+                                continue
+                            if not self._venue_locks[venue].locked():
+                                pending[venue] = group.create_task(self._poll_venue(venue), name=f"otl-sync-{venue}")
+                except Exception as exc:
+                    logger.warning("Background adaptive sync tick failed: %s", exc)
+                await asyncio.sleep(self.poll_interval_sec)
+
+    async def _poll_venue(self, venue: str) -> None:
+        try:
+            await self._sync_venue(venue, background=True)
+        except Exception as exc:
+            logger.warning("Background sync failed for %s: %s", venue, type(exc).__name__)
+
+    async def _sync_venue(
+        self, venue: str, *, target: str | None = None, force_all: bool = False, background: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        async with self._venue_locks[venue], self._slots:
+            # A credential can be changed or deleted while this task waits.
+            if background and self.ledger_service.is_demo_active():
+                return {}
+            adapter = self.registry.get(venue)
+            if adapter is None:
+                return {}
+            credentials = self.vault.list_for_adapter(venue)
+            with self._activity():
+                schedule = self._load_schedule()
+                runner = ExchangeSync(self.store, self.vault, self.health_tracker, self._maybe_notify)
+                results, updated = await runner.run(
+                    adapter, credentials, schedule, target_vid=target, force_all=force_all,
+                    now_s=int(time.time()), base_iv=max(1, int(round(self.poll_interval_sec))),
+                )
+                if updated:
+                    # No await between reading and publishing. Preserve other venues'
+                    # commits and deletions made while this exchange awaited the network.
+                    latest = self._load_schedule()
+                    changes = {key: entry for key, entry in schedule.items() if key in updated}
+                    if any(latest.get(key) != entry for key, entry in changes.items()):
+                        self._save_schedule({**latest, **changes})
+                    now_ms = int(time.time() * 1000)
+                    self.store.set_meta("last_sync_ms", now_ms)
+                    self.ledger_service.last_sync_ms = now_ms
+                return results
 
     async def sync_all(
         self,
@@ -299,234 +355,37 @@ class SyncManager:
         force_all: bool = False,
         venue_id: str | None = None,
     ) -> dict[str, Any]:
-        async with self._sync_lock:
-            self.ledger_service.syncing = True
-            now_s = int(time.time())
-            base_iv = max(1, int(round(self.poll_interval_sec)))
-            schedule = self._load_schedule()
-            target_vid = venue_id.strip().lower() if venue_id else None
-            results: dict[str, dict[str, Any]] = {}
-            initial_schedule = schedule.copy()
-            any_synced = False
-            try:
-                all_creds = self.vault.list_decrypted()
-                priority_order = {
-                    c.venue_id.lower(): (1 if is_secondary_account_id(c.venue_id.lower()) else 0, idx)
-                    for idx, c in enumerate(all_creds)
-                }
-                for cred in all_creds:
-                    if not cred.enabled:
-                        continue
-                    acct_id = cred.venue_id.lower()
-                    adapter_id = cred.effective_adapter_id
-                    if target_vid and acct_id != target_vid and adapter_id != target_vid:
-                        continue
-                    adapter = self.registry.get(adapter_id)
-                    if adapter is None:
-                        continue
-                    notification_settings = self.store.get_preferences().notifications
-                    close_alerts = BookedCloseAlerts(self.store, acct_id, notification_settings)
-                    force_this = force_all or (target_vid in {acct_id, adapter_id})
-                    if not should_sync_venue(schedule, acct_id, now_s=now_s, force_run=force_this):
-                        st = schedule.get(acct_id) or {}
-                        results[acct_id] = {
-                            "ok": True,
-                            "mode": "skipped_idle_backoff",
-                            "stage": int(st.get("stage") or 0),
-                            "interval_sec": int(st.get("interval_sec") or base_iv),
-                            "next_due_sec": int(st.get("next_due_sec") or 0),
-                        }
-                        await close_alerts.deliver()
-                        continue
-
-                    prev_entry = schedule.get(acct_id) if isinstance(schedule.get(acct_id), dict) else {}
-                    sched_fp_before = tuple(int(x) for x in (prev_entry.get("fingerprint") or []))
-                    scoped_store = self.store.for_account(acct_id, adapter_id)
-                    close_alerts.prepare(adapter, scoped_store, now_s)
-                    client: Any = None
-                    try:
-                        client = adapter.create_client(cred)
-                        outcome = await adapter.sync_with_subaccounts(
-                            client,
-                            scoped_store,
-                            now_s=now_s,
-                            force_full=force_this,
-                            identity={"remote_uid": cred.remote_uid, "account_role": cred.account_role},
-                        )
-                        if outcome.mode == "custom_noop":
-                            await adapter.test_connection(cred)
-                        raw_scope = self.store.venue_scope(acct_id)
-                        kv_uid = str(
-                            raw_scope.get_kv("account_uid")
-                            or adapter.extract_cached_account_uid(scoped_store)
-                            or ""
-                        ).strip()
-                        kv_role = str(raw_scope.get_kv("account_role") or "").strip()
-                        probed_uid = kv_uid
-                        probed_role = kv_role
-                        known_uid = str(cred.remote_uid or kv_uid or "").strip()
-                        synced_role = adapter.synced_account_role(raw_scope, known_uid, now_s)
-                        need_uid = not known_uid
-                        need_role = not (synced_role or cred.account_role or kv_role) and not raw_scope.get_kv("identity_backfilled_v1")
-                        if need_uid or need_role:
-                            info = await adapter.probe_identity(cred)
-                            if isinstance(info, dict):
-                                probed_uid = str(info.get("remote_uid") or probed_uid or "").strip()
-                                probed_role = str(info.get("account_role") or probed_role or "").strip()
-                        eff_uid = str(cred.remote_uid or probed_uid or "").strip()
-                        eff_role = str(synced_role or cred.account_role or probed_role or "").strip()
-
-                        duplicate_owner = None
-                        if eff_uid:
-                            my_prio = priority_order.get(acct_id, (1, 9999))
-                            for other_c in self.vault.list_decrypted():
-                                other_acct = other_c.venue_id.lower()
-                                if other_acct == acct_id or other_c.effective_adapter_id != adapter_id or not other_c.enabled:
-                                    continue
-                                other_uid = str(
-                                    other_c.remote_uid
-                                    or adapter.extract_cached_account_uid(self.store.for_account(other_acct, adapter_id))
-                                    or ""
-                                ).strip()
-                                if not other_uid or other_uid.lower() != eff_uid.lower():
-                                    continue
-                                other_prio = priority_order.get(other_acct, (1, 9999))
-                                if other_prio < my_prio:
-                                    duplicate_owner = other_c
-                                    break
-                                if my_prio < other_prio and is_secondary_account_id(other_acct):
-                                    other_sc = self.store.venue_scope(other_acct)
-                                    other_sc.set_kv("duplicate_uid_conflict", True)
-                                    dup_err = AccountIdentityError(
-                                        "DUPLICATE_ACCOUNT_UID",
-                                        masked_uid=mask_uid(eff_uid),
-                                        existing_label=cred.label or acct_id,
-                                        exchange_name=adapter.meta.display_name,
-                                        exchange_name_zh=adapter.meta.display_name_zh,
-                                    )
-                                    o_err_state = self.health_tracker.record_error(other_acct, dup_err)
-                                    if other_acct in results:
-                                        results[other_acct] = {
-                                            "ok": False,
-                                            "error": o_err_state["error_reason"],
-                                            "error_zh": o_err_state["error_reason_zh"],
-                                            "error_code": o_err_state["error_code"],
-                                            "raw_error": o_err_state["raw_error"],
-                                        }
-
-                        if duplicate_owner is not None:
-                            raw_scope.set_kv("duplicate_uid_conflict", True)
-                            dup_exc = AccountIdentityError(
-                                "DUPLICATE_ACCOUNT_UID",
-                                masked_uid=mask_uid(eff_uid),
-                                existing_label=duplicate_owner.label or duplicate_owner.venue_id,
-                                exchange_name=adapter.meta.display_name,
-                                exchange_name_zh=adapter.meta.display_name_zh,
-                            )
-                            err_state = self.health_tracker.record_error(acct_id, dup_exc)
-                            results[acct_id] = {
-                                "ok": False,
-                                "error": err_state["error_reason"],
-                                "error_zh": err_state["error_reason_zh"],
-                                "error_code": err_state["error_code"],
-                                "raw_error": err_state["raw_error"],
-                            }
-                            continue
-
-                        if raw_scope.get_kv("duplicate_uid_conflict"):
-                            raw_scope.set_kv("duplicate_uid_conflict", False)
-                        if eff_uid and not raw_scope.get_kv("identity_backfilled_v1"):
-                            raw_scope.set_kv("identity_backfilled_v1", True)
-                        if eff_uid and eff_uid != str(raw_scope.get_kv("account_uid") or "").strip():
-                            raw_scope.set_kv("account_uid", eff_uid)
-                        if eff_role and eff_role != kv_role:
-                            raw_scope.set_kv("account_role", eff_role)
-                        if cred.label and cred.label != raw_scope.get_kv("account_label"):
-                            raw_scope.set_kv("account_label", cred.label)
-                        if (eff_uid and eff_uid != cred.remote_uid) or (eff_role and eff_role != cred.account_role):
-                            self.vault.upsert(
-                                cred.model_copy(update={"remote_uid": eff_uid, "account_role": eff_role})
-                            )
-                        acct_title = cred.label or acct_id.upper()
-                        close_alerts.observe(adapter, scoped_store, now_s, acct_title, outcome.equity_usd)
-                        eff_fp_before = outcome.fp_before if outcome.fp_before else (sched_fp_before or outcome.fp_after)
-                        sched = update_venue_schedule(
-                            schedule,
-                            acct_id,
-                            now_s=now_s,
-                            equity_usd=outcome.equity_usd,
-                            has_open_activity=outcome.has_open_activity,
-                            fp_before=eff_fp_before,
-                            fp_after=outcome.fp_after,
-                            base_interval_sec=base_iv,
-                        )
-                        res_row: dict[str, Any] = {
-                            "ok": True,
-                            "mode": outcome.mode,
-                            "equity_usd": round(outcome.equity_usd, 2),
-                            "poll_mode": sched["mode"],
-                            "interval_sec": sched["interval_sec"],
-                            "stage": sched["stage"],
-                        }
-                        if outcome.warnings:
-                            res_row["warnings"] = list(outcome.warnings)
-                        results[acct_id] = res_row
-                        self.health_tracker.record_success(acct_id, warnings=outcome.warnings)
-                        any_synced = True
-                    except Exception as exc:
-                        diag, should_alert = self.health_tracker.record_sync_error(
-                            acct_id, exc, poll_state=prev_entry, forced=force_this,
-                        )
-                        logger.warning("Sync failed for %s: %s", acct_id, diag["raw"])
-                        results[acct_id] = {
-                            "ok": False,
-                            "error": diag["reason"],
-                            "error_zh": diag["reason_zh"],
-                            "error_code": diag["code"],
-                            "raw_error": diag["raw"],
-                        }
-                        if should_alert and bark_destination(self.store.get_preferences().notifications) == close_alerts.destination:
-                            acct_title = cred.label or acct_id.upper()
-                            await self._maybe_notify(
-                                title=f"OpenTradeLedger · {acct_title} 同步异常",
-                                body=diag["reason_zh"] or diag["reason"],
-                            )
-                    finally:
-                        if client is not None and hasattr(client, "aclose"):
-                            try:
-                                await client.aclose()
-                            except Exception:
-                                pass
-                    await close_alerts.deliver()
-
-                if not results:
-                    return {
-                        "ok": False,
-                        "status": "no_accounts",
-                        "synced_ms": int(self.store.get_meta("last_sync_ms", 0) or 0),
-                        "venues": {},
-                        "schedule": self.get_schedule_summary(),
-                    }
-
-                if schedule != initial_schedule:
-                    self._save_schedule(schedule)
-                if any_synced:
-                    now_ms = int(time.time() * 1000)
-                    self.ledger_service.last_sync_ms = now_ms
-                    self.store.set_meta("last_sync_ms", now_ms)
-                return {
-                    "ok": True,
-                    "synced_ms": self.ledger_service.last_sync_ms,
-                    "venues": results,
-                    "schedule": self.get_schedule_summary(),
-                }
-            finally:
-                self.ledger_service.syncing = False
+        target = venue_id.strip().lower() if venue_id else None
+        venues = self._enabled_venues(target)
+        # Even an unexpected local error must not cancel another venue mid-write.
+        batches = await asyncio.gather(
+            *(self._sync_venue(venue, target=target, force_all=force_all) for venue in venues),
+            return_exceptions=True,
+        )
+        results = {}
+        for batch in batches:
+            if isinstance(batch, BaseException):
+                raise batch
+            results.update(batch)
+        if not results:
+            return {
+                "ok": False,
+                "status": "no_accounts",
+                "synced_ms": int(self.store.get_meta("last_sync_ms", 0) or 0),
+                "venues": {},
+                "schedule": self.get_schedule_summary(),
+            }
+        return {
+            "ok": True,
+            "synced_ms": self.ledger_service.last_sync_ms,
+            "venues": dict(sorted(results.items())),
+            "schedule": self.get_schedule_summary(),
+        }
 
     @asynccontextmanager
     async def credential_change(self, venue_id: str, expected_revision: str | None):
         expected = self.vault.revision(venue_id) if expected_revision is None else expected_revision
-        async with self._sync_lock:
+        async with self._venue_locks[parse_adapter_id(venue_id)], self._credential_lock:
             if self.vault.revision(venue_id) != expected:
                 raise CredentialEditConflict()
             yield
@@ -541,295 +400,297 @@ class SyncManager:
         if adapter is None:
             raise ValueError(f"Unsupported exchange adapter: {adapter_id}")
 
-        async with self.credential_change(acct_id, expected_revision):
-            now_s = int(time.time())
-            base_iv = max(1, int(round(self.poll_interval_sec)))
-            existing_cred = self.vault.get_decrypted(acct_id)
-            raw_scope = self.store.venue_scope(acct_id)
-            scoped_store = self.store.for_account(acct_id, adapter_id)
-            has_existing_data = bool(adapter.has_venue_data(scoped_store))
-            prev_bound_uid = str(
-                (existing_cred.remote_uid if existing_cred else "")
-                or raw_scope.get_kv("account_uid")
-                or adapter.extract_cached_account_uid(scoped_store)
+        async with self.credential_change(acct_id, expected_revision), self._slots:
+            with self._activity():
+                return await self._sync_candidate(cred, adapter, acct_id, adapter_id)
+
+    async def _sync_candidate(self, cred, adapter, acct_id, adapter_id) -> dict[str, Any]:
+        now_s = int(time.time())
+        base_iv = max(1, int(round(self.poll_interval_sec)))
+        existing_cred = self.vault.get_decrypted(acct_id)
+        raw_scope = self.store.venue_scope(acct_id)
+        scoped_store = self.store.for_account(acct_id, adapter_id)
+        has_existing_data = bool(adapter.has_venue_data(scoped_store))
+        prev_bound_uid = str(
+            (existing_cred.remote_uid if existing_cred else "")
+            or raw_scope.get_kv("account_uid")
+            or adapter.extract_cached_account_uid(scoped_store)
+            or ""
+        ).strip()
+        id_mode = adapter.meta.identity_mode
+        uses_probe_uid = id_mode == "probe"
+        uses_sync_uid = id_mode == "sync_bound"
+        partition_snap = self.store.snapshot_venue_partition(acct_id)
+        client: Any = None
+        try:
+            is_rotating_existing = (
+                uses_probe_uid
+                and existing_cred is not None
+                and (
+                    existing_cred.api_key.strip() != cred.api_key.strip()
+                    or existing_cred.api_secret.strip() != cred.api_secret.strip()
+                    or existing_cred.passphrase.strip() != getattr(cred, "passphrase", "").strip()
+                )
+            )
+            if not prev_bound_uid and is_rotating_existing and existing_cred is not None:
+                prev_info = await adapter.probe_identity(existing_cred)
+                if isinstance(prev_info, dict) and prev_info.get("remote_uid"):
+                    prev_bound_uid = str(prev_info["remote_uid"]).strip()
+
+            if uses_probe_uid and is_secondary_account_id(acct_id):
+                await self.backfill_unattributed_sibling_uids(adapter_id, exclude_acct_id=acct_id)
+
+            probed = await adapter.probe_identity(cred)
+            family_identity = {
+                "remote_uid": probed.get("remote_uid") or cred.remote_uid,
+                "account_role": probed.get("account_role") or cred.account_role,
+            }
+            early_uid = str(probed.get("remote_uid") or getattr(cred, "remote_uid", "") or "").strip()
+            must_verify_uid = bool(uses_probe_uid)
+            if (
+                uses_probe_uid
+                and isinstance(probed, dict)
+                and probed.get("_transient_error")
+                and not prev_bound_uid
+                and not (is_rotating_existing and has_existing_data)
+            ):
+                raise RuntimeError(str(probed["_transient_error"]))
+
+            self.check_identity_conflicts(
+                account_id=acct_id,
+                adapter_id=adapter_id,
+                api_key=cred.api_key,
+                resolved_uid=early_uid,
+                bound_uid=prev_bound_uid,
+                exchange_name=adapter.meta.display_name,
+                exchange_name_zh=adapter.meta.display_name_zh,
+                require_verified_uid=must_verify_uid,
+                require_uid_for_existing_data=bool(uses_probe_uid and is_rotating_existing and has_existing_data),
+            )
+
+            needs_archive_fp_proof = bool(
+                uses_probe_uid
+                and has_existing_data
+                and not prev_bound_uid
+                and (existing_cred is None or is_rotating_existing)
+            )
+            fresh_fps: set[str] | None = None
+            client = adapter.create_client(cred)
+            if needs_archive_fp_proof:
+                old_fps = adapter.extract_archive_record_fingerprints(
+                    scoped_store,
+                    include_legacy_fallback=True,
+                )
+                self.store.clear_venue_partition_only(acct_id)
+                outcome = await adapter.sync_with_subaccounts(
+                    client,
+                    scoped_store,
+                    now_s=now_s,
+                    force_full=True,
+                    identity=family_identity,
+                )
+                fresh_fps = adapter.extract_archive_record_fingerprints(
+                    scoped_store,
+                    include_legacy_fallback=False,
+                )
+                if (not old_fps) or not (old_fps & fresh_fps):
+                    raise AccountIdentityError(
+                        "ARCHIVE_OWNER_UNVERIFIED",
+                        exchange_name=adapter.meta.display_name,
+                        exchange_name_zh=adapter.meta.display_name_zh,
+                    )
+                self.store.restore_venue_partition(acct_id, partition_snap)
+                outcome = await adapter.sync_with_subaccounts(
+                    client,
+                    scoped_store,
+                    now_s=now_s,
+                    force_full=True,
+                    identity=family_identity,
+                )
+            else:
+                outcome = await adapter.sync_with_subaccounts(
+                    client,
+                    scoped_store,
+                    now_s=now_s,
+                    force_full=True,
+                    identity=family_identity,
+                )
+
+            if outcome.mode == "custom_noop" and not probed:
+                conn_res = await adapter.test_connection(cred)
+                if isinstance(conn_res, dict):
+                    probed = conn_res
+
+            post_sync_kv_uid = (
+                str(raw_scope.get_kv("account_uid") or adapter.extract_cached_account_uid(scoped_store) or "").strip()
+                if uses_sync_uid
+                else str(adapter.extract_cached_account_uid(scoped_store) or "").strip()
+            )
+            resolved_uid = str(
+                probed.get("remote_uid")
+                or getattr(cred, "remote_uid", "")
+                or post_sync_kv_uid
                 or ""
             ).strip()
-            id_mode = adapter.meta.identity_mode
-            uses_probe_uid = id_mode == "probe"
-            uses_sync_uid = id_mode == "sync_bound"
-            partition_snap = self.store.snapshot_venue_partition(acct_id)
-            self.ledger_service.syncing = True
-            client: Any = None
-            try:
-                is_rotating_existing = (
-                    uses_probe_uid
-                    and existing_cred is not None
-                    and (
-                        existing_cred.api_key.strip() != cred.api_key.strip()
-                        or existing_cred.api_secret.strip() != cred.api_secret.strip()
-                        or existing_cred.passphrase.strip() != getattr(cred, "passphrase", "").strip()
-                    )
-                )
-                if not prev_bound_uid and is_rotating_existing and existing_cred is not None:
-                    prev_info = await adapter.probe_identity(existing_cred)
-                    if isinstance(prev_info, dict) and prev_info.get("remote_uid"):
-                        prev_bound_uid = str(prev_info["remote_uid"]).strip()
+            synced_role = adapter.synced_account_role(raw_scope, resolved_uid, now_s)
+            resolved_role = str(
+                synced_role or probed.get("account_role")
+                or getattr(cred, "account_role", "")
+                or (raw_scope.get_kv("account_role") if resolved_uid and resolved_uid == prev_bound_uid else "")
+                or ""
+            ).strip()
+            self.check_identity_conflicts(
+                account_id=acct_id,
+                adapter_id=adapter_id,
+                api_key=cred.api_key,
+                resolved_uid=resolved_uid,
+                bound_uid=prev_bound_uid,
+                exchange_name=adapter.meta.display_name,
+                exchange_name_zh=adapter.meta.display_name_zh,
+                require_verified_uid=must_verify_uid,
+                require_uid_for_existing_data=bool(uses_probe_uid and is_rotating_existing and has_existing_data),
+            )
 
-                if uses_probe_uid and is_secondary_account_id(acct_id):
-                    await self.backfill_unattributed_sibling_uids(adapter_id, exclude_acct_id=acct_id)
-
-                probed = await adapter.probe_identity(cred)
-                family_identity = {
-                    "remote_uid": probed.get("remote_uid") or cred.remote_uid,
-                    "account_role": probed.get("account_role") or cred.account_role,
+            if (uses_probe_uid or uses_sync_uid) and not (existing_cred and prev_bound_uid):
+                active_creds_by_acct = {
+                    c.venue_id.strip().lower(): c
+                    for c in self.vault.list_decrypted()
+                    if c.effective_adapter_id == adapter_id
                 }
-                early_uid = str(probed.get("remote_uid") or getattr(cred, "remote_uid", "") or "").strip()
-                must_verify_uid = bool(uses_probe_uid)
-                if (
-                    uses_probe_uid
-                    and isinstance(probed, dict)
-                    and probed.get("_transient_error")
-                    and not prev_bound_uid
-                    and not (is_rotating_existing and has_existing_data)
-                ):
-                    raise RuntimeError(str(probed["_transient_error"]))
-
-                self.check_identity_conflicts(
-                    account_id=acct_id,
-                    adapter_id=adapter_id,
-                    api_key=cred.api_key,
-                    resolved_uid=early_uid,
-                    bound_uid=prev_bound_uid,
-                    exchange_name=adapter.meta.display_name,
-                    exchange_name_zh=adapter.meta.display_name_zh,
-                    require_verified_uid=must_verify_uid,
-                    require_uid_for_existing_data=bool(uses_probe_uid and is_rotating_existing and has_existing_data),
+                candidate_partitions = (
+                    {adapter_id, *self.store.list_partition_account_ids(adapter_id)}
+                    | set(active_creds_by_acct.keys())
                 )
-
-                needs_archive_fp_proof = bool(
-                    uses_probe_uid
-                    and has_existing_data
-                    and not prev_bound_uid
-                    and (existing_cred is None or is_rotating_existing)
+                verified_uid = str(probed.get("remote_uid") or (post_sync_kv_uid if uses_sync_uid else "")).strip()
+                target_owner_verified = needs_archive_fp_proof or (
+                    has_existing_data and bool(verified_uid) and verified_uid.lower() == prev_bound_uid.lower()
                 )
-                fresh_fps: set[str] | None = None
-                client = adapter.create_client(cred)
-                if needs_archive_fp_proof:
-                    old_fps = adapter.extract_archive_record_fingerprints(
-                        scoped_store,
-                        include_legacy_fallback=True,
-                    )
-                    self.store.clear_venue_partition_only(acct_id)
-                    outcome = await adapter.sync_with_subaccounts(
-                        client,
-                        scoped_store,
-                        now_s=now_s,
-                        force_full=True,
-                        identity=family_identity,
-                    )
-                    fresh_fps = adapter.extract_archive_record_fingerprints(
-                        scoped_store,
-                        include_legacy_fallback=False,
-                    )
-                    if (not old_fps) or not (old_fps & fresh_fps):
-                        raise AccountIdentityError(
-                            "ARCHIVE_OWNER_UNVERIFIED",
-                            exchange_name=adapter.meta.display_name,
-                            exchange_name_zh=adapter.meta.display_name_zh,
+                for other_acct in sorted(candidate_partitions):
+                    if other_acct == acct_id:
+                        continue
+                    other_scoped = self.store.for_account(other_acct, adapter_id)
+                    if not adapter.has_venue_data(other_scoped):
+                        continue
+                    other_cred = active_creds_by_acct.get(other_acct)
+                    other_sc = self.store.venue_scope(other_acct)
+                    other_uid = str(
+                        (other_cred.remote_uid if other_cred else "")
+                        or other_sc.get_kv("account_uid")
+                        or adapter.extract_cached_account_uid(other_scoped)
+                        or ""
+                    ).strip()
+                    if other_uid:
+                        continue
+                    if fresh_fps is None:
+                        fresh_fps = adapter.extract_archive_record_fingerprints(
+                            scoped_store,
+                            include_legacy_fallback=False,
                         )
-                    self.store.restore_venue_partition(acct_id, partition_snap)
-                    outcome = await adapter.sync_with_subaccounts(
-                        client,
-                        scoped_store,
-                        now_s=now_s,
-                        force_full=True,
-                        identity=family_identity,
+                    other_fps = adapter.extract_archive_record_fingerprints(
+                        other_scoped,
+                        include_legacy_fallback=not is_secondary_account_id(other_acct),
                     )
-                else:
-                    outcome = await adapter.sync_with_subaccounts(
-                        client,
-                        scoped_store,
-                        now_s=now_s,
-                        force_full=True,
-                        identity=family_identity,
+                    # Missing or disjoint history cannot establish that a second
+                    # credential belongs to a separate exchange account.
+                    err_code = "ARCHIVE_OWNER_UNVERIFIED"
+                    if other_fps & fresh_fps:
+                        err_code = "DUPLICATE_ACCOUNT_UID" if other_cred else "ARCHIVED_ACCOUNT_UID_EXISTS"
+                    elif target_owner_verified and other_cred is None:
+                        # A verified original row can be rebound independently.
+                        # The disjoint archive stays unclaimed until its own rebind.
+                        continue
+                    raise AccountIdentityError(
+                        err_code,
+                        masked_uid=mask_uid(resolved_uid),
+                        existing_label=(other_cred.label if other_cred else "")
+                        or str(other_sc.get_kv("account_label") or other_acct),
+                        exchange_name=adapter.meta.display_name,
+                        exchange_name_zh=adapter.meta.display_name_zh,
                     )
 
-                if outcome.mode == "custom_noop" and not probed:
-                    conn_res = await adapter.test_connection(cred)
-                    if isinstance(conn_res, dict):
-                        probed = conn_res
+            if raw_scope.get_kv("duplicate_uid_conflict"):
+                raw_scope.set_kv("duplicate_uid_conflict", False)
+            if resolved_uid:
+                raw_scope.set_kv("account_uid", resolved_uid)
+                raw_scope.set_kv("identity_backfilled_v1", True)
+            if resolved_role:
+                raw_scope.set_kv("account_role", resolved_role)
+            if cred.label:
+                raw_scope.set_kv("account_label", cred.label)
 
-                post_sync_kv_uid = (
-                    str(raw_scope.get_kv("account_uid") or adapter.extract_cached_account_uid(scoped_store) or "").strip()
-                    if uses_sync_uid
-                    else str(adapter.extract_cached_account_uid(scoped_store) or "").strip()
-                )
-                resolved_uid = str(
-                    probed.get("remote_uid")
-                    or getattr(cred, "remote_uid", "")
-                    or post_sync_kv_uid
-                    or ""
-                ).strip()
-                synced_role = adapter.synced_account_role(raw_scope, resolved_uid, now_s)
-                resolved_role = str(
-                    synced_role or probed.get("account_role")
-                    or getattr(cred, "account_role", "")
-                    or (raw_scope.get_kv("account_role") if resolved_uid and resolved_uid == prev_bound_uid else "")
-                    or ""
-                ).strip()
-                self.check_identity_conflicts(
-                    account_id=acct_id,
-                    adapter_id=adapter_id,
-                    api_key=cred.api_key,
-                    resolved_uid=resolved_uid,
-                    bound_uid=prev_bound_uid,
-                    exchange_name=adapter.meta.display_name,
-                    exchange_name_zh=adapter.meta.display_name_zh,
-                    require_verified_uid=must_verify_uid,
-                    require_uid_for_existing_data=bool(uses_probe_uid and is_rotating_existing and has_existing_data),
-                )
-
-                if (uses_probe_uid or uses_sync_uid) and not (existing_cred and prev_bound_uid):
-                    active_creds_by_acct = {
-                        c.venue_id.strip().lower(): c
-                        for c in self.vault.list_decrypted()
-                        if c.effective_adapter_id == adapter_id
-                    }
-                    candidate_partitions = (
-                        {adapter_id, *self.store.list_partition_account_ids(adapter_id)}
-                        | set(active_creds_by_acct.keys())
-                    )
-                    verified_uid = str(probed.get("remote_uid") or (post_sync_kv_uid if uses_sync_uid else "")).strip()
-                    target_owner_verified = needs_archive_fp_proof or (
-                        has_existing_data and bool(verified_uid) and verified_uid.lower() == prev_bound_uid.lower()
-                    )
-                    for other_acct in sorted(candidate_partitions):
-                        if other_acct == acct_id:
-                            continue
-                        other_scoped = self.store.for_account(other_acct, adapter_id)
-                        if not adapter.has_venue_data(other_scoped):
-                            continue
-                        other_cred = active_creds_by_acct.get(other_acct)
-                        other_sc = self.store.venue_scope(other_acct)
-                        other_uid = str(
-                            (other_cred.remote_uid if other_cred else "")
-                            or other_sc.get_kv("account_uid")
-                            or adapter.extract_cached_account_uid(other_scoped)
-                            or ""
-                        ).strip()
-                        if other_uid:
-                            continue
-                        if fresh_fps is None:
-                            fresh_fps = adapter.extract_archive_record_fingerprints(
-                                scoped_store,
-                                include_legacy_fallback=False,
-                            )
-                        other_fps = adapter.extract_archive_record_fingerprints(
-                            other_scoped,
-                            include_legacy_fallback=not is_secondary_account_id(other_acct),
-                        )
-                        # Missing or disjoint history cannot establish that a second
-                        # credential belongs to a separate exchange account.
-                        err_code = "ARCHIVE_OWNER_UNVERIFIED"
-                        if other_fps & fresh_fps:
-                            err_code = "DUPLICATE_ACCOUNT_UID" if other_cred else "ARCHIVED_ACCOUNT_UID_EXISTS"
-                        elif target_owner_verified and other_cred is None:
-                            # A verified original row can be rebound independently.
-                            # The disjoint archive stays unclaimed until its own rebind.
-                            continue
-                        raise AccountIdentityError(
-                            err_code,
-                            masked_uid=mask_uid(resolved_uid),
-                            existing_label=(other_cred.label if other_cred else "")
-                            or str(other_sc.get_kv("account_label") or other_acct),
-                            exchange_name=adapter.meta.display_name,
-                            exchange_name_zh=adapter.meta.display_name_zh,
-                        )
-
-                if raw_scope.get_kv("duplicate_uid_conflict"):
-                    raw_scope.set_kv("duplicate_uid_conflict", False)
-                if resolved_uid:
-                    raw_scope.set_kv("account_uid", resolved_uid)
-                    raw_scope.set_kv("identity_backfilled_v1", True)
-                if resolved_role:
-                    raw_scope.set_kv("account_role", resolved_role)
-                if cred.label:
-                    raw_scope.set_kv("account_label", cred.label)
-
-                partition_snap["sync_metadata"] = self.store.snapshot_sync_metadata()
-                schedule = self._load_schedule()
-                prev_entry = schedule.get(acct_id) if isinstance(schedule.get(acct_id), dict) else {}
-                sched_fp_before = tuple(int(x) for x in (prev_entry.get("fingerprint") or []))
-                eff_fp_before = outcome.fp_before if outcome.fp_before else (sched_fp_before or outcome.fp_after)
-                sched = update_venue_schedule(
-                    schedule,
-                    acct_id,
-                    now_s=now_s,
-                    equity_usd=outcome.equity_usd,
-                    has_open_activity=outcome.has_open_activity,
-                    fp_before=eff_fp_before,
-                    fp_after=outcome.fp_after,
-                    base_interval_sec=base_iv,
-                )
-                self._save_schedule(schedule)
-                h_state = self.health_tracker.record_success(acct_id, warnings=outcome.warnings)
-                now_ms = int(time.time() * 1000)
-                self.store.set_meta("last_sync_ms", now_ms)
-                updated_cred = cred.model_copy(
-                    update={
-                        "venue_id": acct_id,
-                        "adapter_id": adapter_id,
-                        "remote_uid": resolved_uid,
-                        "account_role": resolved_role,
-                    }
-                )
-                venue_res_entry: dict[str, Any] = {
-                    "ok": True,
-                    "mode": outcome.mode,
-                    "equity_usd": round(outcome.equity_usd, 2),
-                    "poll_mode": sched["mode"],
-                    "interval_sec": sched["interval_sec"],
-                    "stage": sched["stage"],
-                }
-                if outcome.warnings:
-                    venue_res_entry["warnings"] = list(outcome.warnings)
-                result: dict[str, Any] = {
-                    "ok": True,
-                    "committed": True,
-                    "account_id": acct_id,
+            partition_snap["sync_metadata"] = self.store.snapshot_sync_metadata()
+            schedule = self._load_schedule()
+            prev_entry = schedule.get(acct_id) if isinstance(schedule.get(acct_id), dict) else {}
+            sched_fp_before = tuple(int(x) for x in (prev_entry.get("fingerprint") or []))
+            eff_fp_before = outcome.fp_before if outcome.fp_before else (sched_fp_before or outcome.fp_after)
+            sched = update_venue_schedule(
+                schedule,
+                acct_id,
+                now_s=now_s,
+                equity_usd=outcome.equity_usd,
+                has_open_activity=outcome.has_open_activity,
+                fp_before=eff_fp_before,
+                fp_after=outcome.fp_after,
+                base_interval_sec=base_iv,
+            )
+            self._save_schedule(schedule)
+            h_state = self.health_tracker.record_success(acct_id, warnings=outcome.warnings)
+            now_ms = int(time.time() * 1000)
+            self.store.set_meta("last_sync_ms", now_ms)
+            updated_cred = cred.model_copy(
+                update={
+                    "venue_id": acct_id,
                     "adapter_id": adapter_id,
-                    "health": h_state,
-                    "synced_ms": now_ms,
-                    "venues": {acct_id: venue_res_entry},
+                    "remote_uid": resolved_uid,
+                    "account_role": resolved_role,
                 }
-                if probed.get("subaccounts"):
-                    result["subaccounts"] = probed["subaccounts"]
-                result["credential"] = self.vault.upsert(updated_cred)
-                self.ledger_service.last_sync_ms = now_ms
-                return result
-            except EasiCoinIdentityError:
-                raise
-            except AccountIdentityError:
+            )
+            venue_res_entry: dict[str, Any] = {
+                "ok": True,
+                "mode": outcome.mode,
+                "equity_usd": round(outcome.equity_usd, 2),
+                "poll_mode": sched["mode"],
+                "interval_sec": sched["interval_sec"],
+                "stage": sched["stage"],
+            }
+            if outcome.warnings:
+                venue_res_entry["warnings"] = list(outcome.warnings)
+            result: dict[str, Any] = {
+                "ok": True,
+                "committed": True,
+                "account_id": acct_id,
+                "adapter_id": adapter_id,
+                "health": h_state,
+                "synced_ms": now_ms,
+                "venues": {acct_id: venue_res_entry},
+            }
+            if probed.get("subaccounts"):
+                result["subaccounts"] = probed["subaccounts"]
+            result["credential"] = self.vault.upsert(updated_cred)
+            self.ledger_service.last_sync_ms = now_ms
+            return result
+        except PreWriteIdentityError:
+            raise
+        except (AccountIdentityError, asyncio.CancelledError):
+            try:
+                self.store.restore_venue_partition(acct_id, partition_snap)
+            except Exception as rollback_error:
+                raise CandidateRollbackError("Could not restore venue data") from rollback_error
+            raise
+        except Exception as exc:
+            try:
+                self.store.restore_venue_partition(acct_id, partition_snap)
+            except Exception as rollback_error:
+                raise CandidateRollbackError("Could not restore venue data") from rollback_error
+            if "sync_metadata" in partition_snap:
+                raise CandidateSaveError("Could not save local account data") from exc
+            raise
+        finally:
+            if client is not None and hasattr(client, "aclose"):
                 try:
-                    self.store.restore_venue_partition(acct_id, partition_snap)
-                except Exception as rollback_error:
-                    raise CandidateRollbackError("Could not restore venue data") from rollback_error
-                raise
-            except Exception as exc:
-                try:
-                    self.store.restore_venue_partition(acct_id, partition_snap)
-                except Exception as rollback_error:
-                    raise CandidateRollbackError("Could not restore venue data") from rollback_error
-                if "sync_metadata" in partition_snap:
-                    raise CandidateSaveError("Could not save local account data") from exc
-                raise
-            finally:
-                if client is not None and hasattr(client, "aclose"):
-                    try:
-                        await client.aclose()
-                    except Exception:
-                        pass
-                self.ledger_service.syncing = False
+                    await client.aclose()
+                except Exception:
+                    pass
 
     async def _maybe_notify(self, *, title: str, body: str) -> None:
         try:

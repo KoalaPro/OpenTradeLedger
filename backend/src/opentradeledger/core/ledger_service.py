@@ -15,7 +15,6 @@ from opentradeledger.core.account_ledgers import AccountLedgerBuilder
 from opentradeledger.core.account_partition import (
     format_account_display_names,
     mask_uid,
-    parse_adapter_id,
     stamp_fee_row_for_account,
 )
 from opentradeledger.core.ai_reviewer import reconcile_review_transmission
@@ -381,7 +380,7 @@ class LedgerService:
         missing_accounts = {vid for _, vid in accounts.account_targets if vid in configured_vids} - accounted_ids
         missing_accounts.update(vid for _, vid, _ in isolated_build_errors)
         partial_fiat = any(ex.get("fiat_buy_incomplete") for ex in exchanges) or any(
-            parse_adapter_id(vid) in {"binance", "gate", "okx"} for vid in missing_accounts
+            adapter.reports_fiat_buys and vid in missing_accounts for adapter, vid in accounts.account_targets
         )
         incomplete_trade_accounts = missing_accounts | {
             ex["venue_id"] for ex in exchanges if ex.get("trade_history_incomplete")

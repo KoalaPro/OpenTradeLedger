@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 
 class OkxAdapter(BaseExchangeAdapter):
+    reports_fiat_buys = True
     family_client_type = OkxReadOnlyClient
     fetch_family = staticmethod(fetch_okx_family)
     attach_peer_receipts = staticmethod(attach_okx_receipts)

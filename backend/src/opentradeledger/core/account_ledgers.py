@@ -16,7 +16,6 @@ from opentradeledger.core.account_partition import (
     scope_journals_for_account,
     stamp_bundle_for_account,
 )
-from opentradeledger.core.gate_subaccounts import gate_family_capital_flows
 from opentradeledger.core.rebate_evidence import annotate_rebate_recipients
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
@@ -226,7 +225,8 @@ class AccountLedgerBuilder:
             for adapter, acct_id in account_targets
             if adapter.attach_peer_receipts and acct_id in creds_by_acct and family_peers.get(acct_id)
         }
-        gate_capital = gate_family_capital_flows(self.store, account_targets, creds_by_acct)
+        family_capital = {}
+        capital_errors: dict[str, str] = {}
         family_receipts = {}
         evidence_warnings = set()
         ids_by_venue: dict[str, list[str]] = defaultdict(list)
@@ -235,6 +235,19 @@ class AccountLedgerBuilder:
         for adapter in self.registry.iter_adapters():
             account_ids = ids_by_venue.get(adapter.meta.venue_id, [])
             if account_ids:
+                identities = {
+                    key: (creds_by_acct[key].remote_uid, creds_by_acct[key].account_role)
+                    if key in creds_by_acct else ("", "")
+                    for key in account_ids
+                }
+                try:
+                    capital = adapter.prepare_family_capital_context(self.store, identities)
+                    family_capital.update({key: capital[key] for key in account_ids if key in capital})
+                except Exception as exc:
+                    # Do not count unverified internal transfers as new principal.
+                    logger.warning("Family transfer evidence unavailable for %s: %s", adapter.meta.venue_id, type(exc).__name__)
+                    capital_errors[adapter.meta.venue_id] = f"Family transfer evidence unavailable ({type(exc).__name__})"
+                    continue
                 try:
                     family_receipts.update(adapter.prepare_family_rebate_context(self.store, account_ids))
                 except (ValueError, TypeError, ArithmeticError, KeyError) as exc:
@@ -246,6 +259,9 @@ class AccountLedgerBuilder:
         sibling_counts: dict[str, int] = defaultdict(int)
         for adapter, acct_id in account_targets:
             ad_id = adapter.meta.venue_id.lower()
+            if ad_id in capital_errors:
+                isolated_build_errors.append((adapter, acct_id, capital_errors[ad_id]))
+                continue
             scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
             scoped_store.family_peer_uids = family_peers.get(acct_id, set())
             scoped_store.family_rebate_context = family_receipts.get(acct_id, {})
@@ -260,7 +276,7 @@ class AccountLedgerBuilder:
                     journals=scoped_journals,
                     now_s=now_s,
                     global_spot_prices=global_spot_prices,
-                    **({"family_capital": gate_capital[acct_id]} if acct_id in gate_capital else {}),
+                    **({"family_capital": family_capital[acct_id]} if acct_id in family_capital else {}),
                 )
             except Exception as exc:
                 logger.warning("Isolated venue ledger build failure for %s: %s", acct_id, exc)

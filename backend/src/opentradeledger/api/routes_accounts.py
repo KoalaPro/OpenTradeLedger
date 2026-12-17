@@ -118,8 +118,8 @@ def register_account_list(
                                          meta=family_snapshots[acct_id], links=links.get(acct_id, {}))
                     if family:
                         account["subaccounts"] = family
-                        if ad_id == "gate":
-                            account["gate_subaccounts"] = family
+                        if ad_obj and ad_obj.subaccounts_alias:
+                            account[ad_obj.subaccounts_alias] = family
 
             primary_acct = next((a for a in accounts_out if a["configured"]), accounts_out[0] if accounts_out else None)
             if primary_acct is not None:

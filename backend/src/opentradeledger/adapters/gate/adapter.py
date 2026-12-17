@@ -19,6 +19,7 @@ from opentradeledger.adapters.gate.accounting import (
     extract_gate_spot_prices,
 )
 from opentradeledger.adapters.gate.client import GateReadOnlyClient
+from opentradeledger.adapters.gate.family_capital import gate_family_capital_flows
 from opentradeledger.adapters.gate.family_rebates import prepare_gate_family_rebate_context
 from opentradeledger.adapters.gate.subaccounts import is_gate_subaccount_only_error, synced_gate_role
 from opentradeledger.adapters.gate.sync import sync_gate_venue
@@ -30,6 +31,10 @@ if TYPE_CHECKING:
 
 
 class GateAdapter(BaseExchangeAdapter):
+    reports_fiat_buys = True
+    subaccounts_alias = "gate_subaccounts"
+    subaccount_equity_alias = "gate_subaccount_equity_usd"
+    prepare_family_capital_context = gate_family_capital_flows
     prepare_family_rebate_context = staticmethod(prepare_gate_family_rebate_context)
     sync_warning_labels = {
         "copy_trading_probe": ("Gate copy-trading positions could not be read.", "Gate 跟单持仓明细未读取"),

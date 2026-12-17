@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 
 class BinanceAdapter(BaseExchangeAdapter):
+    reports_fiat_buys = True
     prepare_family_rebate_context = staticmethod(prepare_binance_family_rebate_context)
     family_client_type = BinanceReadOnlyClient
     fetch_family = staticmethod(fetch_binance_family)

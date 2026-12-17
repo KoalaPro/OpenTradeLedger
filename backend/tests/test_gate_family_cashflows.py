@@ -123,3 +123,28 @@ async def test_authenticated_transfer_receipt_gets_its_historical_minute_price(t
         await sync_gate_venue(client, store, force_full=True, now_s=NOW)
         minute = T // 60 * 60_000 - 60_000
         assert store.venue_scope("gate").get_kv(PRICE_KEY, {})[f"ETH:{minute}"] == "3000"
+
+
+def test_unreadable_family_evidence_isolated_without_assuming_zero_internal_transfers(tmp_path, monkeypatch):
+    from opentradeledger.adapters.registry import build_default_registry
+    from opentradeledger.core.ledger_service import LedgerService
+
+    store, vault = LedgerStore(tmp_path), CredentialVault(tmp_path)
+    seed(store, vault, "gate", PARENT, "master", "100", [])
+    seed(store, vault, "gate__child", CHILD, "subaccount", "10", [])
+    store.upsert_plugin_snapshot("okx", {"balances": [{"totalEq": "75", "details": []}]})
+    registry = build_default_registry()
+    ledger = LedgerService(store, vault, registry)
+    seen = {}
+
+    def unreadable(_store, identities):
+        seen.update(identities)
+        raise ValueError("synthetic malformed transfer receipt")
+
+    monkeypatch.setattr(registry.get("gate"), "prepare_family_capital_context", unreadable)
+    result = ledger.get_dashboard()
+    assert seen == {"gate": (PARENT, "master"), "gate__child": (CHILD, "subaccount")}
+    assert [card["venue_id"] for card in result["exchanges"]] == ["okx"]
+    assert result["summary"]["total_equity_usd"] == 75
+    assert result["summary"]["net_principal_incomplete"]
+    assert {w["venue_id"] for w in result["warnings"]} >= {"gate", "gate__child"}

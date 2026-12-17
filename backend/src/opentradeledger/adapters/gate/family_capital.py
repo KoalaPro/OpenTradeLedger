@@ -4,21 +4,18 @@ from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.venue_primitives import dec
 
 
-def gate_family_capital_flows(store, targets, credentials):
+def gate_family_capital_flows(adapter, store, identities):
     """Route verified master transfer receipts to each participating account partition."""
     accounts = {}
     contexts = {}
-    for adapter, account_id in targets:
-        if adapter.meta.venue_id != "gate":
-            continue
+    for account_id, (remote_uid, account_role) in identities.items():
         scope = store.venue_scope(account_id)
-        cred = credentials.get(account_id)
         uid = str(
-            (cred.remote_uid if cred else "")
-            or adapter.extract_cached_account_uid(store.for_account(account_id, "gate"))
+            remote_uid
+            or adapter.extract_cached_account_uid(store.for_account(account_id, adapter.meta.venue_id))
             or ""
         )
-        role = (cred.account_role if cred else "") or scope.get_kv("account_role")
+        role = account_role or scope.get_kv("account_role")
         contexts[account_id] = {
             "receipts": [],
             "windows": [],

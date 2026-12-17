@@ -242,8 +242,8 @@ def consolidate_family_equity(store, raw_bundles, credentials):
             card = bundle.exchange_card
             amount = totals[account_id]
             card["subaccount_equity_usd"] = f2(amount, 2)
-            if adapter.meta.venue_id == "gate":
-                card["gate_subaccount_equity_usd"] = card["subaccount_equity_usd"]
+            if alias := getattr(adapter, "subaccount_equity_alias", None):
+                card[alias] = card["subaccount_equity_usd"]
             card["equity_usd"] = f2(dec(card["equity_usd"]) + amount, 2)
     for key in family_members & direct.keys():
         card = direct[key]
