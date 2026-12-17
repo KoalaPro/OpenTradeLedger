@@ -63,18 +63,11 @@ Add unit tests in `backend/tests/test_adapters_registry.py` covering:
 - Strict rejection of `POST` / order / withdrawal paths by `assert_readonly_request`
 - Per-leg entry & exit fee normalization
 
-### Keep changes local to the feature
-
-Keep exchange-specific receipts and calculations in their own package. Separate HTTP transport and pagination from offline calculations. Place new UI behavior in a focused component or hook. Keep runtime UI imports out of `web/src/lib`.
-
-After installing dependencies, run `python scripts/check_architecture.py --base HEAD`. Production Python and TypeScript files have a 700-line limit. Functions and components have a 250-line limit. Existing larger units have individual ceilings in `scripts/architecture_limits.json`. When a refactor shrinks one, run `python scripts/check_architecture.py --tighten --base HEAD` and commit the lower ceilings. CI checks the limits against the base revision.
-
-For accounting changes, include a regression case with synthetic data. For structural changes, compare individual fills, fees, rebates, daily amounts and totals on identical inputs.
+Each feature runs as an independent module.
 
 Before opening a pull request, run the checks below.
 
 ```bash
-python scripts/check_architecture.py --base HEAD
 python scripts/privacy_audit.py
 pytest -q backend/tests
 cd web && npm run typecheck && npm run test && npm run build

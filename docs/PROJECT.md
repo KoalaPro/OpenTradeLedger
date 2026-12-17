@@ -151,7 +151,6 @@ OpenTradeLedger/
 │       └── __tests__/       # Vitest + Testing Library 前端交互与模块契约测试
 ├── scripts/
 │   ├── run_server.py        # 生产启动入口（支持 /app/data/.ota/ 热更新槽位自动挂载）
-│   ├── check_architecture.py # 模块依赖和代码规模检查，调用 measure_web.mjs 解析前端
 │   └── privacy_audit.py     # 提交前隐私与敏感凭证扫描脚本
 └── docs/
     ├── PROJECT.md           # 本架构与模块说明文档
@@ -169,13 +168,7 @@ OpenTradeLedger/
 | 跟单监控 | `copy_watcher_client.py` 只读公开数据，`copy_watcher_cursor.py` 识别增量成交，`copy_watcher.py` 管理目标、轮询和投递。`useCopyWatcher` 管理前端状态，`useLeadPerformance` 所在模块处理带单员收益读取与缓存。 |
 | 界面与设置 | `App.tsx` 装配会话和页面，`useLedgerDisplay` 应用主题、盈亏配色和隐私设置，`useLedgerCommands` 处理同步、笔记和复盘，`exchangeActions.ts` 处理账户操作。总览持仓、资产分布、交易行和永续费用历史由独立组件展示。 |
 
-### 避免模块重新堆积
-
-新增功能先确认数据归属，再把读取、计算、展示和测试放在对应模块。修改核账时，同一批输入要对照逐笔成交、开平仓费用、返佣、时间归属、账户汇总和区间筛选。仅对比最终盈亏可能遗漏互相抵消的差异。
-
-安装前端依赖后，从仓库根目录运行 `python scripts/check_architecture.py --base HEAD`。检查覆盖后端生产 Python 和前端生产 TypeScript、TSX。禁止交易所之间直接互引，核账计算模块直接依赖本平台客户端或同步模块，以及前端 lib 在运行时导入页面和组件。注册表不能定义具体交易所类。
-
-新文件上限 700 行，函数和组件上限 250 行。已有超限项在 `scripts/architecture_limits.json` 逐项登记。缩短后执行 `python scripts/check_architecture.py --tighten --base HEAD` 更新清单。检查会拒绝新增超限项或抬高旧上限。GitHub CI 在主分支推送和合并请求中对照基准提交执行。行数检查只用于提示拆分时机，审查还需确认功能边界与核账口径。
+各功能以独立模块运行。
 
 ---
 

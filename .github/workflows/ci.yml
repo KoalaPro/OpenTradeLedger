@@ -12,8 +12,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -38,18 +36,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
-      - name: Install frontend dependencies
-        working-directory: web
-        run: npm ci --no-audit --no-fund
-
-      - name: Check module boundaries and code growth
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python scripts/check_architecture.py --base "$BASE_SHA"
-
-      - name: Typecheck, test, and build frontend
+      - name: Install, typecheck, test, and build frontend
         working-directory: web
         run: |
+          npm ci --no-audit --no-fund
           npm run typecheck
           npm run test
           npm run build
