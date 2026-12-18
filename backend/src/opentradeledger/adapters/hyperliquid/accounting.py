@@ -18,9 +18,9 @@ from opentradeledger.adapters.hyperliquid.records import (
     _norm_hl_symbol,
     cached_hyperliquid_stock_pairs,
     resolve_hyperliquid_spot_market,
-    resolve_hyperliquid_spot_price,
     standalone_perp_equity,
 )
+from opentradeledger.adapters.hyperliquid.earn import vault_value, wallet_positions
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token, spot_token_holding
 from opentradeledger.adapters.stock_flows import equity_fill_row
 from opentradeledger.adapters.stock_transfers import stock_transfer_rows
@@ -162,15 +162,9 @@ def build_hyperliquid_venue_ledger(
     spot_holdings: list[dict[str, Any]] = []
     stock_holdings: list[dict[str, Any]] = []
     spot_equity_usd = 0.0
-    spot = snap.get("spot") if isinstance(snap.get("spot"), dict) else {}
-    for bal in spot.get("balances") or []:
-        if not isinstance(bal, dict):
-            continue
-        ccy = str(bal.get("coin") or "").strip().upper()
-        qty = float(bal.get("total") or 0.0)
-        if not ccy or qty <= 0:
-            continue
-        unit_px = 1.0 if ccy in STABLECOINS else resolve_hyperliquid_spot_price(bal, snap)
+    grouped = defaultdict(list)
+    for bal, wallet, qty, unit_px, lending in wallet_positions(snap):
+        ccy = bal["coin"].strip().upper()
         usd_val = qty * unit_px
         spot_equity_usd += usd_val
         market = None if ccy in STABLECOINS else resolve_hyperliquid_spot_market(
@@ -179,6 +173,13 @@ def build_hyperliquid_venue_ledger(
         idx = str(bal.get("token"))
         identity = {"spot_token_index": int(idx)} if idx.isascii() and idx.isdigit() else {}
         stock = classify_spot_stock_token(ccy, exchange="HYPERLIQUID", token_index=idx)
+        if qty <= 0:
+            wallet_balances.append({
+                "venue_id": "hyperliquid", "venue_name": meta.display_name, "color_token": meta.color_token,
+                "asset": ccy, "wallet_type": "BORROW" if qty < 0 else wallet, "qty": qty,
+                "market_value_usd": usd_val if unit_px else None, **identity, **lending,
+            })
+            continue
         if stock and usd_val > 0:
             holding = spot_token_holding(
                 stock, qty, usd_val, venue_id="hyperliquid", venue_name=meta.display_name,
@@ -190,26 +191,24 @@ def build_hyperliquid_venue_ledger(
         # HyperCore permits duplicate tickers. Keep each token's own quantity,
         # quote and liquidity through both wallet and overview projections.
         rows = build_spot_wallet_balances(
-            [(ccy, qty, usd_val, "SPOT")], venue_id="hyperliquid", venue_name=meta.display_name,
+            [(ccy, qty, usd_val, wallet)], venue_id="hyperliquid", venue_name=meta.display_name,
             color_token=meta.color_token, spot_prices={}, excluded_symbols=set(),
         )
         for row in rows:
             row.update(identity)
+            row.update(lending)
             if market:
                 row["spot_market"] = market
         wallet_balances.extend(rows)
-        spot_holdings.extend(spot_holdings_from_wallets(rows))
+        grouped[(ccy, idx)].extend(rows)
+    for group in grouped.values():
+        spot_holdings.extend(spot_holdings_from_wallets(group))
 
     raw_spot_rows: list[tuple[str, float, float, str]] = []
     if perp_equity_usd > 0:
         raw_spot_rows.append(("USDC", perp_equity_usd, perp_equity_usd, "PERP_MARGIN"))
 
-    vault_equities = snap.get("vault_equities") if isinstance(snap.get("vault_equities"), list) else []
-    vault_equity_dec = sum(
-        (dec(v.get("equity")) for v in vault_equities if isinstance(v, dict)),
-        Decimal("0"),
-    )
-    vault_equity_usd = max(0.0, float(vault_equity_dec))
+    vault_equity_usd = vault_value(snap)
     if vault_equity_usd > 0:
         raw_spot_rows.append(("USDC", vault_equity_usd, vault_equity_usd, "VAULT"))
 
@@ -318,8 +317,8 @@ def build_hyperliquid_venue_ledger(
                 "key": "hyperliquid_earn_spot",
                 "label": "Hyperliquid Spot & HLP Valuation",
                 "label_zh": "Hyperliquid 链上现货与 HLP 金库估值变动",
-                "detail": "On-chain spot token valuation & vault delta",
-                "detail_zh": "链上现货代币（如 HYPE）市值及金库收益净变动",
+                "detail": "Spot, staking, lending and vault valuation delta",
+                "detail_zh": "链上现货、质押、借贷和金库估值净变动",
                 "amount_usd": rem_stream_usd,
             }
         )

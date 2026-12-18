@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.htx.wallets import wallet_rows
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.fill_history_retry import fill_history_retry
@@ -15,7 +16,6 @@ from opentradeledger.adapters.htx.client import (
     htx_match_unique_key,
     htx_swap_equity,
 )
-from opentradeledger.core.venue_primitives import STABLECOINS
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -52,24 +52,7 @@ def extract_htx_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool, tu
         if isinstance(acc, dict):
             equity_usd += htx_swap_equity(acc)
 
-    spot_agg: dict[str, float] = {}
-    for row in snap.get("spot_balances") or []:
-        if not isinstance(row, dict):
-            continue
-        acct_tp = str(row.get("_account_type") or "SPOT").strip().upper()
-        if acct_tp == "POINT":
-            continue
-        item_tp = str(row.get("type") or "").strip().lower()
-        if item_tp and item_tp not in {"trade", "frozen"}:
-            continue
-        ccy = str(row.get("currency") or "").strip().upper()
-        if ccy in {"HBPOINT", "POINT"}:
-            continue
-        bal = float(row.get("balance") or 0.0)
-        if ccy and bal > 0:
-            spot_agg[ccy] = spot_agg.get(ccy, 0.0) + bal
-    for ccy, qty in spot_agg.items():
-        equity_usd += qty if ccy in STABLECOINS else (qty * float(tickers.get(ccy) or 0.0))
+    equity_usd += sum(row[2] for row in wallet_rows(snap, tickers))
 
     counts = _activity_counts(snap)
     return round(equity_usd, 4), counts[0] > 0, counts

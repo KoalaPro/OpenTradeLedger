@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.bingx.earn import wealth_rows
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -111,7 +112,9 @@ def build_bingx_venue_ledger(
         spot_equity += u_val
         raw_spot_rows.append((ccy, qty, u_val, "SPOT"))
 
-    equity_2dp = round(fut_equity + spot_equity, 2)
+    wealth, details, unitemized = wealth_rows(snap, px_map)
+    raw_spot_rows.extend(details)
+    equity_2dp = round(fut_equity + spot_equity + wealth, 2)
     transfer_prices = store.venue_scope("bingx").get_kv(PRICE_KEY, {})
     warnings = tuple(str(w) for w in snap.get("warnings") or ())
     missing_history = any(w.startswith(("deposits:", "withdrawals:")) for w in warnings)
@@ -241,6 +244,11 @@ def build_bingx_venue_ledger(
         spot_prices=px_map,
         excluded_symbols=set(),
     )
+    if unitemized >= 0.005:
+        wallet_balances.append({
+            "venue_id": "bingx", "venue_name": meta.display_name, "color_token": meta.color_token,
+            "asset": "USD", "wallet_type": "EARN_VALUE", "qty": 0, "market_value_usd": unitemized,
+        })
     stock_perps = build_venue_stock_perpetuals(
         trades,
         venue_id="bingx",

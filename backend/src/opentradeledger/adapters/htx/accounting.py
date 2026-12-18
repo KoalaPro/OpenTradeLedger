@@ -6,6 +6,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.htx.wallets import wallet_rows
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -83,28 +84,9 @@ def build_htx_venue_ledger(
         if mb > 0:
             raw_spot_rows.append(("USDT", mb, mb, "LINEAR_SWAP"))
 
-    spot_agg: dict[tuple[str, str], float] = defaultdict(float)
-    for row in snap.get("spot_balances") or []:
-        if not isinstance(row, dict):
-            continue
-        acct_tp = str(row.get("_account_type") or "SPOT").strip().upper()
-        if acct_tp == "POINT":
-            continue
-        item_tp = str(row.get("type") or "").strip().lower()
-        if item_tp and item_tp not in {"trade", "frozen"}:
-            continue
-        ccy = str(row.get("currency") or "").strip().upper()
-        if ccy in {"HBPOINT", "POINT"}:
-            continue
-        bal = float(row.get("balance") or 0.0)
-        if ccy and bal > 0:
-            spot_agg[(ccy, acct_tp)] += bal
-
-    spot_equity = 0.0
-    for (ccy, acct_tp), qty in spot_agg.items():
-        u_val = coin_usd(px_map, ccy, qty)
-        spot_equity += u_val
-        raw_spot_rows.append((ccy, qty, u_val, acct_tp))
+    spot = list(wallet_rows(snap, px_map))
+    spot_equity = sum(row[2] for row in spot)
+    raw_spot_rows.extend(spot)
 
     equity_2dp = round(fut_equity + spot_equity, 2)
     dep = sum(

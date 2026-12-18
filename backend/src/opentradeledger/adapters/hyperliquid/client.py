@@ -32,6 +32,7 @@ from opentradeledger.adapters.hyperliquid.records import (
     resolve_hyperliquid_spot_price as resolve_hyperliquid_spot_price,
 )
 from opentradeledger.adapters.hyperliquid.records import standalone_perp_equity as standalone_perp_equity
+from opentradeledger.adapters.hyperliquid.earn import lending_state, staking_units
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.core.account_partition import AccountIdentityError, normalize_evm_address
 from opentradeledger.security.readonly_guard import assert_readonly_request
@@ -45,6 +46,8 @@ HYPERLIQUID_ALLOWED_INFO_TYPES: tuple[str, ...] = (
     "userFunding",
     "userNonFundingLedgerUpdates",
     "userVaultEquities",
+    "delegatorSummary",
+    "borrowLendUserState",
     "subAccounts",
     "userRole",
     "userAbstraction",
@@ -189,6 +192,18 @@ class HyperliquidReadOnlyClient:
             return meta, contexts
         # A context outage must not discard a usable accounting quote.
         return await self.get_spot_meta(), []
+
+    async def get_earn_state(self, warnings):
+        result = {"staking_hype": "0", "lending": {}}
+        for query, key, parse in (("delegatorSummary", "staking_hype", staking_units),
+                                  ("borrowLendUserState", "lending", lending_state)):
+            try:
+                data = await self.request_info({"type": query, "user": self.wallet_address})
+                result[key] = parse(data)
+            except (HyperliquidApiError, httpx.HTTPError, ValueError):
+                result.setdefault("_earn_unavailable", []).append(key)
+                warnings.append(f"Hyperliquid {query} unavailable. 质押或借贷信息不完整。")
+        return result
 
     async def get_vault_equities(self) -> list[dict[str, Any]]:
         res = await self.request_info({"type": "userVaultEquities", "user": self.wallet_address})
@@ -484,6 +499,23 @@ class HyperliquidReadOnlyClient:
                 return default
 
         spot = await _opt_aux("spot", self.get_spot_state(), {"balances": []})
+        earn = {}
+        if "spot" in failed_fields:
+            vault_equities = []
+            failed_fields.extend(["staking_hype", "lending", "lending_tokens", "vault_equities"])
+        else:
+            earn = await self.get_earn_state(warnings)
+            vault_equities = await _opt_aux("vault_equities", self.get_vault_equities(), [])
+            if float(earn["staking_hype"]) > 0 or vault_equities:
+                confirmed = await self.get_spot_state()
+
+                def quantities(state):
+                    return {str(b.get("token", b["coin"])): float(b["total"]) for b in state["balances"]
+                            if (float(earn["staking_hype"]) and b["coin"].upper() == "HYPE")
+                            or (vault_equities and b["coin"].upper() == "USDC")}
+
+                if quantities(spot) != quantities(confirmed):
+                    raise HyperliquidApiError("Spot balance changed during Earn query. Retry on next sync.")
         raw_mids = await self.get_raw_all_mids()
         fills = await self.get_user_fills(since_ms=since_ms, warnings_out=warnings)
         resume: list[int] = []
@@ -504,7 +536,6 @@ class HyperliquidReadOnlyClient:
 
         spot_meta, spot_contexts = await _opt_aux("spot_meta", self.get_spot_markets(), ({}, []))
         subaccounts = await _opt_aux("subaccounts", self.get_subaccounts(), [])
-        vault_equities = await _opt_aux("vault_equities", self.get_vault_equities(), [])
 
         mids = {k: v for k, v in raw_mids.items() if not k.startswith("@") and "/" not in k}
         spot_token_prices, spot_tickers, has_spot_meta, spot_markets = build_hyperliquid_spot_prices(
@@ -538,12 +569,17 @@ class HyperliquidReadOnlyClient:
         if "family_parent_uid" not in address_info:
             failed_fields.append("family_parent_uid")
 
+        earn["lending_tokens"] = {
+            str(t["index"]): str(t["name"]).upper() for t in spot_meta.get("tokens", [])
+            if isinstance(t, dict) and t.get("name") and str(t.get("index")) in earn.get("lending", {})
+        }
         out: dict[str, Any] = {
             **address_info,
             "venue_id": "hyperliquid",
             "wallet_address": self.wallet_address,
             "clearinghouse": clearinghouse,
             "spot": spot,
+            **earn,
             "vault_equities": vault_equities,
             "tickers": mids,
             "spot_tickers": spot_tickers,

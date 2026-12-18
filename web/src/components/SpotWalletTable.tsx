@@ -10,6 +10,12 @@ export function formatWalletType(wallet: string, isEn: boolean): string {
     case 'UNIFIED': return isEn ? 'Unified Account' : '统一账户'
     case 'SPOT': return isEn ? 'Spot Account' : '现货账户'
     case 'FUNDING': return isEn ? 'Funding Account' : '资金账户'
+    case 'VAULT': return isEn ? 'Vault' : '金库'
+    case 'LENDING': return isEn ? 'Lending' : '借贷账户'
+    case 'STAKING': return isEn ? 'Staking' : '质押账户'
+    case 'BORROW': return isEn ? 'Net debt' : '净负债'
+    case 'DUAL_INVESTMENT': return isEn ? 'Dual Investment' : '双币投资'
+    case 'EARN_VALUE': return isEn ? 'Other Earn · valuation only' : '其他理财 · 仅估值'
     case 'EARN':
     case 'SAVINGS':
     case 'FINANCE': return isEn ? 'Earn / Savings' : '理财账户'
@@ -27,6 +33,7 @@ export function SpotWalletTable({ stocks, balances, spotTotal, selected }: {
   const cur = useCurrency()
   const { locale, t } = useI18n()
   const en = locale === 'en'
+  const number = (qty: number) => qty.toLocaleString(en ? 'en-US' : 'zh-CN', { maximumSignificantDigits: 14 })
   const tokenByAsset = new Map(stocks.filter(h => h.underlying).map(h => [
     JSON.stringify([h.venue_id, h.symbol, h.spot_token_index]), h,
   ]))
@@ -66,13 +73,16 @@ export function SpotWalletTable({ stocks, balances, spotTotal, selected }: {
                 >
                   <td>
                     <span className="inline-flex items-center gap-2 font-semibold">
-                      {walletMark(b)}
-                      <span>{b.asset}</span>
+                      {b.wallet_type === 'EARN_VALUE' ? '—' : <>{walletMark(b)}<span>{b.asset}</span></>}
                     </span>
                   </td>
                   <td><VenueBadge venueId={b.venue_id} name={b.venue_name} /></td>
-                  <td className="text-[var(--fg-2)]">{formatWalletType(b.wallet_type, en)}</td>
-                  <td className="text-right sensitive">{b.qty.toLocaleString(en ? 'en-US' : 'zh-CN', { maximumSignificantDigits: 14 })}</td>
+                  <td className="text-[var(--fg-2)]">
+                    {formatWalletType(b.wallet_type, en)}
+                    {(b.supplied ?? 0) > 0 && <div className="sensitive text-xs">{en ? 'Supplied' : '出借'} {number(b.supplied!)}</div>}
+                    {(b.borrowed ?? 0) > 0 && <div className="sensitive text-xs">{en ? 'Borrowed' : '借入'} {number(b.borrowed!)}</div>}
+                  </td>
+                  <td className="text-right sensitive">{b.wallet_type === 'EARN_VALUE' ? '—' : number(b.qty)}</td>
                   <td className="text-right font-medium sensitive">{b.market_value_usd == null ? '—' : cur.money(b.market_value_usd)}</td>
                 </tr>
               ))}

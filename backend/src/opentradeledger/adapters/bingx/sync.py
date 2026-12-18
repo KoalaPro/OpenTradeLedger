@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.bingx.earn import wealth_rows
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.bingx.accounting import principal_movements
@@ -54,6 +55,7 @@ def extract_bingx_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool, 
             continue
         equity_usd += qty if ccy in STABLECOINS else (qty * float(tickers.get(ccy) or 0.0))
 
+    equity_usd += wealth_rows(snap, tickers)[0]
     counts = _activity_counts(snap)
     return round(equity_usd, 4), counts[0] > 0, counts
 
@@ -77,6 +79,12 @@ async def sync_bingx_venue(
     elif since_ms and old_gaps:
         since_ms = min(since_ms, *(g["start"] for g in old_gaps))
     raw_snap = await client.fetch_full_snapshot(since_ms=since_ms)
+    unavailable = raw_snap.pop("_wealth_unavailable", [])
+    if raw_snap.get("earn_total_usd") is None and any(existing_snap.get(key) for key in unavailable):
+        # A cached position cannot be mixed with a new spot balance after redemption.
+        raw_snap.setdefault("_failed_fields", []).extend(["spot_balances", "earn_total_usd", "earn_balances"])
+        raw_snap["earn_balances"] = {}
+        raw_snap.setdefault("warnings", []).append("BingX Wealth unavailable. 暂时沿用上次同时读取的现货与理财余额。")
     for gap in old_gaps:
         lo, hi = gap["start"], gap["end"]
         same_range = next((g for g in raw_snap.get("_fills_gaps", [])

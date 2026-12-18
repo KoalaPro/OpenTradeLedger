@@ -31,6 +31,7 @@ from opentradeledger.adapters.htx.records import (
 )
 from opentradeledger.adapters.htx.records import normalize_htx_symbol as normalize_htx_symbol
 from opentradeledger.adapters.read_transport import optional_reader
+from opentradeledger.adapters.htx.wallets import account_rows, wallet_rows
 from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, stock_pair
 from opentradeledger.security.readonly_guard import assert_readonly_request
 
@@ -223,13 +224,16 @@ class HtxReadOnlyClient:
                 pass
         return {"remote_uid": uid, "account_role": role}
 
-    async def get_spot_balances(self) -> list[dict[str, Any]]:
+    async def get_spot_balances(self, *, warnings_out: list[str] | None = None) -> list[dict[str, Any]]:
         accts = await self.spot_get("/v1/account/accounts")
         if not isinstance(accts, list):
             raise HtxApiError("Malformed HTX spot accounts/balance payload")
         out: list[dict[str, Any]] = []
-        allowed_acct_types = {"spot", "margin", "super-margin", "otc"}
-        for acct in accts:
+        seen_accounts = set()
+        spot_checks = []
+        allowed_acct_types = {"spot", "margin", "super-margin", "otc", "deposit-earning"}
+        # Bracket the independent Earn query with spot reads regardless of directory order.
+        for acct in sorted(accts, key=lambda a: isinstance(a, dict) and str(a.get("type")).strip().lower() == "deposit-earning"):
             if (
                 not isinstance(acct, dict)
                 or acct.get("id") in (None, "")
@@ -239,25 +243,25 @@ class HtxReadOnlyClient:
                 raise HtxApiError("Malformed HTX spot accounts/balance payload")
             aid = acct["id"]
             atype_low = acct["type"].strip().lower()
-            if atype_low not in allowed_acct_types:
+            if atype_low not in allowed_acct_types or str(aid) in seen_accounts:
                 continue
-            bal_res = await self.spot_get(f"/v1/account/accounts/{aid}/balance")
-            if not isinstance(bal_res, dict) or "list" not in bal_res or not isinstance(bal_res["list"], list):
-                raise HtxApiError("Malformed HTX spot accounts/balance payload")
-            for item in bal_res["list"]:
-                if (
-                    not isinstance(item, dict)
-                    or not isinstance(item.get("currency"), str)
-                    or not item["currency"].strip()
-                    or "balance" not in item
-                    or not is_finite_number(item.get("balance"))
-                ):
-                    raise HtxApiError("Malformed HTX spot accounts/balance payload")
-                item_tp = str(item.get("type") or "").strip().lower()
-                if item_tp and item_tp not in {"trade", "frozen"}:
-                    continue
-                if float(item["balance"]) > 0:
-                    out.append({**item, "_account_type": atype_low.upper()})
+            seen_accounts.add(str(aid))
+            try:
+                payload = await self.spot_get(f"/v1/account/accounts/{aid}/balance")
+                rows = account_rows(payload, aid, atype_low)
+                out.extend(rows)
+                if atype_low == "spot":
+                    spot_checks.append((aid, rows))
+            except (HtxApiError, httpx.HTTPError, ValueError):
+                if atype_low != "deposit-earning" or warnings_out is None:
+                    raise
+                warnings_out.append("HTX deposit-earning unavailable. 理财余额读取失败，未计入本次估值。")
+        if any(row["_account_type"] == "DEPOSIT-EARNING" for row in out):
+            for aid, before in spot_checks:
+                payload = await self.spot_get(f"/v1/account/accounts/{aid}/balance")
+                after = account_rows(payload, aid, "spot")
+                if sorted(wallet_rows({"spot_balances": before}, {})) != sorted(wallet_rows({"spot_balances": after}, {})):
+                    raise HtxApiError("HTX spot balance changed during Earn query. Retry on next sync.")
         return out
 
     async def get_swap_accounts(self) -> list[dict[str, Any]]:
@@ -547,7 +551,12 @@ class HtxReadOnlyClient:
             warnings.append(f"swap_accounts: {sw_exc}")
             failed_fields.append("swap_accounts")
         try:
-            spot_balances = await self.get_spot_balances()
+            earn_warnings = []
+            spot_balances = await self.get_spot_balances(warnings_out=earn_warnings)
+            prior = (previous_snapshot or {}).get("spot_balances") or []
+            if earn_warnings and any(r.get("_account_type") == "DEPOSIT-EARNING" for r in prior):
+                raise HtxApiError("HTX Earn unavailable. 暂时沿用上次同时读取的现货与理财余额。")
+            warnings.extend(earn_warnings)
         except Exception as sp_exc:
             if _is_fatal(sp_exc) or "swap_accounts" in failed_fields:
                 raise sp_exc

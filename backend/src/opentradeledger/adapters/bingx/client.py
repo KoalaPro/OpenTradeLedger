@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.bingx.earn import OVERVIEW, POSITIONS, read_wealth
 from opentradeledger.adapters.bingx.executions import TZ_UTC8 as TZ_UTC8
 from opentradeledger.adapters.bingx.executions import (
     normalize_bingx_closed_trades as normalize_bingx_closed_trades,
@@ -36,6 +37,8 @@ BINGX_ALLOWED_GET_PATHS: tuple[str, ...] = (
     "/openApi/spot/v1/trade/openOrders",
     "/openApi/spot/v1/trade/myTrades",
     "/openApi/account/v1/uid",
+    OVERVIEW,
+    POSITIONS,
     "/openApi/subAccount/v1/list",
     "/openApi/subAccount/v1/assets",
     "/openApi/subAccount/v1/allAccountBalance",
@@ -541,6 +544,18 @@ class BingxReadOnlyClient:
         positions = await _opt("positions", self.get_positions(), [])
         income = await _opt("income", self.get_income(since_ms=since_ms), [])
         spot_balances = await _opt("spot_balances", self.get_spot_balances(), [])
+        wealth = {}
+        if "spot_balances" not in failed_fields:
+            wealth = await read_wealth(self, warnings)
+            if wealth["earn_total_usd"] or wealth["earn_balances"]:
+                # Do not mix a pre-subscription spot balance with a post-subscription position.
+                confirmed = await self.get_spot_balances()
+                if {r["asset"]: bingx_spot_quantity(r) for r in confirmed} != {
+                    r["asset"]: bingx_spot_quantity(r) for r in spot_balances
+                }:
+                    raise BingxApiError("BingX spot balance changed while reading Wealth. Retry on next sync.")
+        else:
+            failed_fields.extend(["earn_balances", "earn_total_usd"])
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
         deposits = await _opt("deposits", self.get_deposits(since_ms=since_ms), [])
         withdrawals = await _opt("withdrawals", self.get_withdrawals(since_ms=since_ms), [])
@@ -581,6 +596,7 @@ class BingxReadOnlyClient:
             "_fills_scan_version": 1,
             "_fills_gaps": fill_gaps,
             "spot_balances": spot_balances,
+            **wealth,
             "tickers": tickers,
             "deposits": deposits,
             "withdrawals": withdrawals,

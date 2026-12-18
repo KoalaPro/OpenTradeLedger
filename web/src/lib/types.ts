@@ -291,6 +291,8 @@ export interface SpotHolding {
 }
 
 export type SpotWalletBalance = Omit<SpotHolding, 'price_usd' | 'market_value_usd'> & {
+  supplied?: number
+  borrowed?: number
   market_value_usd: number | null
 }
 

@@ -280,6 +280,17 @@ it('opens itemized wallets from the equity allocation even when current holdings
   expect(detail.getByText('资金账户')).toBeTruthy()
   expect(detail.getByText('65')).toBeTruthy()
   expect(detail.getByText('35')).toBeTruthy()
+  const wallet = data.spot_wallet_balances![0]
+  rerender(overview({ ...data, spot_wallet_balances: [
+    { ...wallet, asset: 'USDC', supplied: 40, borrowed: 5 },
+    { ...wallet, asset: 'HYPE', wallet_type: 'STAKING', qty: 1, market_value_usd: 15 },
+    { ...wallet, asset: 'USDT', wallet_type: 'DUAL_INVESTMENT', qty: 10, market_value_usd: 10 },
+    { ...wallet, asset: 'USD', wallet_type: 'EARN_VALUE', qty: 0, market_value_usd: 10 },
+  ] }))
+  for (const label of ['出借 40', '借入 5', '质押账户', '双币投资', '其他理财 · 仅估值']) {
+    expect(detail.getByText(label)).toBeTruthy()
+  }
+  expect(detail.queryByText('USD')).toBeNull()
   // Older snapshots with only an aggregate value must never invent a coin or a wallet.
   rerender(overview({ ...data, spot_wallet_balances: undefined }))
   expect(detail.queryByText('USDT')).toBeNull()

@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.hyperliquid.accounting import _compute_hl_principal
 from opentradeledger.adapters.hyperliquid.client import (
-    HyperliquidApiError, cached_hyperliquid_stock_pairs, funding_record_key, resolve_hyperliquid_spot_price,
+    HyperliquidApiError, cached_hyperliquid_stock_pairs, funding_record_key,
     standalone_perp_equity,
 )
-from opentradeledger.core.venue_primitives import STABLECOINS, dec
+from opentradeledger.adapters.hyperliquid.earn import vault_value, wallet_positions
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -27,29 +26,8 @@ def extract_hyperliquid_snapshot_activity(snap: dict[str, Any]) -> tuple[float, 
     ch = snap.get("clearinghouse") if isinstance(snap.get("clearinghouse"), dict) else {}
     perp_eq = standalone_perp_equity(snap)
 
-    spot_eq = 0.0
-    spot = snap.get("spot") if isinstance(snap.get("spot"), dict) else {}
-    for bal in spot.get("balances") or []:
-        if not isinstance(bal, dict):
-            continue
-        coin = str(bal.get("coin") or "").strip().upper()
-        total_amt = float(bal.get("total") or 0.0)
-        if not coin or total_amt <= 0:
-            continue
-        if coin in STABLECOINS:
-            spot_eq += total_amt
-        else:
-            spot_eq += total_amt * resolve_hyperliquid_spot_price(bal, snap)
-
-    vault_eq = max(
-        0.0,
-        float(
-            sum(
-                (dec(v.get("equity")) for v in (snap.get("vault_equities") or []) if isinstance(v, dict)),
-                Decimal("0"),
-            )
-        ),
-    )
+    spot_eq = sum(qty * px for _, _, qty, px, _ in wallet_positions(snap))
+    vault_eq = vault_value(snap)
 
     open_count = 0
     for ap in ch.get("assetPositions") or []:
@@ -103,6 +81,14 @@ async def sync_hyperliquid_venue(
     raw_snap["_ledger_coverage_checked"] = True
     raw_snap["_funding_identity_v2"] = True
     failed_fields = [str(k) for k in (raw_snap.get("_failed_fields") or ()) if k]
+    # If a previously funded wallet cannot be read, use one consistent set of balances.
+    unavailable = raw_snap.pop("_earn_unavailable", [])
+    if (("vault_equities" in failed_fields and existing_snap.get("vault_equities"))
+            or ("staking_hype" in unavailable and float(existing_snap.get("staking_hype") or 0) > 0)
+            or ("lending" in unavailable and existing_snap.get("lending"))):
+        for field in ("spot", "staking_hype", "lending", "lending_tokens", "vault_equities"):
+            raw_snap[field] = existing_snap.get(field)
+        raw_snap.setdefault("warnings", []).append("Hyperliquid Earn unavailable. 暂时沿用上次同时读取的现货和理财余额。")
     raw_warnings = [str(w) for w in (raw_snap.get("warnings") or ())]
     if not existing_snap:
         for w in raw_warnings:
