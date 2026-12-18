@@ -1,7 +1,7 @@
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import type { SpotHolding, SpotWalletBalance } from '../lib/types'
-import { InstrumentMark } from './InstrumentMark'
+import type { DashboardData, SpotHolding, SpotWalletBalance } from '../lib/types'
+import { InstrumentMark, StockMark } from './InstrumentMark'
 import { VenueBadge } from './VenueBadge'
 
 export function formatWalletType(wallet: string, isEn: boolean): string {
@@ -18,7 +18,8 @@ export function formatWalletType(wallet: string, isEn: boolean): string {
   }
 }
 
-export function SpotWalletTable({ balances, spotTotal, selected }: {
+export function SpotWalletTable({ stocks, balances, spotTotal, selected }: {
+  stocks: DashboardData['extensions']['stocks']['holdings']
   balances: SpotWalletBalance[]
   spotTotal: number
   selected: SpotHolding | null
@@ -26,6 +27,14 @@ export function SpotWalletTable({ balances, spotTotal, selected }: {
   const cur = useCurrency()
   const { locale, t } = useI18n()
   const en = locale === 'en'
+  const tokenByAsset = new Map(stocks.filter(h => h.underlying).map(h => [
+    JSON.stringify([h.venue_id, h.symbol, h.spot_token_index]), h,
+  ]))
+  const walletMark = (balance: SpotWalletBalance) => {
+    const { venue_id, asset, spot_token_index } = balance
+    const token = tokenByAsset.get(JSON.stringify([venue_id, asset, spot_token_index]))
+    return token ? <StockMark holding={token} /> : <InstrumentMark instrument={`${asset}_USDT`} exchange={venue_id.toUpperCase()} />
+  }
   return (
     <section className="border-t border-[var(--border)] pt-3">
       <div className="pb-2.5 flex items-center justify-between gap-2 text-[12px]">
@@ -57,7 +66,7 @@ export function SpotWalletTable({ balances, spotTotal, selected }: {
                 >
                   <td>
                     <span className="inline-flex items-center gap-2 font-semibold">
-                      <InstrumentMark instrument={`${b.asset}_USDT`} exchange={b.venue_id.toUpperCase()} />
+                      {walletMark(b)}
                       <span>{b.asset}</span>
                     </span>
                   </td>

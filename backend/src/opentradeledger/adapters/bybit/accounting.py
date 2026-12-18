@@ -117,6 +117,7 @@ def build_bybit_venue_ledger(
                             "venue_name": meta.display_name,
                             "venue_name_zh": meta.display_name_zh,
                             "symbol": ccy,
+                            "underlying": t_info["underlying"],
                             "name": t_info["name"],
                             "channel": "1:1 Stock Token",
                             "channel_zh": "1:1美股代币",

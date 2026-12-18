@@ -1,7 +1,7 @@
 import { holdingKey, stockPnl, stockPrice, stockValue } from '../lib/stockDisplay'
 import { memo, useState } from 'react'
 import { HoldingDetails } from './HoldingDetails'
-import { InstrumentMark } from './InstrumentMark'
+import { InstrumentMark, StockMark } from './InstrumentMark'
 import { UnderlineTabs } from './UnderlineTabs'
 import { VenueBadge } from './VenueBadge'
 import { useI18n } from '../i18n'
@@ -148,7 +148,7 @@ export const OverviewHoldings = memo(function OverviewHoldings({
                     >
                       <td className="whitespace-nowrap">
                         <button type="button" aria-haspopup="dialog" className="inline-flex items-center gap-2 font-semibold">
-                          <InstrumentMark instrument={h.symbol} exchange={h.stock_market && h.stock_market !== 'US' ? undefined : 'US'} stock />
+                          <StockMark holding={h} />
                           {h.symbol}
                         </button>
                       </td>

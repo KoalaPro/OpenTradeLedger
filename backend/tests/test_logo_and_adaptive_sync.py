@@ -247,3 +247,30 @@ def test_ai_model_list_fetcher_and_sanitized_context_payload():
     assert ctx["recent_20_trades"][0]["exit_mode"]
     raw_text = str(ctx).lower()
     assert "api_secret" not in raw_text and "passphrase" not in raw_text
+
+
+def test_stock_token_logos_use_exact_listings_and_share_cached_etf(tmp_path):
+    symbols = []
+    def handle(req):
+        if req.url.host == "scanner.tradingview.com":
+            symbol = req.url.params["symbol"]
+            symbols.append(symbol)
+            if symbol not in {"NASDAQ:QQQ", "HKEX:700", "NYSE:BRK.B", "NASDAQ:ABCD"}:
+                return httpx.Response(404)
+            kind = "fund" if symbol == "NASDAQ:QQQ" else "stock"
+            return httpx.Response(200, json={"type": kind, "exchange": symbol.split(":")[0], "logoid": "example"})
+        assert req.url.host == "s3-symbol-logo.tradingview.com"
+        return httpx.Response(200, content=_fake_png(), headers={"content-type": "image/png"})
+
+    async def verify():
+        cache = InstrumentLogos(tmp_path, transport=httpx.MockTransport(handle))
+        a, b = await asyncio.gather(cache.find("US-EQUITY", "QQQ"), cache.find("US-EQUITY", "QQQ"))
+        assert a and a == b and symbols == ["NASDAQ:QQQ"]
+        assert await cache.find("HKEX", "00700") == tmp_path / "HKEX-700.png"
+        assert await cache.find("HKEX", "700") == tmp_path / "HKEX-700.png"
+        assert await cache.find("HKEX", "QQQ") is None
+        assert await cache.find("US-EQUITY", "BRKB") == tmp_path / "US-EQUITY-BRK.B.png"
+        assert await cache.find("US-EQUITY", "ABCDX") is None
+        assert "NASDAQ:ABCD" not in symbols and symbols.count("HKEX:700") == 1
+
+    asyncio.run(verify())

@@ -155,7 +155,7 @@ function MonogramBadge({ base }: { base: string }) {
   )
 }
 
-function parseInstrumentSymbol(raw: string, stock: boolean): { base: string; quote?: string } | null {
+function parseInstrumentSymbol(raw: string, stock: boolean, exact: boolean): { base: string; quote?: string } | null {
   const symbol = raw.trim().toUpperCase()
   if (!symbol) return null
 
@@ -163,7 +163,7 @@ function parseInstrumentSymbol(raw: string, stock: boolean): { base: string; quo
     const stockMatch = /^([A-Z0-9]{1,12}(?:\.[A-Z0-9]{1,3})?)$/.exec(symbol)
     if (!stockMatch) return null
     const rawTicker = stockMatch[1]
-    if (!Object.hasOwn(stocks, rawTicker) && rawTicker.length >= 4 && rawTicker.endsWith('X')) {
+    if (!exact && !Object.hasOwn(stocks, rawTicker) && rawTicker.length >= 4 && rawTicker.endsWith('X')) {
       const stripped = rawTicker.slice(0, -1)
       if (Object.hasOwn(stocks, stripped)) return { base: stripped }
     }
@@ -200,8 +200,8 @@ function parseInstrumentSymbol(raw: string, stock: boolean): { base: string; quo
 }
 
 export function InstrumentMark({ instrument, exchange, stock = false }: InstrumentMarkProps) {
-  const [failed, setFailed] = useState(false)
-  const parsed = parseInstrumentSymbol(instrument, stock)
+  const [failedUrl, setFailedUrl] = useState('')
+  const parsed = parseInstrumentSymbol(instrument, stock, exchange === 'US-EQUITY')
   if (!parsed) return null
 
   const { base, quote } = parsed
@@ -210,11 +210,12 @@ export function InstrumentMark({ instrument, exchange, stock = false }: Instrume
     return <img className="instrument-mark" src={icons[base]} data-symbol={base} alt="" draggable={false} />
   }
 
-  if (failed || !exchange || (!stock && !quote)) {
+  if (!exchange || (!stock && !quote)) {
     return <MonogramBadge base={base} />
   }
   const listing = stock ? base : `${base}_${quote}`
   const url = `/api/v1/instrument-logos/${encodeURIComponent(exchange)}/${encodeURIComponent(listing)}.png`
+  if (failedUrl === url) return <MonogramBadge base={base} />
   return (
     <img
       key={url}
@@ -225,7 +226,19 @@ export function InstrumentMark({ instrument, exchange, stock = false }: Instrume
       draggable={false}
       loading="lazy"
       decoding="async"
-      onError={() => setFailed(true)}
+      onError={() => setFailedUrl(url)}
     />
   )
+}
+
+type StockIdentity = { symbol: string; underlying?: string; stock_market?: string }
+
+export function StockMark({ holding }: { holding: StockIdentity }) {
+  const { symbol, underlying, stock_market: market = 'US' } = holding
+  const ticker = underlying || symbol
+  if (market === 'HK' && /^[0-9]{1,5}$/.test(ticker)) {
+    return <InstrumentMark instrument={ticker} exchange="HKEX" stock />
+  }
+  if (market !== 'US') return <MonogramBadge base={symbol} />
+  return <InstrumentMark instrument={ticker} exchange={underlying ? 'US-EQUITY' : 'US'} stock />
 }

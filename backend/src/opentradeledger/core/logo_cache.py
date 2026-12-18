@@ -82,14 +82,18 @@ async def _listing(client: httpx.AsyncClient, venue: str, symbol: str, kind: str
         return None
     response.raise_for_status()
     row = response.json()
-    if not isinstance(row, dict) or row.get("exchange") != venue or row.get("type") != kind:
+    if not isinstance(row, dict) or row.get("exchange") != venue:
         return None
-    logo = row.get("base_currency_logoid") or row.get("logoid")
+    if row.get("type") != kind and not (kind == "stock" and row.get("type") == "fund"):
+        return None
+    logo = row.get("logoid") if kind == "stock" else row.get("base_currency_logoid") or row.get("logoid")
     return logo if isinstance(logo, str) and LOGO_ID.fullmatch(logo) else None
 
 
-async def _resolve_us_stock(client: httpx.AsyncClient, symbol: str) -> str | None:
-    for cand in _stock_candidates(symbol):
+async def _resolve_us_stock(client: httpx.AsyncClient, symbol: str, *, exact: bool = False) -> str | None:
+    # A verified underlying can itself end in X or ON. Never strip it again.
+    candidates = [symbol] if exact else _stock_candidates(symbol)
+    for cand in candidates:
         for market in US_MARKETS:
             logo = await _listing(client, market, cand, "stock")
             if logo:
@@ -119,6 +123,10 @@ async def _resolve_cross_crypto(client: httpx.AsyncClient, base: str, quote: str
 
 
 async def _resolve(client: httpx.AsyncClient, venue: str, instrument: str) -> str | None:
+    if venue == "HKEX":
+        return await _listing(client, venue, instrument, "stock")
+    if venue == "US-EQUITY":
+        return await _resolve_us_stock(client, instrument, exact=True)
     if venue == "US":
         return await _resolve_us_stock(client, instrument)
     if venue in US_MARKETS:
@@ -201,8 +209,15 @@ class InstrumentLogos:
         venue = (venue or "").split("__", 1)[0].upper()
         if venue in DERIVATIVES:
             valid = PAIR.fullmatch(instrument)
-        elif venue in (*US_MARKETS, "US"):
+        elif venue == "HKEX":
+            valid = re.fullmatch(r"[0-9]{1,5}", instrument)
+            instrument = instrument.lstrip("0")
+            if not instrument:
+                return None
+        elif venue in (*US_MARKETS, "US", "US-EQUITY"):
             valid = STOCK.fullmatch(instrument)
+            if venue == "US-EQUITY" and instrument in {"BRKA", "BRKB"}:
+                instrument = "BRK." + instrument[-1]
         else:
             return None
         if not valid:

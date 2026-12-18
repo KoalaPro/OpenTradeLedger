@@ -425,6 +425,7 @@ def spot_token_holding(
         "venue_name": venue_name,
         "venue_name_zh": venue_name_zh,
         "symbol": token["token_symbol"],
+        "underlying": token["underlying"],
         "name": token["name"],
         "channel": "HK Stock Token" if token.get("stock_market") == "HK" else "1:1 Stock Token",
         "channel_zh": token["channel_zh"].replace("1:1 ", "1:1"),

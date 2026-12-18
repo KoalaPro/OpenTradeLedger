@@ -221,7 +221,7 @@ export function HoldingDetails({
             </div>
           )}
           {selectedSpot?.spot_market && <SpotMarketDetail asset={selectedSpot.asset} market={selectedSpot.spot_market} />}
-          <SpotWalletTable balances={wallets} spotTotal={spotTotalVal} selected={selectedSpot} />
+          <SpotWalletTable stocks={stockList} balances={wallets} spotTotal={spotTotalVal} selected={selectedSpot} />
         </div>
       </FloatingModal>
     </>

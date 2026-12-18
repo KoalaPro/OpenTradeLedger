@@ -59,6 +59,7 @@ def test_persisted_hyperliquid_wallet_uses_token_index_and_keeps_each_value(tmp_
     dash = svc.get_dashboard(range_key="all")
     holdings = dash["extensions"]["stocks"]["holdings"]
     assert [(h["symbol"], h["shares"], h["market_value_usd"]) for h in holdings] == [("QQQX", 1.0, 500.0)]
+    assert holdings[0]["underlying"] == "QQQ"
     assert holdings[0]["spot_market"]["liquidity"] == "unflagged"
     for field in ("spot_holdings", "spot_wallet_balances"):
         spot = {h["spot_token_index"]: h for h in dash[field]}
@@ -166,6 +167,9 @@ def test_preupgrade_raw_wallets_retain_confirmed_gate_bitget_and_mexc_stock_toke
     expected = {(v, a): 10.0 for v, assets in [
         ("gate", gate_tokens), ("bitget", bitget_tokens), ("mexc", mexc_tokens)] for a in assets}
     assert stocks == expected
+    for h in dash["extensions"]["stocks"]["holdings"]:
+        token = classify_spot_stock_token(h["symbol"], exchange=h["venue_id"])
+        assert h["underlying"] == token["underlying"]
     assert next(c for c in dash["exchanges"] if c["venue_id"] == "bitget")["equity_usd"] == 175.0
     assert not (set(expected) & {(h["venue_id"], h["asset"]) for h in dash["spot_wallet_balances"]})
 
@@ -206,6 +210,7 @@ async def test_binance_native_bstock_catalog_preserves_official_token_identity()
         {"spot_balances": balances, "stock_bundle": bundle, "spot_tickers": {"TESTB": 10}},
         build_default_registry().get("binance").meta,
     )
+    assert stocks.holdings[0]["underlying"] == "TEST"
     assert [(r["symbol"], r["name"]) for r in stocks.holdings] == [("TESTB", "Issuer stock")]
 
 

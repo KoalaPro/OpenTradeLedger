@@ -5,7 +5,7 @@ import { useCurrency } from '../lib/currency'
 import { fmtSignedPct, fmtUsd, pnlTone } from '../lib/format'
 import { belongsToHolding, feeRateApplies, holdingKey, marketLabel, stockPrice, stockValue } from '../lib/stockDisplay'
 import type { DashboardData } from '../lib/types'
-import { InstrumentMark } from './InstrumentMark'
+import { StockMark } from './InstrumentMark'
 import { VenueBadge } from './VenueBadge'
 import { StockActivityChange, StockActivityTime } from './StockActivity'
 
@@ -490,11 +490,7 @@ export function StockLedger({ st }: { st: Stocks }) {
                             onClick={() => setOpen(expanded ? '' : key)}
                             aria-expanded={expanded}
                           >
-                            <InstrumentMark
-                              instrument={h.symbol}
-                              exchange={h.stock_market && h.stock_market !== 'US' ? undefined : 'US'}
-                              stock
-                            />
+                            <StockMark holding={h} />
                             <span>
                               <b>{h.symbol}</b>
                               <small>{label(h.channel, h.channel_zh)}</small>

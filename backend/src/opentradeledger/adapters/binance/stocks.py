@@ -168,6 +168,7 @@ def _build_binance_stock_section(
                 "venue_name": meta.display_name,
                 "venue_name_zh": meta.display_name_zh,
                 "symbol": t_info["token_symbol"],
+                "underlying": t_info["underlying"],
                 "name": t_info["name"],
                 "channel": "HK Stock Token" if hk_token else "1:1 Stock Token",
                 "channel_zh": t_info["channel_zh"] if hk_token else "1:1美股代币",
