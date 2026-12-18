@@ -1,6 +1,6 @@
-# Local maintenance files
 /AGENTS.md
 /CHANGELOG.md
+/dist-ota/
 
 # Runtime data, encrypted credentials, and databases
 data/

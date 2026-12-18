@@ -8,6 +8,10 @@ This project is designed around two core principles:
 
 ---
 
+## Verify exchange sync behavior
+
+Run `PYTHONPATH=backend/src python -m pytest -q backend/tests/test_exchange_sync_isolation.py` to check that slow responses, timeouts and account changes stay isolated across exchanges. Add coverage for the new adapter’s own account and settlement rules.
+
 ## Adding a New Read-Only Exchange Adapter
 
 You can add support for a new exchange (for example, Kraken) in **4 steps**:

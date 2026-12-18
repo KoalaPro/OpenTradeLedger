@@ -164,12 +164,23 @@ jobs:
               if e.code != 404:
                   raise
 
+          # Only an annotated release tag can supply notes for a new release.
+          title, body = f"OpenTradeLedger {tag}", f"Release {tag}"
+          if not existing:
+              annotation = subprocess.check_output(
+                  ["git", "for-each-ref", "--format=%(objecttype)%00%(subject)%00%(body)", f"refs/tags/{tag}"],
+                  text=True,
+              ).strip()
+              kind, subject, notes = annotation.split("\0", 2)
+              if kind == "tag" and subject.startswith(tag + " ") and notes.strip():
+                  title, body = subject, notes.strip()
+
           # Keep public release notes when refreshing OTA assets.
           existing_id = existing.get("id")
-          title = existing.get("name") or f"OpenTradeLedger {tag}"
+          title = existing.get("name") or title
           body = re.sub(
               r"\n*(?:---\s*\n+)?OTA-SHA256:\s*`?[0-9a-fA-F]{64}`?\s*",
-              "", existing.get("body") or "",
+              "", existing.get("body") or body,
           ).strip() or f"Release {tag}"
           full_body = f"{body}\n\n---\nOTA-SHA256: `{sha_hex}`"
           payload = json.dumps(

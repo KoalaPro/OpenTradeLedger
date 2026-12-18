@@ -1,6 +1,6 @@
-# Local maintenance files
 /AGENTS.md
 /CHANGELOG.md
+/dist-ota/
 
 .git
 .venv

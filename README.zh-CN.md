@@ -19,6 +19,8 @@
 
 </div>
 
+**v1.4.45** · 跟单监控新增带单员公开收益曲线，持仓列表直接显示推算均价。多家交易所可同时同步。[查看发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.45)
+
 ---
 
 > 中文主文档已设为主页 [README.md](README.md)，完整图文与实机演示视频请直接查看 [README.md](README.md)（本文件保持同步兼容引用）。
