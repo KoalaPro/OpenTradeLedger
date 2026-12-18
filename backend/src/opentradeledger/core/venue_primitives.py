@@ -703,7 +703,7 @@ def build_spot_wallet_balances(
         asset = str(raw_asset or "").strip().upper()
         if not asset or not isfinite(qty) or qty <= 0 or asset in excluded_symbols:
             continue
-        if venue_id == "binance" and asset.startswith("LD") and len(asset) > 4:
+        if venue_id == "binance" and wallet == "SPOT" and asset.startswith("LD") and len(asset) > 4:
             asset = asset[2:]
             wallet = "EARN"
         if asset in excluded_symbols:
@@ -733,7 +733,7 @@ def spot_holdings_from_wallets(balances: Sequence[dict[str, Any]]) -> list[dict[
     for balance in balances:
         asset = balance["asset"]
         value = balance["market_value_usd"]
-        if asset in STABLECOINS or value is None or value < 0.01:
+        if asset in STABLECOINS or value is None or value <= 0:
             continue
         if asset not in holdings:
             holdings[asset] = dict(balance)
@@ -743,6 +743,8 @@ def spot_holdings_from_wallets(balances: Sequence[dict[str, Any]]) -> list[dict[
             combined["market_value_usd"] += value
             if combined["wallet_type"] != balance["wallet_type"]:
                 combined["wallet_type"] = "MULTIPLE"
+    # Combine spot and Earn units before applying the overview dust threshold.
+    holdings = {s: row for s, row in holdings.items() if row["market_value_usd"] >= 0.01}
     for row in holdings.values():
         row["price_usd"] = row["market_value_usd"] / row["qty"]
         row["market_value_usd"] = round(row["market_value_usd"], 2)

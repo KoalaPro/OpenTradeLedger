@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from typing import Any, Optional, Sequence
 
+from opentradeledger.adapters.binance.earn import flexible_positions, spot_units
 from opentradeledger.adapters.binance.history import BinanceHistory
 from opentradeledger.adapters.binance.hk_stocks import HK, fetch_hk_equities, hk_token_catalog
 from opentradeledger.adapters.binance.stock_catalog import binance_stock_catalog
@@ -263,18 +264,24 @@ class BinanceReadOnlyClient(BinanceHistory):
             for b in ((spot_acc or {}).get("balances") or [])
             if (float(b.get("free") or 0) + float(b.get("locked") or 0)) > 0
         ]
+        earn = {}
+        if any(float(w.get("balance") or 0) > 0 and any(k in w["walletName"].upper() for k in ("EARN", "SAVING"))
+               for w in wallet_bal):
+            earn = await flexible_positions(self, warnings)
+        units = spot_units({"spot_balances": spot_balances, "earn_balances": earn})
+        held = [{"asset": a, "free": str(q), "locked": "0"} for a, q in units.items()]
         spot_tickers: dict[str, str] = {"USDT": "1", "USDC": "1", "FDUSD": "1", "USD1": "1"}
-        for sb in spot_balances[:15]:
-            asset = str(sb.get("asset") or "").upper()
-            if asset and asset not in spot_tickers:
-                sp_tk = await self._safe_get(
-                    "/api/v3/ticker/price",
-                    [("symbol", f"{asset}USDT")],
-                    signed=False,
-                    default={},
-                )
-                if isinstance(sp_tk, dict) and sp_tk.get("price"):
-                    spot_tickers[asset] = str(sp_tk["price"])
+        symbols = {a + "USDT": a for a in units if a not in spot_tickers}
+        if len(symbols) > 15:
+            quotes = await self._safe_get("/api/v3/ticker/price", signed=False, default=[])
+            for quote in quotes if isinstance(quotes, list) else ():
+                if isinstance(quote, dict) and quote.get("symbol") in symbols and quote.get("price"):
+                    spot_tickers[symbols[quote["symbol"]]] = str(quote["price"])
+        else:
+            for pair, asset in symbols.items():
+                quote = await self._safe_get("/api/v3/ticker/price", [("symbol", pair)], signed=False, default={})
+                if isinstance(quote, dict) and quote.get("price"):
+                    spot_tickers[asset] = str(quote["price"])
 
         spot_comm_rates: dict[str, str] = {}
         if isinstance(spot_acc, dict):
@@ -291,7 +298,7 @@ class BinanceReadOnlyClient(BinanceHistory):
                 }
 
         stock_bundle = await self._fetch_stock_bundle(
-            spot_balances, previous=previous_stock_bundle,
+            held, previous=previous_stock_bundle,
             account_uid=str((spot_acc or {}).get("uid") or ""),
             spot_comm_rates=spot_comm_rates,
             failed_fields=failed_fields,
@@ -299,7 +306,7 @@ class BinanceReadOnlyClient(BinanceHistory):
         )
 
         catalog = binance_stock_catalog(stock_bundle.get("tokenized_assets", []))
-        for balance in spot_balances:
+        for balance in held:
             asset = balance["asset"]
             info = classify_spot_stock_token(asset, exchange="BINANCE", dynamic_catalog=catalog)
             if asset in spot_tickers or not info or info.get("stock_market") != "HK":
@@ -316,6 +323,7 @@ class BinanceReadOnlyClient(BinanceHistory):
             "bnb_burn": dict(bnb_burn) if isinstance(bnb_burn, dict) else {},
             "wallet_balances": [dict(w) for w in (wallet_bal or []) if isinstance(w, dict)],
             "spot_balances": spot_balances,
+            "earn_balances": earn,
             "spot_tickers": spot_tickers,
             "pm_account": pm_account,
             "futures_balances": futures_balances,

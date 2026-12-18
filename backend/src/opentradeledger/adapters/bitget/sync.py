@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.bitget.balances import funding_units
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.bitget.stock_flows import archive_stock_history
@@ -137,9 +138,7 @@ async def sync_bitget_venue(
     eq_val = float(bitget_classic_equity(live) if bg_mode == "CLASSIC" else bitget_uta_equity(live.get("uta_assets")))
     for fa_item in live.get("funding_assets") or []:
         c_fa = str(fa_item.get("coin") or "").upper()
-        q_fa = float(fa_item.get("balance") or fa_item.get("available") or 0.0) + float(
-            fa_item.get("frozen") or 0.0 if fa_item.get("balance") is None else 0.0
-        )
+        q_fa = float(funding_units(fa_item))
         if q_fa > 0:
             px_fa = (
                 1.0

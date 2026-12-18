@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.binance.earn import wallet_units
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -181,12 +182,8 @@ def build_binance_venue_ledger(
     bn_spot_usdt_usd = Decimal("0")
     bn_raw_spot_tokens_usd = Decimal("0")
     raw_spot_rows: list[tuple[str, float, float, str]] = []
-    for spb in bn_lb.get("spot_balances") or []:
-        qty_b = dec(spb.get("free")) + dec(spb.get("locked"))
-        if qty_b <= 0:
-            continue
-        asset_b = str(spb.get("asset") or "").upper()
-        raw_spot_rows.append((asset_b, float(qty_b), 0.0, "SPOT"))
+    for asset_b, qty_b, wallet in wallet_units(bn_lb):
+        raw_spot_rows.append((asset_b, float(qty_b), 0.0, wallet))
         if asset_b in ("USDT", "USDC", "FDUSD", "USD1", "BUSD", "USD"):
             bn_spot_usdt_usd += qty_b
         else:

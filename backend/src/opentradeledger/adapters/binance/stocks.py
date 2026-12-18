@@ -4,6 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
+from opentradeledger.adapters.binance.earn import spot_units
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueStockBundle,
@@ -135,13 +136,7 @@ def _build_binance_stock_section(
     for trades in (bn_sp_trades_map, bn_sb.get("spot_flow_trades") or {}):
         for row in spot_trade_cash_rows(meta, trades, flow_catalog):
             cash_rows[row["flow_id"]] = row
-    for sb_bn in bn_lb.get("spot_balances") or []:
-        if not isinstance(sb_bn, Mapping):
-            continue
-        a_bn = str(sb_bn.get("asset") or "").strip().upper()
-        q_bn = dec(sb_bn.get("free")) + dec(sb_bn.get("locked"))
-        if q_bn <= 0:
-            continue
+    for a_bn, q_bn in spot_units(bn_lb).items():
         t_info = classify_spot_stock_token(a_bn, exchange="BINANCE", dynamic_catalog=bn_dyn_cat)
         if not t_info:
             continue
@@ -157,7 +152,7 @@ def _build_binance_stock_section(
         spot_stk_val += val_bn
         hk_token = t_info.get("stock_market") == "HK"
         basis_known = not hk_token or (recon_sp["net_qty_from_fills"] == q_bn and recon_sp["avg_cost_usd"] > 0)
-        pnl_known = basis_known and (not hk_token or px_bn > 0)
+        pnl_known = basis_known and px_bn > 0
         if pnl_known:
             stock_net_pnl += recon_sp["net_pnl_usd"]
             total_upnl += recon_sp["unrealized_pnl_usd"]
@@ -175,8 +170,8 @@ def _build_binance_stock_section(
                 "stock_market": t_info.get("stock_market") or "US",
                 "shares": f2(q_bn, 6),
                 "avg_cost_usd": f2(recon_sp["avg_cost_usd"], 2) if basis_known else None,
-                "current_price_usd": f2(px_bn, 2) if px_bn > 0 or not hk_token else None,
-                "market_value_usd": f2(val_bn, 2) if px_bn > 0 or not hk_token else None,
+                "current_price_usd": f2(px_bn, 2) if px_bn > 0 else None,
+                "market_value_usd": f2(val_bn, 2) if px_bn > 0 else None,
                 "pnl_usd": f2(recon_sp["unrealized_pnl_usd"], 2) if pnl_known else None,
                 "pnl_pct": f2(recon_sp["pnl_pct"], 2) if pnl_known else None,
             }

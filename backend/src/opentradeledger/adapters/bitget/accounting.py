@@ -6,6 +6,8 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.bitget.balances import funding_units
+from opentradeledger.adapters.earn import earn_rows
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueLedgerBundle,
@@ -170,6 +172,10 @@ def build_bitget_venue_ledger(
                         bg_non_usdt_tokens_usd += val_c
     elif isinstance(uta_assets, list):
         bg_uta_equity_usd = bitget_uta_equity(uta_assets)
+        for asset in uta_assets:
+            symbol = str(asset.get("coin") or "").upper()
+            units = dec(asset.get("equity") or asset.get("balance") or asset.get("available"))
+            raw_spot_rows.append((symbol, float(units), float(dec(asset.get("usdtEquity"))), "UTA"))
     else:
         # These token quantities break down the existing classic account total.
         # Do not add their USD values again to equity or reconciliation streams.
@@ -178,6 +184,8 @@ def build_bitget_venue_ledger(
                 continue
             qty = sum((dec(asset.get(k)) for k in ("available", "frozen", "locked")), Decimal("0"))
             raw_spot_rows.append((str(asset.get("coin") or ""), float(qty), 0.0, "SPOT"))
+        # Simple Earn is a breakdown of the classic all-account balance.
+        raw_spot_rows.extend(earn_rows(bg_lb, bg_spot_tickers))
         bg_uta_equity_usd = bitget_classic_equity(bg_lb)
         for fa_bg in bg_lb.get("futures_accounts") or []:
             available = _available_amount(fa_bg, "available", "crossedMaxAvailable")
@@ -187,7 +195,7 @@ def build_bitget_venue_ledger(
     bg_funding_usd = Decimal("0")
     for fa_row in bg_lb.get("funding_assets") or []:
         c_f = str(fa_row.get("coin") or "").upper()
-        q_f = dec(fa_row.get("balance") or fa_row.get("available"))
+        q_f = funding_units(fa_row)
         if q_f <= 0:
             continue
         raw_spot_rows.append((c_f, float(q_f), 0.0, "FUNDING"))

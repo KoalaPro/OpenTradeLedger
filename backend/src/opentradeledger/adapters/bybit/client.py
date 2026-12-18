@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.earn import earn_totals
 from opentradeledger.adapters.balance_validation import finite_amount, optional_amounts, wallet_rows
 from opentradeledger.adapters.bybit.executions import TZ_UTC8 as TZ_UTC8
 from opentradeledger.adapters.bybit.executions import (
@@ -35,6 +36,7 @@ TRADE_HISTORY_CLOCK_MARGIN_MS = 15 * 60_000
 THIRTY_DAYS_MS = 30 * 86_400 * 1000 - 1000
 TRANSFER_HISTORY_WINDOWS = 13
 BYBIT_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/v5/earn/position",
     "/v5/asset/total-members-assets",
     "/v5/asset/asset-overview",
     "/v5/asset/transfer/query-universal-transfer-list",
@@ -539,6 +541,10 @@ class BybitReadOnlyClient:
                     break
         return prices
 
+    async def get_earn_balances(self) -> dict[str, str]:
+        data = await self.request_readonly("GET", "/v5/earn/position", {"category": "FlexibleSaving"})
+        return earn_totals(data.get("list", []), "coin", "amount", identity="productId")
+
     async def fetch_full_snapshot(
         self, *, since_ms: int = 0, backfill_fields: tuple[str, ...] = (),
     ) -> dict[str, Any]:
@@ -593,6 +599,7 @@ class BybitReadOnlyClient:
         deposits = await history("deposits", self.get_deposits)
         internal_deposits = await history("internal_deposits", self.get_internal_deposits)
         withdrawals = await history("withdrawals", self.get_withdrawals)
+        earn = await _opt("earn_positions", self.get_earn_balances(), {})
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
         gross_fee_sum = sum(
@@ -610,6 +617,7 @@ class BybitReadOnlyClient:
         out_snap: dict[str, Any] = {
             "venue_id": "bybit",
             "wallet": wallet,
+            "earn_balances": earn,
             "funding": funding,
             "positions": positions,
             "closed_pnl": closed_pnl,

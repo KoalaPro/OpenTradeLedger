@@ -48,6 +48,7 @@ _ALLOWED_GET_PATHS = frozenset(
         "/api/v2/spot/account/subaccount-assets",
         "/api/v2/mix/account/sub-account-assets",
         "/api/v2/spot/account/sub-main-trans-record",
+        "/api/v2/earn/savings/assets",
         # Public market quotes
         "/api/v2/spot/market/tickers",
         "/api/v3/market/history-candles",

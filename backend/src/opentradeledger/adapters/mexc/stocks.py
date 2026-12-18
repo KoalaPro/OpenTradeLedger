@@ -75,9 +75,9 @@ def _build_mexc_stock_section(
             quote_price_map=mx_tickers,
         )
         spot_stk_val += val_mx
-        stock_net_pnl += recon["net_pnl_usd"]
+        stock_net_pnl += recon["net_pnl_usd"] if px_mx > 0 else recon["realized_pnl_usd"] - recon["total_fee_usd"]
         total_fees_usd += recon["total_fee_usd"]
-        total_upnl += recon["unrealized_pnl_usd"]
+        total_upnl += recon["unrealized_pnl_usd"] if px_mx > 0 else Decimal("0")
         holdings.append(
             {
                 "venue_id": "mexc",
@@ -90,10 +90,10 @@ def _build_mexc_stock_section(
                 "channel_zh": "1:1美股代币",
                 "shares": f2(q_mx, 6),
                 "avg_cost_usd": f2(recon["avg_cost_usd"], 2),
-                "current_price_usd": f2(px_mx, 2),
-                "market_value_usd": f2(val_mx, 2),
-                "pnl_usd": f2(recon["unrealized_pnl_usd"], 2),
-                "pnl_pct": f2(recon["pnl_pct"], 2),
+                "current_price_usd": f2(px_mx, 2) if px_mx > 0 else None,
+                "market_value_usd": f2(val_mx, 2) if px_mx > 0 else None,
+                "pnl_usd": f2(recon["unrealized_pnl_usd"], 2) if px_mx > 0 else None,
+                "pnl_pct": f2(recon["pnl_pct"], 2) if px_mx > 0 else None,
             }
         )
 

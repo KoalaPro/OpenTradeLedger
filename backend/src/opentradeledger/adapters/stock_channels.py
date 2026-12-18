@@ -467,15 +467,17 @@ def promote_spot_stock_tokens_from_wallets(
         qty = float(row.get("qty") or 0.0)
         raw_mv = row.get("market_value_usd")
         mv = float(raw_mv) if raw_mv is not None else 0.0
-        if not isfinite(qty) or qty <= 0.0 or not isfinite(mv) or mv <= 0.0:
+        if not isfinite(qty) or qty <= 0.0 or not isfinite(mv) or mv < 0.0:
             continue
         if asset_u not in agg:
             t_info = classify_spot_stock_token(asset_u, exchange=ex_code)
             if t_info is None:
                 continue
-            agg[asset_u] = [0.0, 0.0, t_info]
+            agg[asset_u] = [0.0, 0.0, t_info, 0.0]
         agg[asset_u][0] += qty
         agg[asset_u][1] += mv
+        if mv > 0:
+            agg[asset_u][3] += qty
 
     if not agg:
         return 0
@@ -489,9 +491,11 @@ def promote_spot_stock_tokens_from_wallets(
     promoted_rows: list[dict[str, Any]] = []
     promoted_syms: set[str] = set()
     promoted_mv_total = 0.0
-    for asset_u, (qty, mv, t_info) in agg.items():
-        if qty <= 0.0 or mv < 0.5:
+    for asset_u, (qty, mv, t_info, priced_qty) in agg.items():
+        if qty <= 0.0 or mv <= 0:
             continue
+        # A price for the same token in one wallet also values its remaining units.
+        mv = mv * (qty / priced_qty)
         promoted_syms.add(asset_u)
         promoted_mv_total += round(mv, 2)
         promoted_rows.append(spot_token_holding(

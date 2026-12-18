@@ -6,6 +6,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.earn import earn_rows, merge_secondary_stock_wallets
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -132,6 +133,10 @@ def build_okx_venue_ledger(
         q_f = float(fb.get("bal") or 0.0)
         equity_usd += coin_usd(px_map, ccy_f, q_f)
         raw_spot_rows.append((ccy_f, q_f, 0.0, "FUNDING"))
+
+    for row in earn_rows(snap, px_map):
+        raw_spot_rows.append(row)
+        equity_usd += row[2]
 
     fiat_buy_incomplete = snap.get("_funding_history_backfilled") is not True
     net_incomplete = fiat_buy_incomplete or any(
@@ -394,6 +399,7 @@ def build_okx_venue_ledger(
         fallback_detail_zh="统一账户余额与估值净变动",
     )
 
+    merge_secondary_stock_wallets(tokenized_stocks, raw_spot_rows, px_map)
     stock_syms = {h["symbol"] for h in tokenized_stocks}
     wallet_balances = build_spot_wallet_balances(
         raw_spot_rows,
@@ -474,7 +480,7 @@ def build_okx_venue_ledger(
         stocks=VenueStockBundle(
             cash_ledger=stock_cash_ledger(meta, snap.get("stock_fills")) + stock_transfer_rows(meta, snap),
             equity_usd=round(sum(float(h["market_value_usd"]) for h in tokenized_stocks), 2),
-            unrealized_pnl_usd=round(sum(float(h["pnl_usd"]) for h in tokenized_stocks), 2),
+            unrealized_pnl_usd=round(sum(float(h["pnl_usd"] or 0) for h in tokenized_stocks), 2),
             maker_fee_pct=0.1 if tokenized_stocks else 0.0,
             taker_fee_pct=0.1 if tokenized_stocks else 0.0,
             venue_fee_rate=stk_fee_rate,

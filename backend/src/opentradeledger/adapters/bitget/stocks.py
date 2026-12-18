@@ -4,6 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Mapping
 
+from opentradeledger.adapters.bitget.balances import funding_units
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueStockBundle,
@@ -143,7 +144,7 @@ def _build_bitget_stock_section(
         if isinstance(fa_r, Mapping):
             c_nm = str(fa_r.get("coin") or "").strip()
             if classify_spot_stock_token(c_nm, exchange="BITGET"):
-                q_f = dec(fa_r.get("balance") or fa_r.get("available"))
+                q_f = funding_units(fa_r)
                 cu = c_nm.upper()
                 if q_f > 0:
                     bg_spot_qty_val[cu][0] += q_f
@@ -163,9 +164,9 @@ def _build_bitget_stock_section(
                 quote_price_map=bg_tickers,
             )
             spot_stk_val += val_u
-            stock_net_pnl += recon["net_pnl_usd"]
+            stock_net_pnl += recon["net_pnl_usd"] if px_u > 0 else recon["realized_pnl_usd"] - recon["total_fee_usd"]
             total_fees_usd += recon["total_fee_usd"]
-            total_upnl += recon["unrealized_pnl_usd"]
+            total_upnl += recon["unrealized_pnl_usd"] if px_u > 0 else Decimal("0")
             holdings.append(
                 {
                     "venue_id": "bitget",
@@ -178,10 +179,10 @@ def _build_bitget_stock_section(
                     "channel_zh": "1:1美股代币",
                     "shares": f2(q_tot, 6),
                     "avg_cost_usd": f2(recon["avg_cost_usd"], 2),
-                    "current_price_usd": f2(px_u, 2),
-                    "market_value_usd": f2(val_u, 2),
-                    "pnl_usd": f2(recon["unrealized_pnl_usd"], 2),
-                    "pnl_pct": f2(recon["pnl_pct"], 2),
+                    "current_price_usd": f2(px_u, 2) if px_u > 0 else None,
+                    "market_value_usd": f2(val_u, 2) if px_u > 0 else None,
+                    "pnl_usd": f2(recon["unrealized_pnl_usd"], 2) if px_u > 0 else None,
+                    "pnl_pct": f2(recon["pnl_pct"], 2) if px_u > 0 else None,
                 }
             )
 

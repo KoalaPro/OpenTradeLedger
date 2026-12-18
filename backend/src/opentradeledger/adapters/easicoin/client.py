@@ -374,7 +374,7 @@ class EasiCoinReadOnlyClient:
                 if c_name and c_name not in covered_bases:
                     held_altcoins.add(c_name)
 
-        for alt_c in sorted(held_altcoins)[:15]:
+        for alt_c in sorted(held_altcoins):
             sp_tk = await self._safe_get(
                 "/spot-api/market/public/v1/tickers",
                 [("symbol_name", f"{alt_c}USDT")],

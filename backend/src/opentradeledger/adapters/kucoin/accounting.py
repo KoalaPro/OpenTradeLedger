@@ -6,6 +6,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from opentradeledger.adapters.earn import earn_rows
 from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueCopyBundle,
@@ -76,6 +77,8 @@ def build_kucoin_venue_ledger(
         if not isinstance(acct, dict):
             continue
         acct_tp = str(acct.get("type") or "trade").upper()
+        if acct_tp in {"EARN", "SAVINGS"} and (snap.get("earn_balances") or {}).get(str(acct.get("currency")).upper()):
+            continue
         if acct_tp in {"CONTRACT", "FUTURES"}:
             continue
         ccy = str(acct.get("currency") or "").strip().upper()
@@ -85,6 +88,10 @@ def build_kucoin_venue_ledger(
         u_val = coin_usd(px_map, ccy, bal)
         spot_equity += u_val
         raw_spot_rows.append((ccy, bal, u_val, acct_tp))
+
+    for row in earn_rows(snap, px_map):
+        raw_spot_rows.append(row)
+        spot_equity += row[2]
 
     if fut_equity > 0:
         raw_spot_rows.append(("USDT", fut_equity, fut_equity, "FUTURES"))

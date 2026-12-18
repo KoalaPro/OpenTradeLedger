@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.earn import earn_totals
 from opentradeledger.adapters.kucoin.executions import TZ_UTC8 as TZ_UTC8
 from opentradeledger.adapters.kucoin.executions import (
     normalize_kucoin_closed_trades as normalize_kucoin_closed_trades,
@@ -38,6 +39,7 @@ from opentradeledger.adapters.stock_fill_sync import checked_rows, next_cursor, 
 from opentradeledger.security.readonly_guard import assert_readonly_request
 
 KUCOIN_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/api/v1/earn/hold-assets",
     "/api/ua/v2/user/sub-account-list",
     "/api/ua/v2/sub-account/balance",
     "/api/v2/sub/user",
@@ -547,6 +549,24 @@ class KucoinReadOnlyClient:
         res = await self.request_readonly("GET", "/api/v1/base-fee", futures=False)
         return res if isinstance(res, dict) else {}
 
+    async def get_earn_balances(self) -> dict[str, str]:
+        rows = []
+        page = 1
+        while True:
+            data = await self.request_readonly(
+                "GET", "/api/v1/earn/hold-assets", {"currentPage": page, "pageSize": 50}, futures=False,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise ValueError("Invalid KuCoin Earn page")
+            if int(data.get("currentPage", page)) != page:
+                raise ValueError("Repeated KuCoin Earn page")
+            rows.extend(data["items"])
+            if page >= int(data.get("totalPage", 1)):
+                return earn_totals(rows, "currency", "holdAmount", identity="orderId")
+            if not data["items"]:
+                raise ValueError("Incomplete KuCoin Earn page")
+            page += 1
+
     async def fetch_full_snapshot(self, *, since_ms: int = 0) -> dict[str, Any]:
         warnings: list[str] = []
         failed_fields: list[str] = []
@@ -594,11 +614,13 @@ class KucoinReadOnlyClient:
         )
         deposits = await _opt("deposits", self.get_deposits(warnings_out=warnings), [])
         withdrawals = await _opt("withdrawals", self.get_withdrawals(warnings_out=warnings), [])
+        earn = await _opt("earn_positions", self.get_earn_balances(), {})
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
         base_fee = await _opt("base_fee", self.get_base_fee(), {})
 
         out_snap: dict[str, Any] = {
             "venue_id": "kucoin",
+            "earn_balances": earn,
             "spot_accounts": spot_accounts,
             "futures_overview": futures_overview,
             "positions": positions,

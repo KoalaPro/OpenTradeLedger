@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from opentradeledger.adapters.base import VenueSyncOutcome
+from opentradeledger.adapters.gate.spot import wallet_amounts
 from opentradeledger.adapters.gate.stock_markets import MARKETS, deal_key, order_id, position_market
 from opentradeledger.adapters.gate.stock_flows import archive_stock_history, transaction_key
 from opentradeledger.adapters.gate.subaccounts import sync_subaccounts
@@ -206,8 +207,6 @@ async def sync_gate_venue(
     scope.set_kv("gate_decimal_trades_v2", True)
 
     wt_g = live_bundle.get("wallet_total") or {}
-    wt_tot_obj = wt_g.get("total") if isinstance(wt_g, dict) else None
-    has_wt_amount = isinstance(wt_tot_obj, dict) and wt_tot_obj.get("amount") is not None
     det_g = (wt_g.get("details") or {}) if isinstance(wt_g, dict) else {}
     stk_assets_g = live_bundle.get("stock_assets") or {}
     q_now = float((det_g.get("quant") or {}).get("amount") or 0.0)
@@ -217,38 +216,7 @@ async def sync_gate_venue(
         or (det_g.get("tradfi_spot") or {}).get("amount")
         or 0.0
     )
-    if has_wt_amount:
-        eq_now = float(wt_tot_obj.get("amount") or 0.0)
-    else:
-        uni_g = live_bundle.get("unified") or {}
-        fa_g = live_bundle.get("futures_account") or {}
-        uni_eq_g = float(
-            uni_g.get("unified_account_total_equity")
-            or uni_g.get("total_equity_usd")
-            or 0.0
-        )
-        if uni_eq_g <= 0 and isinstance(uni_g.get("balances"), dict):
-            for ccy_u, b_u in uni_g["balances"].items():
-                if not isinstance(b_u, dict):
-                    continue
-                eq_u = float(b_u.get("equity_usd") or 0.0)
-                if eq_u > 0:
-                    uni_eq_g += eq_u
-                elif str(ccy_u).strip().upper() in ("USDT", "USDC", "USD1", "FDUSD", "USD"):
-                    uni_eq_g += float(b_u.get("equity") or 0.0) or (
-                        float(b_u.get("available") or 0.0) + float(b_u.get("freeze") or b_u.get("locked") or 0.0)
-                    )
-        fa_eq_g = (
-            float(fa_g.get("total") or 0.0) + float(fa_g.get("unrealised_pnl") or 0.0)
-            if isinstance(fa_g, dict) and fa_g.get("total") is not None
-            else float(fa_g.get("available") or 0.0) if isinstance(fa_g, dict) else 0.0
-        )
-        uni_credit_g = bool(
-            (isinstance(fa_g, dict) and fa_g.get("enable_credit"))
-            or str(uni_g.get("mode") or "").strip().lower() in {"multi_currency", "portfolio", "single_currency"}
-        )
-        core_eq_g = max(uni_eq_g, fa_eq_g) if (uni_credit_g or uni_eq_g > 0) else (uni_eq_g + fa_eq_g)
-        eq_now = core_eq_g + q_now + s_now
+    eq_now = float(wallet_amounts(live_bundle, dec(q_now), dec(s_now)).total)
     if eq_now > 0:
         day_bj = fmt_bj(now_s, "%Y-%m-%d")
         scope.upsert_records(

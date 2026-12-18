@@ -8,6 +8,7 @@ from opentradeledger.adapters.base import (
     AdapterMeta,
     VenueStockBundle,
 )
+from opentradeledger.adapters.gate.spot import spot_balances, spot_prices
 from opentradeledger.adapters.gate.stock_flows import (
     native_fill_activity,
     transaction_key,
@@ -43,6 +44,7 @@ def _build_gate_stock_section(
     stock_transactions: Sequence[Mapping[str, Any]],
     partner_rebates: Sequence[Mapping[str, Any]],
     meta: AdapterMeta,
+    *, archived_fills: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[VenueStockBundle, Decimal, Decimal]:
     """Return `(VenueStockBundle, gate_spot_stk_val_dec, gate_spot_stk_net_dec)`."""
     holdings: list[dict[str, Any]] = []
@@ -108,51 +110,59 @@ def _build_gate_stock_section(
     tx_with_ms.sort(key=lambda pair: pair[0], reverse=True)
     cash_ledger = [row for _, row in tx_with_ms]
 
-    uni_bals = ((live_bundle.get("unified") or {}).get("balances") or {})
-    sp_bundle = live_bundle.get("spot_stock_bundle") or {}
-    sp_tickers = sp_bundle.get("tickers") or {}
-    sp_trades = sp_bundle.get("trades") or {}
-    if isinstance(uni_bals, Mapping):
-        for ccy_k, b_obj in uni_bals.items():
-            if not isinstance(b_obj, Mapping):
-                continue
-            t_info = classify_spot_stock_token(str(ccy_k), exchange="GATE")
-            if not t_info:
-                continue
-            qty_g = dec(b_obj.get("available")) + dec(b_obj.get("freeze") or b_obj.get("locked"))
-            if qty_g <= 0:
-                continue
-            eq_g = dec(b_obj.get("equity"))
-            px_g = dec(sp_tickers.get(t_info["token_symbol"])) or ((eq_g / qty_g) if eq_g > 0 else Decimal("0"))
-            val_g = eq_g if eq_g > 0 else (qty_g * px_g)
-            recon = reconstruct_spot_cost_basis(
-                fills=sp_trades.get(t_info["token_symbol"]) or [],
-                current_qty=qty_g,
-                current_price=px_g,
-                token_symbol=t_info["token_symbol"],
-            )
-            spot_stk_val += val_g
-            spot_stk_net += recon["net_pnl_usd"]
-            total_fees_usd += recon["total_fee_usd"]
+    coins = spot_balances(live_bundle)
+    prices = spot_prices(live_bundle, coins)
+    sp_trades = (live_bundle.get("spot_stock_bundle") or {}).get("trades") or {}
+    history = defaultdict(dict)
+    for fill in archived_fills:
+        if fill.get("id"):
+            history[fill.get("currency_pair")][str(fill["id"])] = fill
+    for symbol, coin in coins.items():
+        t_info = classify_spot_stock_token(symbol, exchange="GATE")
+        if not t_info:
+            continue
+        qty_g = coin.qty
+        px_g = prices.get(symbol, Decimal("0"))
+        val_g = qty_g * px_g
+        # The latest trades also appear in the archive. Only count each fill once.
+        by_id = history[f"{symbol}_USDT"]
+        fills = []
+        for fill in sp_trades.get(symbol) or []:
+            if fill.get("id"):
+                by_id[str(fill["id"])] = fill
+            else:
+                fills.append(fill)
+        fills.extend(by_id.values())
+        recon = reconstruct_spot_cost_basis(
+            fills=fills,
+            current_qty=qty_g,
+            current_price=px_g,
+            token_symbol=t_info["token_symbol"],
+        )
+        spot_stk_val += val_g
+        spot_stk_net += recon["realized_pnl_usd"] - recon["total_fee_usd"]
+        total_fees_usd += recon["total_fee_usd"]
+        if px_g:
             total_pos_pnl_usd += recon["unrealized_pnl_usd"]
-            holdings.append(
-                {
-                    "venue_id": "gate",
-                    "venue_name": meta.display_name,
-                    "venue_name_zh": meta.display_name_zh,
-                    "symbol": t_info["token_symbol"],
-                    "underlying": t_info["underlying"],
-                    "name": t_info["name"],
-                    "channel": "1:1 Stock Token",
-                    "channel_zh": "1:1美股代币",
-                    "shares": f2(qty_g, 6),
-                    "avg_cost_usd": f2(recon["avg_cost_usd"], 2),
-                    "current_price_usd": f2(px_g, 2),
-                    "market_value_usd": f2(val_g, 2),
-                    "pnl_usd": f2(recon["unrealized_pnl_usd"], 2),
-                    "pnl_pct": f2(recon["pnl_pct"], 2),
-                }
-            )
+            spot_stk_net += recon["unrealized_pnl_usd"]
+        holdings.append(
+            {
+                "venue_id": "gate",
+                "venue_name": meta.display_name,
+                "venue_name_zh": meta.display_name_zh,
+                "symbol": t_info["token_symbol"],
+                "underlying": t_info["underlying"],
+                "name": t_info["name"],
+                "channel": "1:1 Stock Token",
+                "channel_zh": "1:1美股代币",
+                "shares": float(qty_g),
+                "avg_cost_usd": f2(recon["avg_cost_usd"], 2),
+                "current_price_usd": f2(px_g, 2) if px_g else None,
+                "market_value_usd": f2(val_g, 2) if px_g else None,
+                "pnl_usd": f2(recon["unrealized_pnl_usd"], 2) if px_g else None,
+                "pnl_pct": f2(recon["pnl_pct"], 2) if px_g else None,
+            }
+        )
 
     stk_rebates_usd = sum(
         (

@@ -73,6 +73,7 @@ _SPOT_FALLBACK_BASES = (
 _ALLOWED_GET_PATHS = frozenset(
     {
         # Spot & SAPI
+        "/sapi/v1/simple-earn/flexible/position",
         "/sapi/v1/sub-account/list",
         "/sapi/v1/sub-account/status",
         "/sapi/v4/sub-account/assets",

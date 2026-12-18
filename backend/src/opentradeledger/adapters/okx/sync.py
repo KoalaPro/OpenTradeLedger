@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.earn import earn_equity
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import stock_fill_key
@@ -56,6 +57,7 @@ def extract_okx_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool, tu
                 equity_usd += amt * float(tickers.get(ccy) or 0.0)
             except (TypeError, ValueError):
                 pass
+    equity_usd += earn_equity(snap)
     counts = _activity_counts(snap)
     return round(equity_usd, 4), counts[0] > 0, counts
 

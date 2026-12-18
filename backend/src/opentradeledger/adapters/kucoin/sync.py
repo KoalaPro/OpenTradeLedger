@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.earn import earn_equity
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.fill_history_retry import fill_history_retry
@@ -50,6 +51,8 @@ def extract_kucoin_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool,
         if not isinstance(acct, dict):
             continue
         acct_type = str(acct.get("type") or "").lower()
+        if acct_type in {"earn", "savings"} and (snap.get("earn_balances") or {}).get(str(acct.get("currency")).upper()):
+            continue
         if acct_type in {"contract", "futures"}:
             continue
         ccy = str(acct.get("currency") or "").strip().upper()
@@ -58,6 +61,7 @@ def extract_kucoin_snapshot_activity(snap: dict[str, Any]) -> tuple[float, bool,
             continue
         equity_usd += bal if ccy in STABLECOINS else (bal * float(tickers.get(ccy) or 0.0))
 
+    equity_usd += earn_equity(snap)
     counts = _activity_counts(snap)
     return round(equity_usd, 4), counts[0] > 0, counts
 

@@ -9,6 +9,7 @@ from typing import Any, Optional
 import httpx
 
 from opentradeledger.adapters.gate.history import GateHistory
+from opentradeledger.adapters.gate.spot import balances
 from opentradeledger.adapters.gate.stock_markets import MARKETS
 from opentradeledger.adapters.gate.transport import (
     _MISSING,
@@ -24,12 +25,36 @@ from opentradeledger.adapters.gate.transport import (
 from opentradeledger.adapters.gate.transport import WINDOW_DAYS_SEC as WINDOW_DAYS_SEC
 from opentradeledger.adapters.read_transport import READ_RETRY_DELAYS, TRANSIENT_READ_ERRORS
 from opentradeledger.adapters.stock_channels import classify_spot_stock_token
+from opentradeledger.core.venue_primitives import STABLECOINS, dec
 
 
 class GateReadOnlyClient(GateHistory):
     """HMAC-SHA512 signed read-only REST client for Gate API v4."""
 
     # ── Live Account, Fee Tier & Active Positions ──────────────────────────────
+
+    async def _earn_lends(self, warnings: list[str]) -> dict[str, str]:
+        amounts = {}
+        page = 1
+        while True:
+            rows = await self._safe_get(
+                "/earn/uni/lends", [("page", page), ("limit", 100)],
+                field_name="earn_lends", warnings=warnings,
+            )
+            if not isinstance(rows, list):
+                return {}
+            seen = len(amounts)
+            for row in rows:
+                if not isinstance(row, dict) or not row.get("currency"):
+                    continue
+                symbol = str(row["currency"]).upper()
+                amounts[symbol] = str(dec(row.get("amount")))
+            if len(rows) < 100:
+                return {s: q for s, q in amounts.items() if dec(q) > 0}
+            if len(amounts) == seen:
+                warnings.append("earn_lends: repeated page")
+                return {}
+            page += 1
 
     async def fetch_live_overview_bundle(self) -> dict[str, Any]:
         warnings: list[str] = []
@@ -172,40 +197,36 @@ class GateReadOnlyClient(GateHistory):
 
         spot_stock_tickers: dict[str, str] = {}
         spot_stock_trades: dict[str, list[dict[str, Any]]] = {}
-        uni_balances = unified.get("balances") if isinstance(unified, dict) else None
-        if isinstance(uni_balances, dict):
-            for ccy_k, b_obj in uni_balances.items():
-                if not isinstance(b_obj, dict):
+        coins = balances(unified, spot_accounts)
+        finance = (wallet_total.get("details") or {}).get("finance") or {}
+        earn_lends = {}
+        if dec(finance.get("amount")) > 0 and not any(b.funding for b in coins.values()):
+            earn_lends = await self._earn_lends(warnings)
+            coins = balances(unified, spot_accounts, earn_lends)
+        symbols = sorted(coins.keys() - STABLECOINS)
+        if symbols:
+            # One public read per account, even with many small Earn balances.
+            pairs = {f"{symbol}_USDT": symbol for symbol in symbols}
+            params = [("currency_pair", next(iter(pairs)))] if len(pairs) == 1 else []
+            quotes = await self._safe_get(
+                "/spot/tickers", params, default=[], signed=False, field_name="spot_stock_bundle",
+                failed_fields=failed_fields, warnings=warnings,
+            )
+            for quote in quotes if isinstance(quotes, list) else ():
+                if not isinstance(quote, dict) or dec(quote.get("last")) <= 0:
                     continue
-                qty_v = float(b_obj.get("available") or 0) + float(b_obj.get("freeze") or b_obj.get("locked") or 0)
-                if qty_v <= 0:
+                pair = quote.get("currency_pair") or (next(iter(pairs)) if params else "")
+                if pair in pairs:
+                    spot_stock_tickers[pairs[pair]] = str(quote["last"])
+            for pair, symbol in pairs.items():
+                if not classify_spot_stock_token(symbol, exchange="GATE"):
                     continue
-                t_info = classify_spot_stock_token(str(ccy_k), exchange="GATE")
-                if not t_info:
-                    continue
-                tok_s = t_info["token_symbol"]
-                pair_s = f"{tok_s}_USDT"
-                tk_res = await self._safe_get(
-                    "/spot/tickers",
-                    [("currency_pair", pair_s)],
-                    default=[],
-                    signed=False,
-                    field_name="spot_stock_bundle",
-                    failed_fields=failed_fields,
-                    warnings=warnings,
+                trades = await self._safe_get(
+                    "/spot/my_trades", [("currency_pair", pair), ("limit", 100)], default=[],
+                    field_name="spot_stock_trades", warnings=warnings,
                 )
-                if isinstance(tk_res, list) and tk_res and isinstance(tk_res[0], dict) and tk_res[0].get("last"):
-                    spot_stock_tickers[tok_s] = str(tk_res[0]["last"])
-                tr_res = await self._safe_get(
-                    "/spot/my_trades",
-                    [("currency_pair", pair_s), ("limit", 100)],
-                    default=[],
-                    field_name="spot_stock_bundle",
-                    failed_fields=failed_fields,
-                    warnings=warnings,
-                )
-                if isinstance(tr_res, list):
-                    spot_stock_trades[tok_s] = [dict(r) for r in tr_res if isinstance(r, dict)]
+                if isinstance(trades, list):
+                    spot_stock_trades[symbol] = [dict(r) for r in trades if isinstance(r, dict)]
 
         unwrapped_stock_assets = (
             stock_assets["data"]
@@ -230,6 +251,7 @@ class GateReadOnlyClient(GateHistory):
             "stock_fee_rates": ((stock_fee_rates.get("data") or {}).get("list") or [])
             if isinstance(stock_fee_rates, dict)
             else [],
+            "earn_lends": earn_lends,
             "spot_stock_bundle": {
                 "tickers": spot_stock_tickers,
                 "trades": spot_stock_trades,

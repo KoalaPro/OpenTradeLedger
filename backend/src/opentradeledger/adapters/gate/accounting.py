@@ -28,6 +28,7 @@ from opentradeledger.adapters.gate.futures import (
     _gate_open_positions,
     _group_receipt,
 )
+from opentradeledger.adapters.gate.spot import spot_balances, spot_prices, wallet_amounts
 from opentradeledger.adapters.gate.stock_flows import (
     IPO_CODES,
     distinct_transactions,
@@ -40,7 +41,6 @@ from opentradeledger.adapters.gate.stocks import _build_gate_stock_section
 from opentradeledger.adapters.transfer_valuation import PRICE_KEY, transfer_usd
 from opentradeledger.core.position_batch_pnl import reported_amount
 from opentradeledger.core.venue_primitives import (
-    USD_CASH_ASSETS,
     build_spot_wallet_balances,
     build_venue_stock_perpetuals,
     clamp_reconcile_streams_to_target,
@@ -58,27 +58,7 @@ if TYPE_CHECKING:
 
 def extract_gate_spot_prices(store: "LedgerStore") -> dict[str, float]:
     lb = store.venue_scope("gate").get_kv("live_bundle", {}) or {}
-    out: dict[str, float] = {}
-    if isinstance(lb, dict):
-        sp_tickers = ((lb.get("spot_stock_bundle") or {}).get("tickers")) or {}
-        if isinstance(sp_tickers, dict):
-            for sym, raw_px in sp_tickers.items():
-                try:
-                    px = float(raw_px)
-                    if px > 0:
-                        out[str(sym).strip().upper()] = px
-                except (TypeError, ValueError):
-                    continue
-        uni_bals = ((lb.get("unified") or {}).get("balances")) or {}
-        if isinstance(uni_bals, dict):
-            for coin, row in uni_bals.items():
-                if not isinstance(row, dict):
-                    continue
-                q = float(row.get("equity") or 0.0) or (float(row.get("available") or 0.0) + float(row.get("freeze") or 0.0))
-                eq_u = float(row.get("equity_usd") or 0.0)
-                if q > 0 and eq_u > 0:
-                    out.setdefault(str(coin).strip().upper(), eq_u / q)
-    return out
+    return {symbol: float(price) for symbol, price in spot_prices(lb, spot_balances(lb)).items()}
 
 
 def build_gate_venue_ledger(
@@ -156,31 +136,11 @@ def build_gate_venue_ledger(
     wt = live_bundle.get("wallet_total") or {}
     wt_total = wt.get("total") if isinstance(wt, Mapping) else None
     has_valid_wt_total = isinstance(wt_total, Mapping) and wt_total.get("amount") is not None
-    wt_total = wt_total if isinstance(wt_total, Mapping) else {}
     wt_details = (wt.get("details") or {}) if isinstance(wt, Mapping) else {}
     fa = live_bundle.get("futures_account") or {}
     uni = live_bundle.get("unified") or {}
     stk_assets = live_bundle.get("stock_assets") or {}
 
-    unified_equity_usd = dec(
-        uni.get("unified_account_total_equity")
-        or uni.get("total_equity_usd")
-        or (wt_details.get("spot") or {}).get("amount")
-    )
-    if unified_equity_usd <= 0 and isinstance(uni, Mapping) and isinstance(uni.get("balances"), Mapping):
-        bal_sum = Decimal("0")
-        for ccy_k, b_row in uni["balances"].items():
-            if not isinstance(b_row, Mapping):
-                continue
-            eq_u_dec = dec(b_row.get("equity_usd"))
-            if eq_u_dec > 0:
-                bal_sum += eq_u_dec
-            elif str(ccy_k).strip().upper() in USD_CASH_ASSETS:
-                q_dec = dec(b_row.get("equity"))
-                if q_dec <= 0:
-                    q_dec = dec(b_row.get("available")) + dec(b_row.get("freeze") or b_row.get("locked"))
-                bal_sum += q_dec
-        unified_equity_usd = bal_sum
     gate_futures_available_usd = dec(fa.get("available"))
     reported_quant_equity = reported_amount((wt_details.get("quant") or {}).get("amount"))
     quant_equity_usd = reported_quant_equity or Decimal("0")
@@ -189,25 +149,10 @@ def build_gate_venue_ledger(
         or stk_assets.get("total_equity")
         or (wt_details.get("tradfi_spot") or {}).get("amount")
     )
-    finance_equity_usd = dec((wt_details.get("finance") or {}).get("amount"))
-    if has_valid_wt_total:
-        gate_total_equity_usd = dec(wt_total.get("amount"))
-    else:
-        fa_fallback_eq = (
-            dec(fa.get("total")) + dec(fa.get("unrealised_pnl"))
-            if (isinstance(fa, Mapping) and fa.get("total") is not None)
-            else gate_futures_available_usd
-        )
-        uni_is_credit = bool(
-            (isinstance(fa, Mapping) and fa.get("enable_credit"))
-            or str(uni.get("mode") or "").strip().lower() in {"multi_currency", "portfolio", "single_currency"}
-        )
-        base_core_eq = (
-            max(unified_equity_usd, fa_fallback_eq)
-            if (uni_is_credit or unified_equity_usd > 0)
-            else (unified_equity_usd + fa_fallback_eq)
-        )
-        gate_total_equity_usd = base_core_eq + quant_equity_usd + stock_equity_usd + finance_equity_usd
+    amounts = wallet_amounts(live_bundle, quant_equity_usd, stock_equity_usd)
+    gate_total_equity_usd = amounts.total
+    coins = spot_balances(live_bundle)
+    prices = spot_prices(live_bundle, coins)
 
     open_positions, gate_open_upl = _gate_open_positions(live_bundle, contract_specs, meta)
 
@@ -218,7 +163,8 @@ def build_gate_venue_ledger(
 
     # Gate Stocks & Perpetuals
     stock_bundle, gate_spot_stk_val, gate_spot_stk_net = _build_gate_stock_section(
-        live_bundle, scope.load_records("stock_orders"), stock_deals, list(stock_transactions.values()), partner_rebates, meta
+        live_bundle, scope.load_records("stock_orders"), stock_deals, list(stock_transactions.values()), partner_rebates, meta,
+        archived_fills=archived_stock_fills,
     )
     stock_bundle.cash_ledger.extend(token_cash_rows(meta, [
         *archived_stock_fills, *stock_fills(live_bundle),
@@ -232,7 +178,7 @@ def build_gate_venue_ledger(
     )
 
     # Gate Whole-Account Conservation Law
-    px_map = {**(global_spot_prices or {}), **extract_gate_spot_prices(store)}
+    px_map = {**(global_spot_prices or {}), **{symbol: float(price) for symbol, price in prices.items()}}
 
     transfer_prices = scope.get_kv(PRICE_KEY, {})
 
@@ -408,22 +354,13 @@ def build_gate_venue_ledger(
 
     gate_real_stock_net_usd = (launchpad_net_usdt + stock_equity_usd) if has_launchpad_flow else dec(stk_assets.get("position_pnl"))
     gate_stock_net_usd = gate_real_stock_net_usd + gate_spot_stk_net
-    earn_all_usd = earn_ledger_usdt + finance_equity_usd
+    earn_all_usd = earn_ledger_usdt + amounts.usdt_savings
 
     uni_balances = uni.get("balances") if isinstance(uni, Mapping) else None
     usdt_bal_obj = (uni_balances or {}).get("USDT") if isinstance(uni_balances, Mapping) else None
-    if isinstance(usdt_bal_obj, Mapping) and (
-        usdt_bal_obj.get("equity") is not None
-        or usdt_bal_obj.get("available") is not None
-        or usdt_bal_obj.get("freeze") is not None
-    ):
-        usdt_eq_val = dec(usdt_bal_obj.get("equity"))
-        usdt_spot_cash = (
-            usdt_eq_val
-            if usdt_eq_val > 0
-            else (dec(usdt_bal_obj.get("available")) + dec(usdt_bal_obj.get("freeze") or usdt_bal_obj.get("locked")))
-        )
-        non_usdt_equity = max(Decimal("0"), unified_equity_usd - usdt_spot_cash - gate_spot_stk_val)
+    if isinstance(usdt_bal_obj, Mapping) or live_bundle.get("earn_lends"):
+        cash = coins["USDT"].qty if "USDT" in coins else Decimal("0")
+        non_usdt_equity = max(Decimal("0"), amounts.unified - cash - gate_spot_stk_val)
     else:
         non_usdt_equity = Decimal("0")
 
@@ -550,15 +487,11 @@ def build_gate_venue_ledger(
     )
 
     # Gate Spot Holdings
-    raw_spot_rows: list[tuple[str, float, float, str]] = []
-    if isinstance(uni_balances, Mapping):
-        for coin, row in uni_balances.items():
-            if not isinstance(row, Mapping):
-                continue
-            q = float(row.get("equity") or 0.0) if float(row.get("equity") or 0.0) > 0 else (
-                float(row.get("available") or 0.0) + float(row.get("freeze") or 0.0)
-            )
-            raw_spot_rows.append((str(coin), q, 0.0, "UNIFIED"))
+    raw_spot_rows = []
+    for symbol, coin in coins.items():
+        raw_spot_rows.append((symbol, float(coin.qty - coin.funding), 0.0, coin.wallet))
+        if coin.funding:
+            raw_spot_rows.append((symbol, float(coin.funding), 0.0, "EARN"))
 
     wallet_balances = build_spot_wallet_balances(
         raw_spot_rows,
@@ -587,7 +520,7 @@ def build_gate_venue_ledger(
     raw_gate_fut_eq = max(Decimal("0"), wt_fut_amt, fa_tot_plus_upnl, fa_comp_sum, uni_usdt_eq)
     gate_max_fut = max(
         Decimal("0"),
-        gate_total_equity_usd - quant_equity_usd - stock_equity_usd - gate_spot_stk_val - finance_equity_usd - non_usdt_equity,
+        gate_total_equity_usd - quant_equity_usd - stock_equity_usd - gate_spot_stk_val - amounts.reserved_finance - non_usdt_equity,
     )
     gate_futures_equity_usd = min(gate_max_fut, raw_gate_fut_eq)
 

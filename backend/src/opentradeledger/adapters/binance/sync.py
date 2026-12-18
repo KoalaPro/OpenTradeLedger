@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opentradeledger.adapters.binance.earn import spot_units
 from opentradeledger.adapters.balance_validation import require_wallet_cache
 from opentradeledger.adapters.spot_trade_activity import cached_stock_bundle
 from opentradeledger.adapters.base import VenueSyncOutcome
@@ -255,12 +256,9 @@ async def sync_binance_venue(
     if eq_val <= 0:
         eq_val = float((live.get("pm_account") or {}).get("accountEquity") or 0.0)
         tickers_bn = live.get("spot_tickers") or {}
-        for sb_item in live.get("spot_balances") or []:
-            a_bn = str(sb_item.get("asset") or "").upper()
-            q_bn = float(sb_item.get("free") or 0.0) + float(sb_item.get("locked") or 0.0)
-            if q_bn > 0:
-                px_bn = 1.0 if a_bn in ("USDT", "USDC", "FDUSD", "USD1", "USD") else float(tickers_bn.get(a_bn) or 0.0)
-                eq_val += q_bn * px_bn
+        for a_bn, qty in spot_units(live).items():
+            px_bn = 1.0 if a_bn in ("USDT", "USDC", "FDUSD", "USD1", "USD") else float(tickers_bn.get(a_bn) or 0.0)
+            eq_val += float(qty) * px_bn
     sb_live = live.get("stock_bundle") or {}
     has_open = bool(
         [p for p in (live.get("futures_positions") or []) if abs(float(p.get("positionAmt") or 0.0)) > 1e-9]

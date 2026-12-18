@@ -142,7 +142,7 @@ def test_preupgrade_raw_wallets_retain_confirmed_gate_bitget_and_mexc_stock_toke
     store.venue_scope("gate").set_kv("live_bundle", {
         "wallet_total": {"total": {"amount": "50"}},
         "unified": {"unified_account_total_equity": "50", "balances": {
-            a: {"available": "1", "equity": "10"} for a in gate_tokens}},
+            a: {"available": "1", "equity": "1", "equity_usd": "10"} for a in gate_tokens}},
         "spot_stock_bundle": {"tickers": dict.fromkeys(gate_tokens, "10")},
     })
     store.venue_scope("bitget").set_kv("live_bundle", {

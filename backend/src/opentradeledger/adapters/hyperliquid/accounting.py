@@ -179,7 +179,7 @@ def build_hyperliquid_venue_ledger(
         idx = str(bal.get("token"))
         identity = {"spot_token_index": int(idx)} if idx.isascii() and idx.isdigit() else {}
         stock = classify_spot_stock_token(ccy, exchange="HYPERLIQUID", token_index=idx)
-        if stock and usd_val >= 0.5:
+        if stock and usd_val > 0:
             holding = spot_token_holding(
                 stock, qty, usd_val, venue_id="hyperliquid", venue_name=meta.display_name,
                 venue_name_zh=meta.display_name_zh, spot_market=market,

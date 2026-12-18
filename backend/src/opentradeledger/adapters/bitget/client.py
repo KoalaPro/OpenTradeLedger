@@ -13,6 +13,8 @@ from typing import Any, Optional, Sequence
 
 import httpx
 
+from opentradeledger.adapters.bitget.balances import funding_units
+from opentradeledger.adapters.earn import earn_totals
 from opentradeledger.adapters.bitget.history import BitgetHistory
 from opentradeledger.adapters.bitget.stock_flows import token_pair
 from opentradeledger.adapters.bitget.transport import (
@@ -45,6 +47,27 @@ class BitgetReadOnlyClient(BitgetHistory):
                 if isinstance(row, list) and len(row) >= 5 and str(row[0]) == str(open_ms):
                     return str(row[4])
         return None
+
+    async def _flexible_savings(self, warnings):
+        positions = []
+        params = {"periodType": "flexible", "limit": "100"}
+        seen = set()
+        while True:
+            data = await self._safe_get(
+                "/api/v2/earn/savings/assets", params, field_name="earn_positions", warnings=warnings,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("resultList"), list):
+                return {}
+            page = data["resultList"]
+            positions.extend(r for r in page if isinstance(r, dict) and r.get("status", "in_holding") == "in_holding")
+            if len(page) < 100:
+                return earn_totals(positions, "productCoin", "holdAmount", identity="orderId")
+            cursor = data.get("endId")
+            if not cursor or cursor in seen:
+                warnings.append("earn_positions: incomplete page")
+                return {}
+            seen.add(cursor)
+            params["idLessThan"] = cursor
 
     async def fetch_live_overview_bundle(self) -> dict[str, Any]:
         """Auto-detect UTA v3 vs Classic v2 and fetch live account assets (UTA + Funding), positions, and quotes."""
@@ -269,6 +292,7 @@ class BitgetReadOnlyClient(BitgetHistory):
             else (mix_open_res if isinstance(mix_open_res, list) else [])
         )
         classic_list = [dict(b) for b in (all_bal or []) if isinstance(b, dict)]
+        earn = await self._flexible_savings(warnings)
         stock_bundle_classic = await self._fetch_stock_bundle(
             account_mode="CLASSIC",
             uta_assets={},
@@ -285,6 +309,7 @@ class BitgetReadOnlyClient(BitgetHistory):
             "funding_assets": [],
             "classic_balances": classic_list,
             "spot_assets": spot_v2_assets,
+            "earn_balances": earn,
             "futures_accounts": [dict(a) for a in (mix_acc or []) if isinstance(a, dict)],
             "futures_positions": [dict(p) for p in (mix_pos or []) if isinstance(p, dict)],
             "futures_open_orders": [dict(o) for o in (mix_open or []) if isinstance(o, dict)],
@@ -366,7 +391,7 @@ class BitgetReadOnlyClient(BitgetHistory):
                 if classify_spot_stock_token(c_nm, exchange="BITGET"):
                     held_rtokens.add(c_nm.upper())
         for fa in funding_assets:
-            if float(fa.get("balance") or fa.get("available") or 0.0) > 0:
+            if funding_units(fa) > 0:
                 c_nm = str(fa.get("coin") or "").strip()
                 if classify_spot_stock_token(c_nm, exchange="BITGET"):
                     held_rtokens.add(c_nm.upper())

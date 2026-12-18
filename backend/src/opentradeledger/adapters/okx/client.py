@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from opentradeledger.adapters.earn import earn_totals
 from opentradeledger.adapters.balance_validation import finite_amount, wallet_rows
 from opentradeledger.adapters.okx.contracts import (
     finite_number,
@@ -37,6 +38,7 @@ from opentradeledger.core.venue_primitives import USD_CASH_ASSETS
 from opentradeledger.security.readonly_guard import ReadOnlyGuardError, assert_readonly_request
 
 OKX_ALLOWED_GET_PATHS: tuple[str, ...] = (
+    "/api/v5/finance/savings/balance",
     "/api/v5/public/time",
     "/api/v5/public/instruments",
     "/api/v5/market/tickers",
@@ -489,6 +491,10 @@ class OkxReadOnlyClient:
                     continue
         return prices
 
+    async def get_earn_balances(self) -> dict[str, str]:
+        data = await self.request_readonly("GET", "/api/v5/finance/savings/balance")
+        return earn_totals(data, "ccy", "amt", identity="ccy")
+
     async def fetch_full_snapshot(self, *, since_ms: int = 0, stock_since_ms: int | None = None) -> dict[str, Any]:
         """Collects read-only unified account snapshot with multi-page history and graceful degradation."""
         balances = await self.get_account_balance()
@@ -531,6 +537,7 @@ class OkxReadOnlyClient:
         withdrawals = await _opt("withdrawals", self.get_withdrawal_history(since_ms=since_ms))
         copy_positions = await _opt("copy_positions", self.get_copy_subpositions())
         copy_history = await _opt("copy_history", self.get_copy_subpositions_history(since_ms=since_ms))
+        earn = await _opt("earn_positions", self.get_earn_balances(), {})
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
         instruments = await contracts("instruments", self.get_instruments)
@@ -551,6 +558,7 @@ class OkxReadOnlyClient:
         out_snap: dict[str, Any] = {
             "venue_id": "okx",
             "balances": balances,
+            "earn_balances": earn,
             "funding": funding,
             "positions": positions,
             "instruments": instruments,
