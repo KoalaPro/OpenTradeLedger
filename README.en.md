@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.45** · View public lead-trader performance charts and estimated entry prices in the position list. Up to three exchanges can sync at once. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.45)
+**v1.4.46** · Stock tokens now display the logo of the underlying US stock, ETF or Hong Kong stock while keeping the original token symbol. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.46)
 
 ---
 

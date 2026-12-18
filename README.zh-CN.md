@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.45** · 跟单监控新增带单员公开收益曲线，持仓列表直接显示推算均价。多家交易所可同时同步。[查看发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.45)
+**v1.4.46** · 股票代币自动匹配美股、ETF 和港股标的图标，保留交易所原始代币代码。[查看发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.46)
 
 ---
 
