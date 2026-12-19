@@ -138,6 +138,13 @@ def build_binance_venue_ledger(
     scope = store.venue_scope("binance")
     bn_lb = scope.get_kv("live_bundle", None)
     binance_income = list(distinct_rebate_income(scope.load_records("income", desc=False)))
+    # Capture local cash before family matching imports another wallet's evidence.
+    rebate_cash = defaultdict(Decimal)
+    for row in binance_income:
+        asset = str(row.get("asset") or "").strip().upper()
+        if (str(row.get("incomeType")).upper() == "COMMISSION_REBATE" and asset
+                and norm_sec(row.get("time")) > 0 and dec(row.get("income")) > 0):
+            rebate_cash[asset] += dec(row["income"])
     binance_fills = scope.load_records("fills", desc=False)
     binance_orders = scope.load_records("orders", desc=True)
     binance_cashflows = scope.load_records("cashflows", desc=False)
@@ -531,5 +538,6 @@ def build_binance_venue_ledger(
         ),
         stocks=stock_bundle,
         fee_context={"live_rebate_rate": bn_meta["live_rebate_rate"], "_native_rebate_evidence": True,
+                     "_rebate_cash": dict(rebate_cash),
                      "unassigned_rebate_receipts": bn_meta["unassigned_rebate_receipts"]},
     )

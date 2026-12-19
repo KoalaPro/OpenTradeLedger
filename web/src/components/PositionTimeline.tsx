@@ -1,7 +1,7 @@
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, Plus } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
-import { rebateAmountLabel } from '../lib/tradeRebate'
+import { formatRebatePct, rebateAmountLabel } from '../lib/tradeRebate'
 import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
 import { fmtContractQty, fmtLegRate, fmtPrice, pnlTone } from '../lib/format'
 import { isPositionExit, positionOrders, sumAmounts, sumKnown } from '../lib/positionEvents'
@@ -218,7 +218,7 @@ function BatchOnlyTimelineStrip({
               {!enUnknown && en.rebate_usd > 0 && (
                 <Metric
                   label={t(rebateAmountLabel(trade.rebate_basis, en.rebate_status === 'PENDING'))}
-                  value={`${formatExecutionFee(cur, en.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${en.gross_fee_usd > 0 ? ` (${en.rebate_pct.toFixed(0)}%)` : ''}`}
+                  value={`${formatExecutionFee(cur, en.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${en.gross_fee_usd > 0 ? ` (${formatRebatePct(en.rebate_pct)})` : ''}`}
                   tone="txt-pos"
                 />
               )}
@@ -262,7 +262,7 @@ function BatchOnlyTimelineStrip({
                   {!bUnknown && b.rebate_usd > 0 && (
                     <Metric
                       label={t(rebateAmountLabel(trade.rebate_basis, b.rebate_status === 'PENDING'))}
-                      value={`${formatExecutionFee(cur, b.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${b.gross_fee_usd > 0 ? ` (${rebPct.toFixed(0)}%)` : ''}`}
+                      value={`${formatExecutionFee(cur, b.rebate_usd, 4, trade.rebate_basis === 'estimate' || trade.rebate_basis === 'account_allocation')}${b.gross_fee_usd > 0 ? ` (${formatRebatePct(rebPct)})` : ''}`}
                       tone="txt-pos"
                     />
                   )}

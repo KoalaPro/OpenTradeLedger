@@ -390,3 +390,20 @@ it('labels configured quotes and withholds measured relief when the period has n
   expect(row.textContent).toContain('2.00')
   expect(row.textContent).not.toContain('20.0%')
 })
+
+it('shows full-history allocation separately from remaining cash without adding the raw pool again', () => {
+  const data = makeDashboard()
+  data.rebate_audit = [{ venue_id: 'bitget', review_count: 0, incomplete: false, amounts: [{
+    currency: 'USD', received: '20.12345678901', linked: '0', outside_closed: '0', other_products: '0', allocated: '18.123456789',
+    unassigned: '2.00000000001', excess: '0', review: false,
+  }] }]
+  data.unassigned_rebate_receipts = [{ amount: '20.12345678901', time_ms: 1710000000000,
+    currency: 'USDT', source_basis: 'unknown' }]
+  render(<I18nProvider locale="zh-CN"><CurrencyProvider currency="USDT" fx={DEFAULT_FX}>
+    <FeesAiPage data={data} generating={false} onGenerate={vi.fn()} />
+  </CurrencyProvider></I18nProvider>)
+  fireEvent.click(screen.getByText('返佣核对'))
+  expect(screen.getAllByText('20.12345678901')).toHaveLength(1)
+  expect(screen.getByText('18.123456789').closest('.sensitive')).toBeTruthy()
+  expect(screen.getByText('2.00000000001').closest('.sensitive')).toBeTruthy()
+})

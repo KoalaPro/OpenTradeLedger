@@ -4,6 +4,7 @@ import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { FloatingModal } from '../components/FloatingModal'
 import { formatDisplayKpiValue } from '../components/KpiCard'
 import { SimpleMarkdown } from '../components/SimpleMarkdown'
+import { RebateAudit } from '../components/RebateAudit'
 import { VenueBadge } from '../components/VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
@@ -238,6 +239,8 @@ export const FeesAiPage = memo(function FeesAiPage({
           </table>
         </div>
       </section>
+
+      <RebateAudit data={data} />
 
       {/* Editorial AI & Actuarial Review Chapter */}
       <section className="py-6 px-5 space-y-5">

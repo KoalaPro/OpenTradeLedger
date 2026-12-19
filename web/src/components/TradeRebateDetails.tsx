@@ -31,7 +31,7 @@ function groupReceipts(records: RebateAttribution[]) {
   const groups = new Map<string, RebateAttribution[]>()
   for (const row of records) {
     const key = JSON.stringify([row.recipient_account_id || row.recipient_label || row.recipient_label_en,
-      row.currency, row.valuation, row.source_basis === 'unknown'])
+      row.currency, row.valuation, row.fill_fee, row.source_basis === 'unknown'])
     const group = groups.get(key)
     if (group) group.push(row)
     else groups.set(key, [row])
@@ -58,7 +58,14 @@ function ReceiptGroup({ rows }: { rows: RebateAttribution[] }) {
           <strong className="sensitive tabular-nums">{sumReceiptAmounts(rows)} {first.currency}</strong>
         </span>
       </div>
-      {bases.map(basis => <p key={basis} className="m-0 text-[var(--fg-3)]">{t(basisLabels[basis])}</p>)}
+      {bases.map(basis => <p key={basis} className="m-0 text-[var(--fg-3)]">
+        <span className="font-medium text-[var(--fg-2)]">
+          {first.fill_fee || first.valuation === 'usd_equivalent' ? (locale === 'en' ? 'Execution fee credit' : '成交手续费返还')
+            : basis === 'receipt' ? (locale === 'en' ? 'Exact match' : '精确匹配')
+            : basis === 'unknown' ? (locale === 'en' ? 'Needs review' : '待核实')
+            : (locale === 'en' ? 'Inferred match' : '关联匹配')}
+        </span> · <span>{t(basisLabels[basis])}</span>
+      </p>)}
       {expandable && (
         <details className="otl-position-fills">
           <summary>{locale === 'en'
@@ -70,6 +77,9 @@ function ReceiptGroup({ rows }: { rows: RebateAttribution[] }) {
                 <span className="min-w-0 text-[var(--fg-3)] [overflow-wrap:anywhere]">
                   {row.leg ? t(row.leg === 'entry' ? 'rebate_entry' : 'rebate_exit') : `#${i + 1}`}
                   {row.time_ms != null && row.time_ms > 0 && <> · {t('rebate_credit_time')} <time>{beijingDateTime(row.time_ms)} (UTC+8)</time></>}
+                  {row.match_method === 'split_order' && (locale === 'en'
+                    ? ' · Same order and payout batch, corroborated by an earlier fee rate'
+                    : ' · 同订单分笔成交，同批到账且有历史费率佐证')}
                   {row.order_id && <> · {t('rebate_order')} <span className="sensitive">{row.order_id}</span></>}
                   {bases.length > 1 && <> · {t(row.source_basis === 'order_matched' ? 'rebate_order_match'
                     : row.source_basis === 'matched' ? 'rebate_time_match'
@@ -100,6 +110,11 @@ export function TradeRebateDetails({ trade }: { trade: ClosedTrade }) {
   return (
     <section aria-label={t(title)} className="border-b border-[var(--border)] py-3 space-y-1.5 text-[12px]">
       <h3 className="m-0 font-semibold text-[var(--fg-2)]">{t(title)}</h3>
+      {trade.rebate_review === 'leg_gap' && (
+        <p className="m-0 text-[var(--fg-2)]">{locale === 'en'
+          ? 'Needs review · Entry and exit rates differ sharply. No missing payment was assumed.'
+          : '待核实 · 进出场返佣比例相差较大，未按比例补算。'}</p>
+      )}
       {basis === 'fee_offset' && <p className="m-0 text-[var(--fg-2)]">{t('fee_offset_hint')}</p>}
       {(basis === 'account_allocation' || (allocated ?? 0) > 0) && <p className="m-0 text-[var(--fg-2)]">
         <strong className="sensitive">{account}</strong>{t('rebate_allocation_hint')}
@@ -113,7 +128,7 @@ export function TradeRebateDetails({ trade }: { trade: ClosedTrade }) {
         </ul>
       ) : !basis && (
         <div>
-          <div>{t('rebate_recipient_unknown')}</div>
+          <div>{trade.rebate_review === 'unverified' && (locale === 'en' ? 'Needs review · ' : '待核实 · ')}{t('rebate_recipient_unknown')}</div>
           {!pending && <p className="m-0 text-[var(--fg-3)]">{t('rebate_source_unknown')}</p>}
         </div>
       )}

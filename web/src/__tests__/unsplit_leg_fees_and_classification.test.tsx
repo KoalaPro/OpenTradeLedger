@@ -415,7 +415,7 @@ describe('Consolidated partial take-profit trade UI', () => {
     expect(exitCard.textContent).toContain('混合成交')
     expect(exitCard.textContent).toContain('3.5 bps')
     expect(exitCard.textContent).toContain('-2.1802 U')
-    expect(exitCard.textContent).toContain('+1.6192 U (74%)')
+    expect(exitCard.textContent).toContain('+1.6192 U (74.3%)')
 
     // Bottom full-width horizontal timeline renders per-batch mode, bps, rebate % & PnL cleanly
     const strip = screen.getByTestId('scaleout-timeline-strip')
@@ -478,6 +478,17 @@ describe('Position lifecycle detail', () => {
     expect(evidence.getByText('主账户').closest('.sensitive')).toBeTruthy()
     expect(evidence.getByText('0.0000193000000000001 USDC').closest('.sensitive')).toBeTruthy()
     expect(evidence.getByText(/时间和金额唯一匹配.*未提供订单号/)).toBeTruthy()
+  })
+
+  it('keeps a fractional rebate rate visible and describes evidence for a split fill', () => {
+    const row: ClosedTrade = { ...trade, total_rebate_usd: 0.0024, rebate_status: 'SETTLED',
+      entry_leg: { ...leg, rebate_usd: 0.0024, rebate_pct: 0.8, rebate_status: 'SETTLED' },
+      rebate_attributions: [{ source_basis: 'matched', match_method: 'split_order', leg: 'entry',
+        recipient_label: '主账户', amount: '0.0024', currency: 'USDT' }] }
+    render(page([row]))
+    expect(screen.getByTestId('entry-leg-fee-card').textContent).toContain('(0.8%)')
+    expect(screen.getByText('关联匹配')).toBeTruthy()
+    expect(screen.getByText(/同订单分笔成交/)).toBeTruthy()
   })
 
   it('keeps an estimated or unverified trade rebate distinct from a confirmed credit', () => {

@@ -36,6 +36,7 @@ from opentradeledger.core.dashboard_summary import (
     trade_summary,
 )
 from opentradeledger.core.demo_provider import build_demo_dashboard
+from opentradeledger.core.rebate_audit import audit_rebates
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_primitives import dec, f2, fmt_bj
 from opentradeledger.security.vault import CredentialVault
@@ -178,6 +179,7 @@ class LedgerService:
 
         accounts = AccountLedgerBuilder(self.store, self.vault, self.registry).build(journals, now_s)
         active_entries = accounts.active_entries
+        rebate_audit = audit_rebates(active_entries, vf_norm, accounts.evidence_warnings)
         dashboard_warnings = accounts.dashboard_warnings
         isolated_build_errors = accounts.isolated_build_errors
         venue_health_map = self.store.get_meta("venue_health", {})
@@ -521,6 +523,7 @@ class LedgerService:
             "calendar_days": calendar_days,
             "symbol_attribution": symbol_attribution,
             "fee_matrix": fee_matrix,
+            "rebate_audit": rebate_audit,
             "unassigned_rebate_receipts": sorted(unassigned_rebate_receipts, key=lambda r: r["time_ms"], reverse=True),
             "goal": goal_info,
             "ai_review": ai_out,

@@ -418,7 +418,8 @@ def build_bitget_venue_ledger(
         copy_statement=_build_copy_statement(bills, meta),
         copy_trading=copy_activity,
         stocks=stock_bundle,
-        fee_context={"live_rebate_rate": bg_meta["live_rebate_rate"]},
+        fee_context={"live_rebate_rate": bg_meta["live_rebate_rate"], "_rebate_cash": {"USD": bg_wallet_rebates},
+                     "_allocated_cash": bg_meta["allocated_rebate_usd"]},
     )
 
 

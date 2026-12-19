@@ -317,16 +317,20 @@ def _build_binance_closed_records(
 
         all_it = entry_items + exit_items
         amounts = defaultdict(Decimal)
+        fee_credits = defaultdict(Decimal)
         for item in all_it:
             fraction = item["qty"] / item["fill_qty"]
             for recipient, currency, amount in native_receipts.get(item["receipt_key"], ()):
                 amounts[recipient, currency] += amount * fraction
             if item["native_fee_credit"]:
-                amounts[account_id, item["fee_asset"]] += item["native_fee_credit"] * fraction
+                fee_credits[item["fee_asset"]] += item["native_fee_credit"] * fraction
         evidence = [
             {"recipient_account_id": recipient, "source_basis": "receipt", "currency": currency, "amount": format(amount, "f")}
             for (recipient, currency), amount in amounts.items()
         ]
+        evidence.extend({"recipient_account_id": account_id, "source_basis": "receipt", "currency": currency,
+                         "amount": format(amount, "f"), "fill_fee": True}
+                        for currency, amount in fee_credits.items())
         estimate = sum((i["pending_reb_usd"] for i in all_it), Decimal(0))
         if estimate:
             evidence.append({"source_basis": "unknown", "currency": "USD", "amount": format(estimate, "f")})

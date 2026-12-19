@@ -400,7 +400,7 @@ def _build_bitget_closed_records(
 
     drafts.sort(key=lambda d: (d["t_close_ms"], d["t_open_ms"], d["record_key"]))
 
-    slot_lookup, bg_live_rebate_rate = allocate_rebates(
+    slot_lookup, bg_live_rebate_rate, allocated_cash = allocate_rebates(
         drafts, rebate_events, total_rebate_pool_usd=total_rebate_pool_usd,
         latest_rebate_sec=latest_rebate_sec, now_f=now_f, has_native_transfers=_has_native_transfers(bitget_bills),
     )
@@ -585,6 +585,7 @@ def _build_bitget_closed_records(
 
     bg_meta = {
         "live_rebate_rate": bg_live_rebate_rate,
+        "allocated_rebate_usd": allocated_cash,
         "total_rebate_pool_usd": total_rebate_pool_usd,
         "rebate_events": rebate_events,
         "bgb_discount_saved_usd": total_bgb_saved,

@@ -96,7 +96,7 @@ def allocate_rebates(
         bg_live_rebate_rate = Decimal("0")
 
     slot_lookup: dict[tuple[int, str], dict[str, Any]] = {(s["d_idx"], s["side"]): s for s in leg_slots}
-    return slot_lookup, bg_live_rebate_rate
+    return slot_lookup, bg_live_rebate_rate, claimed_rebate_total
 
 
 def _finalize_bg_leg(

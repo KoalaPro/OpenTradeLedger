@@ -541,7 +541,8 @@ def build_easicoin_venue_ledger(
             cash_ledger=_stock_cash_rows(ec_sb, meta, ec_uid),
             perpetuals=stock_perps,
         ),
-        fee_context={"live_rebate_rate": ec_live_rebate_rate},
+        fee_context={"live_rebate_rate": ec_live_rebate_rate,
+                     "_rebate_cash": {"USDT": sum((dec(r["amount"]) for r in transfer_options if r["confirmed"]), Decimal(0))}},
     )
 
 

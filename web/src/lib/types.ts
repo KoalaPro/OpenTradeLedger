@@ -123,7 +123,26 @@ export interface PositionEvent {
   order_id: string
 }
 
+export interface RebateAuditRow {
+  venue_id: string
+  review_count: number
+  incomplete: boolean
+  amounts: Array<{
+    currency: string
+    received: string
+    linked: string
+    outside_closed: string
+    other_products: string
+    allocated: string
+    unassigned: string
+    excess: string
+    review: boolean
+  }>
+}
+
 export interface RebateAttribution {
+  fill_fee?: boolean
+  match_method?: 'split_order'
   order_id?: string
   time_ms?: number
   leg?: 'entry' | 'exit'
@@ -171,6 +190,7 @@ export interface ClosedTrade {
   funding_by_day?: Record<string, number>
   rebate_basis?: 'fee_offset' | 'account_allocation' | 'estimate'
   settled_rebate_usd?: number
+  rebate_review?: 'leg_gap' | 'unverified'
   account_allocated_rebate_usd?: number
   rebate_attributions?: RebateAttribution[]
   pending_rebate_usd?: number
@@ -348,6 +368,7 @@ export interface DashboardData {
   spot_holdings?: SpotHolding[]
   spot_wallet_balances?: SpotWalletBalance[]
   trades: ClosedTrade[]
+  rebate_audit?: RebateAuditRow[]
   unassigned_rebate_receipts?: Array<RebateAttribution & { time_ms: number }>
   reconciliation: {
     net_principal_usd: number

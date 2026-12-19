@@ -53,6 +53,15 @@ def _wallet_credits(recipient, scope):
     rows = [r for r in scope.load_records("spot_account_book")
             if r.get("type") == "pu_rebate" and isinstance(r.get("currency"), str) and r["currency"].strip()
             and dec(r.get("change")) > 0 and norm_ms(r.get("time")) and book_status_ok(r)]
+    # Older imports may have a different storage key for the same wallet ID.
+    # Distinct IDs at the same timestamp and amount remain distinct payments.
+    postings = defaultdict(dict)
+    for index, row in enumerate(rows):
+        key = str(row.get("id") or "").strip() or index
+        identity = (norm_ms(row["time"]), row["currency"].strip().upper(), dec(row["change"]))
+        postings[key].setdefault(identity, row)
+    rows = [next(iter(group.values())) for group in postings.values() if len(group) == 1]
+    conflicting = len(rows) != len(postings)
     receipts = scope.load_records("partner_rebates")
     by_amount = defaultdict(list)
     for i, r in enumerate(receipts):
@@ -83,16 +92,21 @@ def _wallet_credits(recipient, scope):
                 continue
         confirmed[group] = receipts[group[0]]
     credits = []
+    totals, other_products = defaultdict(Decimal), defaultdict(Decimal)
     for idx, (row, group) in enumerate(zip(rows, candidates, strict=True)):
         rec = confirmed.get(group, {})
-        if rec and str(rec.get("source") or "").upper() not in {"", "FUTURES"}:
-            continue
         currency = row["currency"].strip().upper()
+        totals[currency] += dec(row["change"])
+        if rec and str(rec.get("source") or "").upper() not in {"", "FUTURES"}:
+            # Already handled outside futures. Include the wallet posting only
+            # in the independent cash check, never in futures candidate edges.
+            other_products[currency] += dec(row["change"])
+            continue
         futures = currency == "USDT" and str(rec.get("source") or "").upper() == "FUTURES"
         credits.append(Credit(recipient, idx, norm_ms(row["time"]), dec(row["change"]), currency,
                               norm_ms(rec.get("commission_time")) if futures else 0,
-                              _uid(rec.get("user_id")) if futures else "", str(row.get("id") or "")))
-    return credits
+                              _uid(rec.get("user_id")) if futures else "", str(row.get("id") or "").strip()))
+    return credits, dict(totals), dict(other_products), conflicting
 
 
 def _families(scopes, uids):
@@ -235,6 +249,39 @@ def _supported_candidates(edges, recipient):
     return supported
 
 
+def _split_order_matches(edges, established):
+    """A second fill can corroborate a rare rate, never establish it by itself."""
+    uses = Counter(f for candidates in edges.values() for f, _ in candidates)
+    anchors = defaultdict(list)
+    siblings = set()
+    unique = {}
+    for credit, candidates in edges.items():
+        if len(candidates) != 1 or not credit.source_id:
+            continue
+        f, rate = candidates[0]
+        if uses[f] != 1 or not f.order or not f.contract or f.role not in ("maker", "taker"):
+            continue
+        batch = (credit.recipient, credit.receipt_uid, credit.receipt_time, credit.currency,
+                 f.account, f.contract, f.order, f.role)
+        unique[credit] = batch
+        if credit in established:
+            siblings.add(batch)
+        if f.account == credit.recipient:
+            anchors[credit.recipient, f.role, rate].append((credit, f))
+
+    extra = {}
+    for c, batch in unique.items():
+        if c in established or batch not in siblings:
+            continue
+        f, rate = edges[c][0]
+        # Only use independent earlier evidence in the receiving wallet. Neither
+        # this fill nor another inferred sibling is allowed to train the rule.
+        if any(max(prev.receipt_time, prev.time) < f.time and prev_fill.fee != f.fee
+               and prev_fill.order != f.order for prev, prev_fill in anchors[c.recipient, f.role, rate]):
+            extra[c] = (f, rate)
+    return extra
+
+
 @dataclass(frozen=True)
 class OrderRebateGroup:
     order: str
@@ -280,7 +327,9 @@ def prepare_gate_family_rebate_context(store, account_ids):
     identities = {account: account_uids(scope) for account, scope in scopes.items()}
     uids = {account: next(iter(found)) if len(found) == 1 else "" for account, found in identities.items()}
     families = _families(scopes, uids)
-    credits = {account: _wallet_credits(account, scope) for account, scope in scopes.items()}
+    credits, totals, other, conflicts = {}, {}, {}, {}
+    for account, scope in scopes.items():
+        credits[account], totals[account], other[account], conflicts[account] = _wallet_credits(account, scope)
     fills = _fee_fills(scopes)
     proposals = {}
     all_edges, all_supported = {}, {}
@@ -300,6 +349,11 @@ def prepare_gate_family_rebate_context(store, account_ids):
                     proposals[credit] = (f, rate)
         all_edges.update(edges)
         all_supported.update(supported)
+    extra = _split_order_matches(all_edges, proposals)
+    for credit, (f, rate) in extra.items():
+        proposals[credit] = (f, rate)
+        all_supported[credit] = [(f, rate)]
+        reverse[f].add(credit)
     groups = _order_groups(all_edges, all_supported, reverse)
     grouped = {credit for group in groups for credit in group.credits}
 
@@ -310,13 +364,14 @@ def prepare_gate_family_rebate_context(store, account_ids):
     contexts = {}
     participants = set(families).union(*families.values())
     for account, cash in credits.items():
-        if not cash and account not in participants:
+        if not totals[account] and account not in participants and not conflicts[account]:
             continue
         role = scopes[account].get_kv("account_role")
         label = "Gate 主账户" if account in families or role == "master" else (
             "Gate 子账户" if role == "subaccount" else "Gate"
         )
-        contexts[account] = dict(paired={}, cash=[], unassigned_rebate_receipts=[], recipient_label=label)
+        contexts[account] = dict(paired={}, cash=[], cash_totals=totals[account], other_products=other[account],
+                                 conflicts=conflicts[account], unassigned_rebate_receipts=[], recipient_label=label)
     for parent, children in families.items():
         family = {parent, *children}
         for member in family:
@@ -338,6 +393,9 @@ def prepare_gate_family_rebate_context(store, account_ids):
             receipt = dict(recipient_account_id=account, recipient_label=ctx["recipient_label"],
                            amount=format(c.amount, "f"), currency=c.currency)
             if attributed:
+                ctx["linked_cash"] = ctx.get("linked_cash", Decimal(0)) + c.amount
+                if c in extra:
+                    receipt["match_method"] = "split_order"
                 contexts[f.account]["paired"][f.key] = dict(
                     rebate_usd=c.amount, ratio=rate, commission_time=c.time // 1000,
                     role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched", "time_ms": c.time},

@@ -13,7 +13,7 @@ import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
 import { isScaleOutTrade, PartialSettlement, PositionTimeline } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
-import { hasPendingRebate, realizedNetFee, realizedTradeNet, rebateAmountLabel, settledTradeRebate, tradeNetLabel } from '../lib/tradeRebate'
+import { formatRebatePct, hasPendingRebate, realizedNetFee, realizedTradeNet, rebateAmountLabel, settledTradeRebate, tradeNetLabel } from '../lib/tradeRebate'
 import { SettlementRebateRows, TradeRebateDetails } from './TradeRebateDetails'
 
 interface TradeDrilldownDrawerProps {
@@ -71,7 +71,7 @@ function CompactLegRow({
             {leg.rebate_usd > 0 && <>
               <div className="text-[var(--fg-3)]">{t(rebateAmountLabel(rebateBasis, leg.rebate_status === 'PENDING'))}</div>
               <div className="font-semibold sensitive txt-pos">
-                {formatExecutionFee(cur, leg.rebate_usd, 3)}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
+                {formatExecutionFee(cur, leg.rebate_usd, 3)}{leg.gross_fee_usd > 0 && ` (${formatRebatePct(leg.rebate_pct)})`}
               </div>
             </>}
             {leg.discount_saved_usd > 0 && (

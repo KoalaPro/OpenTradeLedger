@@ -337,3 +337,81 @@ def test_grouped_exit_receipts_reconcile_to_one_batch_and_wallet_day(tmp_path):
     assert sum(after.daily_pnl.values()) - sum(before.daily_pnl.values()) == Decimal(".6")
     assert sum(trade["rebates_by_day"].values()) == .6
     assert after.fee_context["unassigned_rebate_receipts"] == []
+
+
+@pytest.mark.parametrize("variant", ["verified", "no_anchor", "different_batch", "different_role",
+                                     "different_order", "competing_fill", "later_anchor", "no_wallet"])
+def test_split_order_needs_prior_independent_rate_and_unique_sibling(tmp_path, variant):
+    store = seed(tmp_path)
+    payer, child = store.venue_scope(PARENT), store.venue_scope(CHILD)
+    ts = T + 86400 * 2
+    if variant != "no_anchor":
+        prior = ts + 86400 if variant == "later_anchor" else T - 86400 * 5
+        fill(payer, "rare", prior, ".31415925", role="maker" if variant == "different_role" else "taker")
+        receipt(payer, "rare", prior + 3600, "0.23624775600")
+    for key, fee in [("tiny", ".00081315"), ("rest", ".05230425")]:
+        order = key if variant == "different_order" else "entry"
+        put(child, "futures_trades", dict(id=key, order_id=order, contract="ETH_USDT", size=1, close_size=0,
+                                         create_time=ts, fee=fee, price="110", role="taker"), ts)
+    receipt(payer, "tiny", ts + 7200, "0.0005854680")
+    receipt(payer, "rest", ts + 7200 + (1 if variant == "different_batch" else 0), "0.03933279600",
+            cash=variant != "no_wallet")
+    if variant == "competing_fill":
+        fill(child, "other", ts + 1, ".05230425")
+    adapter = build_default_registry().get("gate")
+    contexts = adapter.prepare_family_rebate_context(store, [PARENT, CHILD])
+    assert contexts == adapter.prepare_family_rebate_context(store, [CHILD, PARENT])
+    pairs = contexts[CHILD]["paired"]
+    assert "tiny" in pairs
+    assert ("rest" in pairs) == (variant == "verified")
+    if variant == "verified":
+        assert pairs["rest"]["attribution"]["match_method"] == "split_order"
+        assert sum(pairs[k]["rebate_usd"] for k in ("tiny", "rest")) == Decimal("0.03991826400")
+    unassigned = contexts[PARENT]["unassigned_rebate_receipts"]
+    assert sum(Decimal(r["amount"]) == Decimal("0.03933279600") for r in unassigned) == (
+        0 if variant in {"verified", "no_wallet"} else 1)
+
+
+def test_duplicate_storage_keys_for_one_gate_wallet_id_do_not_repeat_cash(tmp_path):
+    store = seed(tmp_path)
+    parent = store.venue_scope(PARENT)
+    previous, child = build(store, [PARENT, CHILD])
+    row = next(r for r in parent.load_records("spot_account_book") if r.get("id") == "wr0")
+    parent.upsert_records("spot_account_book", [row], key_fn=lambda _: "archived-copy", ts_fn=lambda r: T + 7200)
+    current, replay = build(store, [PARENT, CHILD])
+    assert previous.fee_context["_rebate_cash"] == current.fee_context["_rebate_cash"]
+    assert child.trades == replay.trades
+
+
+def test_gate_conflicting_wallet_id_does_not_support_either_amount(tmp_path):
+    store = seed(tmp_path)
+    parent = store.venue_scope(PARENT)
+    row = next(r for r in parent.load_records("spot_account_book") if r.get("id") == "wr0")
+    parent.upsert_records("spot_account_book", [{**row, "change": "3"}],
+                          key_fn=lambda _: "different-version", ts_fn=lambda r: T + 7200)
+    context = build_default_registry().get("gate").prepare_family_rebate_context(store, [PARENT, CHILD])
+    assert context[PARENT]["conflicts"]
+    assert "f0" not in context[CHILD]["paired"]
+    assert all(r["amount"] not in (Decimal("3"), Decimal(row["change"])) for r in context[PARENT]["cash"])
+
+
+def test_gate_other_products_reconcile_wallet_but_cannot_credit_futures(tmp_path):
+    from opentradeledger.core.rebate_audit import audit_rebates
+
+    store = seed(tmp_path)
+    parent = store.venue_scope(PARENT)
+    before, source = build(store, [PARENT, CHILD])
+    for i, product in enumerate(["SPOT", "STOCKS"]):
+        ts = T + 9000 + i * 60
+        put(parent, "partner_rebates", dict(id=product, user_id=UID, source=product, commission_asset="USDT",
+                                            commission_amount=".15", commission_time=ts), ts)
+        put(parent, "spot_account_book", dict(id=product, type="pu_rebate", currency="USDT",
+                                             change=".15", time=ts), ts)
+    payer, after = build(store, [PARENT, CHILD])
+    assert source.trades == after.trades
+    assert payer.fee_context["_rebate_cash"]["USDT"] == before.fee_context["_rebate_cash"]["USDT"] + Decimal(".30")
+    adapter = build_default_registry().get("gate")
+    after.venue_id = CHILD
+    row, = audit_rebates([(adapter, payer), (adapter, after)], PARENT)
+    amount, = row["amounts"]
+    assert amount["other_products"] == "0.3" and amount["unassigned"] == "0" and not amount["review"]

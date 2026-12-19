@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { InstrumentMark } from './InstrumentMark'
 import { lifecycleStatus } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
-import { hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel } from '../lib/tradeRebate'
+import { formatRebatePct, hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel } from '../lib/tradeRebate'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
@@ -65,7 +65,7 @@ export function LegFeeCard({
           <div>
             <span className="text-[var(--fg-3)]">{t(rebateAmountLabel(rebateBasis, leg.rebate_status === 'PENDING'))}</span>
             <span className="sensitive txt-pos">
-              {formatExecutionFee(cur, leg.rebate_usd, feeDecimals, rebateBasis === 'estimate' || rebateBasis === 'account_allocation')}{leg.gross_fee_usd > 0 && ` (${leg.rebate_pct.toFixed(0)}%)`}
+              {formatExecutionFee(cur, leg.rebate_usd, feeDecimals, rebateBasis === 'estimate' || rebateBasis === 'account_allocation')}{leg.gross_fee_usd > 0 && ` (${formatRebatePct(leg.rebate_pct)})`}
             </span>
           </div>
         )}
@@ -169,7 +169,7 @@ export const TradeRow = memo(function TradeRow({
             {netFee == null ? t('lifecycle_unknown') : cur.signedMoney(-netFee, 2)}
             {netFee != null && relief > 0 && (
               <span className="txt-pos ml-1">
-                (-{relief.toFixed(0)}%)
+                (-{formatRebatePct(relief)})
               </span>
             )}
           </div>

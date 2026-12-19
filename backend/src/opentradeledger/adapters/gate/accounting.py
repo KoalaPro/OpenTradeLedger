@@ -571,6 +571,11 @@ def build_gate_venue_ledger(
         ),
         stocks=stock_bundle,
         fee_context={
+            "_other_rebate_cash": rebate_context.get("other_products", {}),
+            "_rebate_conflicts": rebate_context.get("conflicts", False),
+            "_linked_cash": {"USDT": rebate_context.get("linked_cash", Decimal(0))
+                             + sum((c.amount for group in booked_groups for c in group.credits), Decimal(0))},
+            "_rebate_cash": rebate_context.get("cash_totals", {}),
             "unassigned_rebate_receipts": unassigned_receipts,
             "maker_reb_rate": maker_reb_rate,
             "taker_reb_rate": taker_reb_rate,

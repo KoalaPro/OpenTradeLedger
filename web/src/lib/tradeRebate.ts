@@ -1,6 +1,10 @@
 import { sumAmounts } from './positionEvents'
 import type { ClosedTrade } from './types'
 
+export function formatRebatePct(value: number) {
+  return value.toFixed(1).replace(/\.0$/, '') + '%'
+}
+
 export function rebateAmountLabel(basis: ClosedTrade['rebate_basis'], pending: boolean, total = false) {
   if (basis === 'fee_offset') return 'fee_offset'
   if (basis === 'estimate') return 'rebate_estimated'

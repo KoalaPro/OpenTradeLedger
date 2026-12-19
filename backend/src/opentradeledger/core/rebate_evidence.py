@@ -162,7 +162,10 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
             native_bills = True
             for ref, leg in trade.pop("_settled_rebate_bills").items():
                 position_claims[ref].append((i, leg))
+    cash = defaultdict(Decimal)
     for bill in _cash_receipts(venue_id, scope):
+        if not bill.fill_fee:
+            cash[bill.currency] += bill.amount
         key = (bill.symbol, bill.order_id)
         trades = order_trades.get(key, set())
         if native_bills and not bill.fill_fee:
@@ -186,7 +189,10 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
             not bill.fill_time_ms or bill.fill_time_ms in events_by_order[key]
         ):
             i = next(iter(trades))
-            evidence[i].append(_wire(bill.amount, bill.currency, "receipt", owner))
+            origin = _wire(bill.amount, bill.currency, "receipt", owner)
+            if bill.fill_fee:
+                origin["fill_fee"] = True
+            evidence[i].append(origin)
             if bill.fill_fee:
                 billed_fills[i, bill.order_id].append(bill.fill_time_ms)
             else:
@@ -194,6 +200,8 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
         else:
             entry = _wire(bill.amount, bill.currency, "unknown", owner)
             entry["time_ms"] = bill.time_ms
+            if bill.fill_fee:
+                entry["fill_fee"] = True
             if venue_id == "bitget":
                 entry.update(source_id=bill.receipt_id, source_type="rebate_rewards")
             bundle.fee_context.setdefault("unassigned_rebate_receipts", []).append(entry)
@@ -230,10 +238,14 @@ def annotate_rebate_recipients(venue_id, account_id, label, bundle, scoped_store
                 if venue_id in _CREDITS_IN_REBATE_TOTAL:
                     covered[i] -= cost
         total = reported_amount(trade.get("total_rebate_usd")) or Decimal(0)
+        if trade.get("rebate_basis") == "account_allocation" and "account_allocated_rebate_usd" not in trade:
+            trade["account_allocated_rebate_usd"] = trade.get("settled_rebate_usd", 0)
         allocated = reported_amount(trade.get("account_allocated_rebate_usd")) or Decimal(0)
         remainder = total - covered[i] - allocated
         if remainder > 0 and trade.get("rebate_basis") != "fee_offset":
             evidence[i].append(_wire(remainder, "USD", "unknown"))
         if evidence[i]:
             trade["rebate_attributions"] = evidence[i]
+    # Bitget and MEXC already supply their own priced pool including legacy rows.
+    bundle.fee_context.setdefault("_rebate_cash", dict(cash))
     bundle.fee_context["_rebates_annotated"] = True

@@ -330,7 +330,8 @@ def build_mexc_venue_ledger(
         daily_components={d: dict(c) for d, c in daily_comp.items()},
         copy_trading=VenueCopyBundle(),
         stocks=stock_bundle,
-        fee_context={"mx_live_discount_pct": mx_meta["mx_live_discount_pct"]},
+        fee_context={"mx_live_discount_pct": mx_meta["mx_live_discount_pct"],
+                     "_rebate_cash": {"USD": mx_meta["kickback_rebate_usd"]}},
     )
 
 

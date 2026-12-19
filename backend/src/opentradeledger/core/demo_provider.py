@@ -656,6 +656,7 @@ def build_demo_dashboard(
         "symbol_attribution": symbol_attribution,
         "fee_matrix": fee_matrix,
         "unassigned_rebate_receipts": [],
+        "rebate_audit": [],
         "goal": goal_info,
         "ai_review": default_ai,
         "extensions": {
