@@ -532,5 +532,7 @@ def test_gate_stock_token_and_equity_rebates_match_wallet_once(tmp_path):
     f2_row = next(r for r in flows.values() if r["symbol"] == "QQQG" and r.get("rebate_status") == "PENDING")
     ant_row = next(r for r in flows.values() if r["symbol"] == "ANT" and r.get("rebate_status") == "SETTLED")
     assert f1_row["rebate_usd"] == pytest.approx(0.00448)
+    assert f1_row["price_detail"] == "660.00 USDT"
     assert f2_row["rebate_status"] == "PENDING"
     assert ant_row["rebate_usd"] == pytest.approx(0.034179) and ant_row["rebate_pct"] == 50.0
+    assert ant_row["price_detail"] == "70.00 USD"

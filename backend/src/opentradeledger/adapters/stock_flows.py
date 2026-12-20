@@ -90,16 +90,20 @@ def equity_fill_row(
     if row is None:
         return None
     quote = str(quote_asset or "").strip().upper()
+    px = _number(price)
     value = _number(quote_amount)
     if value is None:
-        px = _number(price)
         value = units * px if px is not None and px > 0 else None
+    elif (px is None or px <= 0) and value > 0:
+        px = value / units
     sign, cash_sign = ("+", "-") if direction == "buy" else ("-", "+")
     change = f"{sign}{_amount(units)} {row['symbol']}"
+    places = 2 if quote in {"USD", "USDT", "USDC", "EUR", "FDUSD"} else 0
     if quote and value is not None and value > 0:
-        places = 2 if quote in {"USD", "USDT", "USDC", "EUR", "FDUSD"} else 0
         change += f" / {cash_sign}{_amount(value, places)} {quote}"
     row["change"] = change
+    if quote and px is not None and px > 0:
+        row["price_detail"] = f"{_amount(px, places)} {quote}"
     _attach_fee(row, fee, fee_asset)
     return row
 

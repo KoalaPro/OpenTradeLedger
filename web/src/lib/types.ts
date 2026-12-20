@@ -580,6 +580,7 @@ export interface DashboardData {
       cash_ledger: Array<{
         flow_id?: string
         time_ms?: number
+        price_detail?: string
         fee_detail?: string
         rebate_usd?: number
         rebate_pct?: number

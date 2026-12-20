@@ -554,6 +554,7 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
         flow_id: 'gate-qqqg-1', time_ms: 1797700000000, time_str: '2026-12-20 00:00:07',
         venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
         type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0147 QQQG / -9.9992 USDT',
+        price_detail: '680.22 USDT',
         fee_detail: '0.000014406 QQQG', rebate_usd: 0.004525, rebate_pct: 46.2, rebate_status: 'SETTLED',
       },
       {
@@ -571,6 +572,7 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
   expect(view.textContent).toContain('46.3%')
   expect(view.textContent).toContain('实付净费')
   expect(view.textContent).toContain('返佣 +0.004525 U (46.2%)')
+  expect(view.textContent).toContain('成交价 680.22 USDT')
   expect(view.textContent).toContain('0 费率免佣')
 
   // Clicking the quantity cell (not the chevron button) expands holding details
