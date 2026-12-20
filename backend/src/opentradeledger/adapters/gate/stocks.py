@@ -11,6 +11,8 @@ from opentradeledger.adapters.base import (
 from opentradeledger.adapters.gate.spot import spot_balances, spot_prices
 from opentradeledger.adapters.gate.stock_flows import (
     native_fill_activity,
+    reconcile_gate_stock_rebates,
+    stock_fills,
     transaction_key,
     transaction_type_zh,
 )
@@ -44,9 +46,12 @@ def _build_gate_stock_section(
     stock_transactions: Sequence[Mapping[str, Any]],
     partner_rebates: Sequence[Mapping[str, Any]],
     meta: AdapterMeta,
-    *, archived_fills: Sequence[Mapping[str, Any]] = (),
-) -> tuple[VenueStockBundle, Decimal, Decimal]:
-    """Return `(VenueStockBundle, gate_spot_stk_val_dec, gate_spot_stk_net_dec)`."""
+    *,
+    archived_fills: Sequence[Mapping[str, Any]] = (),
+    spot_account_book: Sequence[Mapping[str, Any]] = (),
+    now_s: float = 0.0,
+) -> tuple[VenueStockBundle, Decimal, Decimal, dict[str, dict[str, Any]]]:
+    """Return `(VenueStockBundle, gate_spot_stk_val_dec, gate_spot_stk_net_dec, rebates_by_flow)`."""
     holdings: list[dict[str, Any]] = []
     cash_ledger: list[dict[str, Any]] = []
     total_fees_usd = Decimal("0")
@@ -80,7 +85,22 @@ def _build_gate_stock_section(
         elif fee:
             unconverted_fees[currency or "UNKNOWN"] += fee
 
+    all_token_fills = [*archived_fills, *stock_fills(live_bundle)]
+    rebate_summary = reconcile_gate_stock_rebates(
+        token_fills=all_token_fills,
+        stock_deals=stock_deals,
+        stock_orders=stock_orders,
+        spot_account_book=spot_account_book,
+        partner_rebates=partner_rebates,
+        now_s=now_s,
+    )
+    rebates_by_flow = rebate_summary["by_flow_id"]
+    rebates_by_symbol = rebate_summary["by_symbol"]
+
     executions, covered_receipts = native_fill_activity(meta, stock_deals, orders_by_id, stock_transactions)
+    for row in executions:
+        if row["flow_id"] in rebates_by_flow:
+            row.update(rebates_by_flow[row["flow_id"]])
     tx_with_ms = [(row["time_ms"], row) for row in executions]
     for tx in stock_transactions:
         if transaction_key(tx) in covered_receipts:
@@ -145,6 +165,7 @@ def _build_gate_stock_section(
         if px_g:
             total_pos_pnl_usd += recon["unrealized_pnl_usd"]
             spot_stk_net += recon["unrealized_pnl_usd"]
+        sym_reb = rebates_by_symbol.get(t_info["token_symbol"])
         holdings.append(
             {
                 "venue_id": "gate",
@@ -161,17 +182,12 @@ def _build_gate_stock_section(
                 "market_value_usd": f2(val_g, 2) if px_g else None,
                 "pnl_usd": f2(recon["unrealized_pnl_usd"], 2) if px_g else None,
                 "pnl_pct": f2(recon["pnl_pct"], 2) if px_g else None,
+                **(sym_reb if sym_reb else ({"gross_fee_usd": f2(recon["total_fee_usd"], 6)} if recon["total_fee_usd"] > 0 else {})),
             }
         )
 
-    stk_rebates_usd = sum(
-        (
-            dec(r.get("commission_amount"))
-            for r in partner_rebates
-            if str(r.get("source") or "").upper() in ("STOCK", "TRADFI", "XSTOCKS")
-        ),
-        Decimal("0"),
-    )
+    stk_rebates_usd = rebate_summary["total_rebates_usd"]
+    stk_rebate_count = rebate_summary["rebate_count"]
 
     gate_tier = int((live_bundle.get("account_detail") or {}).get("tier") or 0)
     gate_sfr_list = live_bundle.get("stock_fee_rates") or []
@@ -208,9 +224,10 @@ def _build_gate_stock_section(
         VenueStockBundle(
             equity_usd=f2(tot_stk_eq, 2),
             unrealized_pnl_usd=f2(total_pos_pnl_usd, 2),
-            non_perp_fees_usd=f2(total_fees_usd - stk_rebates_usd, 4),
+            non_perp_fees_usd=f2(total_fees_usd, 4),
             non_perp_fee_unconverted={key: float(amount) for key, amount in unconverted_fees.items()},
-            stock_rebates_usd=f2(stk_rebates_usd, 4),
+            stock_rebates_usd=f2(stk_rebates_usd, 6),
+            stock_rebate_count=stk_rebate_count,
             maker_fee_pct=f2(g_m_pct if g_m_pct is not None else Decimal("0.1"), 3),
             taker_fee_pct=f2(g_t_pct if g_t_pct is not None else Decimal("0.1"), 3),
             venue_fee_rate=venue_fee_rate,
@@ -219,4 +236,5 @@ def _build_gate_stock_section(
         ),
         spot_stk_val,
         spot_stk_net,
+        rebates_by_flow,
     )

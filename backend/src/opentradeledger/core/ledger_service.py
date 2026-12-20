@@ -217,6 +217,8 @@ class LedgerService:
         total_stocks_eq = Decimal("0")
         total_stocks_upnl = Decimal("0")
         total_stocks_fees = Decimal("0")
+        total_stocks_rebates = Decimal("0")
+        total_stocks_rebate_count = 0
         native_stock_fees: dict[str, Decimal] = defaultdict(Decimal)
 
         range_trades_by_vid: dict[str, list[dict[str, Any]]] = {}
@@ -325,6 +327,8 @@ class LedgerService:
             total_stocks_eq += dec(st.equity_usd)
             total_stocks_upnl += dec(st.unrealized_pnl_usd)
             total_stocks_fees += dec(st.non_perp_fees_usd)
+            total_stocks_rebates += dec(st.stock_rebates_usd)
+            total_stocks_rebate_count += int(st.stock_rebate_count or 0)
             for currency, fee in st.non_perp_fee_unconverted.items():
                 native_stock_fees[currency] += dec(fee)
             stock_holdings.extend(st.holdings)
@@ -551,6 +555,8 @@ class LedgerService:
                     "equity_usd": f2(total_stocks_eq, 2),
                     "unrealized_pnl_usd": f2(total_stocks_upnl, 2),
                     "non_perp_fees_usd": f2(total_stocks_fees, 4),
+                    **({"stock_rebates_usd": f2(total_stocks_rebates, 6), "stock_rebate_count": total_stocks_rebate_count}
+                       if total_stocks_rebates > 0 else {}),
                     **({"non_perp_fee_unconverted": {ccy: float(fee) for ccy, fee in native_stock_fees.items()}}
                        if native_stock_fees else {}),
                     "fee_rate_range": fee_rate_range_str,

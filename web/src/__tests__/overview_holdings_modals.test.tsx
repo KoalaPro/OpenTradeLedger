@@ -524,3 +524,61 @@ it('opens the chosen stock market and keeps unconverted prices and receipts in t
   expect(detail.getByText('手续费 2 HKD')).toBeTruthy()
   expect(detail.queryByText(/85000 KRW|Market unavailable/)).toBeNull()
 })
+
+it('shows stock token rebates in StockLedger and expands holding details by clicking anywhere on the row', async () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const stocks = {
+    ...sample.extensions.stocks,
+    enabled: true,
+    non_perp_fees_usd: 0.0585,
+    stock_rebates_usd: 0.0271,
+    stock_rebate_count: 12,
+    holdings: [
+      {
+        ...sample.extensions.stocks.holdings[0],
+        venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
+        symbol: 'QQQG', underlying: 'QQQ', name: 'Invesco QQQ',
+        channel: '1:1 Stock Token', channel_zh: '1:1美股代币',
+        shares: 0.0445, gross_fee_usd: 0.0293, rebate_usd: 0.0137, rebate_count: 4, rebate_status: 'SETTLED',
+      },
+      {
+        ...sample.extensions.stocks.holdings[0],
+        venue_id: 'mexc', venue_name: 'MEXC', venue_name_zh: 'MEXC',
+        symbol: 'QQQON', underlying: 'QQQ', name: 'Invesco QQQ (Ondo)',
+        channel: '1:1 Stock Token', channel_zh: '1:1美股代币',
+        shares: 0.025, gross_fee_usd: 0, rebate_status: 'ZERO_FEE',
+      },
+    ],
+    cash_ledger: [
+      {
+        flow_id: 'gate-qqqg-1', time_ms: 1797700000000, time_str: '2026-12-20 00:00:07',
+        venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
+        type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0147 QQQG / -9.9992 USDT',
+        fee_detail: '0.000014406 QQQG', rebate_usd: 0.004525, rebate_pct: 46.2, rebate_status: 'SETTLED',
+      },
+      {
+        flow_id: 'mexc-qqqon-1', time_ms: 1796362533000, time_str: '2026-12-04 13:35:33',
+        venue_id: 'mexc', venue_name: 'MEXC', venue_name_zh: 'MEXC',
+        type: 'Buy', type_zh: '买入', symbol: 'QQQON', change: '+0.025 QQQON / -16.50 USDT',
+        fee_detail: '0 USDT',
+      },
+    ],
+  }
+  const { StockLedger } = await import('../components/ExtensionLedgers')
+  render(<I18nProvider locale="zh-CN"><StockLedger st={stocks} /></I18nProvider>)
+  const view = screen.getByTestId('stock-module-view')
+  expect(view.textContent).toContain('已返佣')
+  expect(view.textContent).toContain('46.3%')
+  expect(view.textContent).toContain('实付净费')
+  expect(view.textContent).toContain('返佣 +0.004525 U (46.2%)')
+  expect(view.textContent).toContain('0 费率免佣')
+
+  // Clicking the quantity cell (not the chevron button) expands holding details
+  fireEvent.click(within(view).getByText('0.0445'))
+  expect(view.textContent).toContain('Invesco QQQ')
+  expect(view.textContent).toContain('净费')
+
+  // Clicking MEXC row quantity expands zero-fee detail
+  fireEvent.click(within(view).getByText('0.025'))
+  expect(view.textContent).toContain('0 手续费免佣')
+})

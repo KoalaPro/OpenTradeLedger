@@ -27,9 +27,9 @@ from opentradeledger.core.venue_primitives import (
 )
 
 
-def _group_receipt(rebate_context: Mapping[str, Any], c: Any, basis: str) -> dict[str, Any]:
+def _group_receipt(rebate_context: Mapping[str, Any], c: Any, basis: str, recipient_label: str = "") -> dict[str, Any]:
     return dict(source_basis=basis, recipient_account_id=c.recipient,
-                recipient_label=rebate_context["recipient_label"], currency=c.currency,
+                recipient_label=recipient_label or rebate_context["recipient_label"], currency=c.currency,
                 amount=format(c.amount, "f"), time_ms=c.time)
 
 
@@ -162,7 +162,10 @@ def _build_gate_futures_records(
             for group in groups:
                 booked_groups.add(group)
                 for c in group.credits:
-                    attributions.append({**_group_receipt(rebate_context, c, "order_matched"), "order_id": group.order, "leg": leg})
+                    attributions.append({
+                        **_group_receipt(rebate_context, c, "order_matched", group.recipient_label),
+                        "order_id": group.order, "leg": leg,
+                    })
                     dated_rebates.append((c.time, c.amount))
             for key, _, share in fills:
                 match = paired_rebates.get(key)

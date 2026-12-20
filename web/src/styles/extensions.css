@@ -221,6 +221,12 @@
 .lead-choice:hover {
   background: var(--surface-hover);
 }
+.ext-holding-row {
+  cursor: pointer;
+}
+.ext-chevron-open {
+  transform: rotate(180deg);
+}
 .ext-fees {
   margin-top: 5px;
 }

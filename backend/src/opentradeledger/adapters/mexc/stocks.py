@@ -67,8 +67,9 @@ def _build_mexc_stock_section(
             continue
         px_mx = dec(mx_tickers.get(a_mx))
         val_mx = q_mx * px_mx
+        mx_fills = mx_sp_trades_map.get(a_mx) or []
         recon = reconstruct_spot_cost_basis(
-            fills=mx_sp_trades_map.get(a_mx) or [],
+            fills=mx_fills,
             current_qty=q_mx,
             current_price=px_mx,
             token_symbol=a_mx,
@@ -78,6 +79,10 @@ def _build_mexc_stock_section(
         stock_net_pnl += recon["net_pnl_usd"] if px_mx > 0 else recon["realized_pnl_usd"] - recon["total_fee_usd"]
         total_fees_usd += recon["total_fee_usd"]
         total_upnl += recon["unrealized_pnl_usd"] if px_mx > 0 else Decimal("0")
+        mx_fee_meta: dict[str, Any] = {}
+        if mx_fills:
+            mx_fee_meta["gross_fee_usd"] = f2(recon["total_fee_usd"], 6)
+            mx_fee_meta["rebate_status"] = "ZERO_FEE" if recon["total_fee_usd"] == 0 else "NONE"
         holdings.append(
             {
                 "venue_id": "mexc",
@@ -94,6 +99,7 @@ def _build_mexc_stock_section(
                 "market_value_usd": f2(val_mx, 2) if px_mx > 0 else None,
                 "pnl_usd": f2(recon["unrealized_pnl_usd"], 2) if px_mx > 0 else None,
                 "pnl_pct": f2(recon["pnl_pct"], 2) if px_mx > 0 else None,
+                **mx_fee_meta,
             }
         )
 

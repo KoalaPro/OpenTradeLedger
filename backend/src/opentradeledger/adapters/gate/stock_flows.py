@@ -1,6 +1,6 @@
 """Gate stock-token fills for the cash ledger, independent of current inventory."""
-from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 import json
 from typing import Any
@@ -9,7 +9,7 @@ from opentradeledger.adapters.stock_channels import classify_spot_stock_token
 from opentradeledger.adapters.gate.stock_markets import deal_key, deal_metadata, quote_and_rate, receipt_unit, stock_market
 from opentradeledger.adapters.gate.cashflows import book_status_ok, external_flow_kind
 from opentradeledger.adapters.stock_flows import equity_fill_row, equity_movement_row
-from opentradeledger.core.venue_primitives import dec, norm_ms
+from opentradeledger.core.venue_primitives import dec, f2, fmt_bj, norm_ms
 
 
 _STOCK_TYPES_ZH = {
@@ -197,7 +197,276 @@ def token_pair(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def token_cash_rows(meta, fills: Iterable[Mapping[str, Any]]) -> list[dict]:
+def _verified_non_futures_rebates(
+    spot_account_book: Sequence[Mapping[str, Any]],
+    partner_rebates: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Corroborate Gate SPOT and STOCKS wallet pu_rebate credits once against partner_rebates."""
+    raw_rows = [
+        r for r in spot_account_book
+        if r.get("type") == "pu_rebate"
+        and str(r.get("currency") or "").strip().upper() == "USDT"
+        and dec(r.get("change")) > 0
+        and norm_ms(r.get("time"))
+        and book_status_ok(r)
+    ]
+    postings: dict[Any, dict[tuple[int, str, Decimal], Mapping[str, Any]]] = defaultdict(dict)
+    for index, row in enumerate(raw_rows):
+        key: Any = str(row.get("id") or "").strip() or index
+        identity = (norm_ms(row["time"]), "USDT", dec(row["change"]))
+        postings[key].setdefault(identity, row)
+    rows = [next(iter(group.values())) for group in postings.values() if len(group) == 1]
+
+    by_amount: dict[Decimal, list[tuple[int, int, str]]] = defaultdict(list)
+    for i, r in enumerate(partner_rebates):
+        if str(r.get("commission_asset") or "").strip().upper() != "USDT":
+            continue
+        ct = norm_ms(r.get("commission_time"))
+        amt = dec(r.get("commission_amount"))
+        src = str(r.get("source") or "").strip().upper()
+        if ct > 0 and amt > 0 and src:
+            by_amount[amt].append((i, ct, src))
+
+    candidates: list[tuple[int, ...]] = []
+    for row in rows:
+        when = norm_ms(row["time"])
+        amt = dec(row["change"])
+        candidates.append(tuple(i for i, ct, _ in by_amount[amt] if abs(when - ct) <= 10_000))
+    uses = Counter(i for group in candidates for i in group)
+    wallets: dict[tuple[int, ...], list[int]] = defaultdict(list)
+    for idx, group in enumerate(candidates):
+        wallets[group].append(idx)
+
+    confirmed: dict[tuple[int, ...], Mapping[str, Any]] = {}
+    for group, indices in wallets.items():
+        if not group or len(group) != len(indices) or any(uses[i] != len(group) for i in group):
+            continue
+        if len(group) > 1:
+            reports = [partner_rebates[i] for i in group]
+            terms = {(str(r.get("source") or "").upper(), norm_ms(r.get("commission_time"))) for r in reports}
+            wallet_ids = {str(rows[i].get("id") or "") for i in indices}
+            if len(wallet_ids) != len(indices) or "" in wallet_ids or len(terms) != 1:
+                continue
+        confirmed[group] = partner_rebates[group[0]]
+
+    spot_receipts: list[dict[str, Any]] = []
+    stock_receipts: list[dict[str, Any]] = []
+    for row, group in zip(rows, candidates, strict=True):
+        rec = confirmed.get(group)
+        if not rec:
+            continue
+        src = str(rec.get("source") or "").strip().upper()
+        item = {
+            "wallet_id": str(row.get("id") or "").strip(),
+            "time_ms": norm_ms(row["time"]),
+            "commission_time_ms": norm_ms(rec.get("commission_time")),
+            "amount_usd": dec(row["change"]),
+            "source": src,
+        }
+        if src == "SPOT":
+            spot_receipts.append(item)
+        elif src in {"STOCK", "STOCKS", "TRADFI", "XSTOCKS"}:
+            stock_receipts.append(item)
+    spot_receipts.sort(key=lambda r: (r["commission_time_ms"], r["time_ms"], r["wallet_id"]))
+    stock_receipts.sort(key=lambda r: (r["commission_time_ms"], r["time_ms"], r["wallet_id"]))
+    return spot_receipts, stock_receipts
+
+
+def _fill_fee_usd(row: Mapping[str, Any], base: str, quote: str) -> Decimal:
+    if dec(row.get("gt_fee")) > 0 or dec(row.get("point_fee")) > 0:
+        return Decimal("0")
+    fee = abs(dec(row.get("fee")))
+    if fee <= 0:
+        return Decimal("0")
+    fee_ccy = str(row.get("fee_currency") or "").strip().upper()
+    if fee_ccy in {"USDT", "USD", "USDC"}:
+        return fee
+    if fee_ccy == base and quote in {"USDT", "USD", "USDC"}:
+        return fee * dec(row.get("price"))
+    return Decimal("0")
+
+
+def reconcile_gate_stock_rebates(
+    *,
+    token_fills: Iterable[Mapping[str, Any]],
+    stock_deals: Sequence[Mapping[str, Any]],
+    stock_orders: Sequence[Mapping[str, Any]],
+    spot_account_book: Sequence[Mapping[str, Any]],
+    partner_rebates: Sequence[Mapping[str, Any]],
+    now_s: float,
+) -> dict[str, Any]:
+    """Match corroborated Gate SPOT/STOCKS wallet rebates to stock-token and stock fills."""
+    spot_receipts, stock_receipts = _verified_non_futures_rebates(spot_account_book, partner_rebates)
+
+    # Deduplicate token fills by flow_id
+    unique_fills: dict[str, dict[str, Any]] = {}
+    for row in token_fills:
+        pair = token_pair(row)
+        if not pair or not row.get("id"):
+            continue
+        base, quote = pair
+        ts_ms = norm_ms(row.get("create_time_ms") or row.get("create_time") or row.get("time"))
+        if not ts_ms:
+            continue
+        flow_id = json.dumps(["spot", base, f"{quote}:{row['id']}"], ensure_ascii=False, separators=(",", ":"))
+        unique_fills[flow_id] = {
+            "flow_id": flow_id,
+            "symbol": base,
+            "time_ms": ts_ms,
+            "fee_usd": _fill_fee_usd(row, base, quote),
+        }
+
+    # Detect non-stock-token spot order fees in spot_account_book so we never misattribute generic spot rebates
+    non_stock_fee_times: list[int] = []
+    for row in spot_account_book:
+        if str(row.get("type") or "").lower() != "order_fee" or not book_status_ok(row):
+            continue
+        ccy = str(row.get("currency") or "").strip().upper()
+        if not ccy or classify_spot_stock_token(ccy, exchange="GATE"):
+            continue
+        ts = norm_ms(row.get("time"))
+        if ts:
+            non_stock_fee_times.append(ts)
+
+    # Group SPOT receipts into settlement batches (within 10s)
+    batches: list[list[dict[str, Any]]] = []
+    for rec in spot_receipts:
+        if batches and abs(rec["commission_time_ms"] - batches[-1][0]["commission_time_ms"]) <= 10_000:
+            batches[-1].append(rec)
+        else:
+            batches.append([rec])
+
+    matched_flow_rebates: dict[str, dict[str, Any]] = {}
+    matched_fill_ids: set[str] = set()
+    matched_spot_total = Decimal("0")
+    matched_spot_count = 0
+
+    for batch in batches:
+        batch_ts = batch[0]["commission_time_ms"]
+        win_lo, win_hi = batch_ts - 18 * 3600 * 1000, batch_ts - 20_000
+        if any(win_lo <= t <= win_hi for t in non_stock_fee_times):
+            continue
+        window_fills = [
+            item for item in unique_fills.values()
+            if item["flow_id"] not in matched_fill_ids
+            and item["fee_usd"] > 0
+            and win_lo <= item["time_ms"] <= win_hi
+        ]
+        if len(window_fills) != len(batch) or not window_fills:
+            continue
+        fills_sorted = sorted(window_fills, key=lambda x: (x["fee_usd"], x["time_ms"], x["flow_id"]))
+        recs_sorted = sorted(batch, key=lambda x: (x["amount_usd"], x["time_ms"], x["wallet_id"]))
+        ratios = [r["amount_usd"] / f["fee_usd"] for f, r in zip(fills_sorted, recs_sorted, strict=True)]
+        if any(not (Decimal("0.10") <= ratio <= Decimal("0.90")) for ratio in ratios):
+            continue
+        ordered_ratios = sorted(ratios)
+        median = ordered_ratios[len(ordered_ratios) // 2]
+        if any(abs(ratio - median) > median * Decimal("0.15") for ratio in ratios):
+            continue
+        for f, r, ratio in zip(fills_sorted, recs_sorted, ratios, strict=True):
+            matched_fill_ids.add(f["flow_id"])
+            matched_spot_total += r["amount_usd"]
+            matched_spot_count += 1
+            matched_flow_rebates[f["flow_id"]] = {
+                "rebate_usd": f2(r["amount_usd"], 6),
+                "rebate_pct": f2(ratio * Decimal("100"), 1),
+                "rebate_status": "SETTLED",
+                "rebate_time_str": fmt_bj(r["time_ms"] / 1000, "%m-%d %H:%M"),
+            }
+
+    # Mark recent unmatched token fills within Gate's 4h settlement window as PENDING when account receives SPOT rebates
+    now_ms = int(now_s * 1000)
+    pending_symbols: set[str] = set()
+    if spot_receipts:
+        for item in unique_fills.values():
+            if item["flow_id"] in matched_fill_ids or item["fee_usd"] <= 0:
+                continue
+            age_ms = now_ms - item["time_ms"]
+            if 0 <= age_ms <= 4 * 3600 * 1000:
+                matched_flow_rebates[item["flow_id"]] = {"rebate_status": "PENDING"}
+                pending_symbols.add(item["symbol"])
+
+    # Match STOCKS receipts to Gate ordinary stock deals when uniquely corroborated
+    orders_by_id = {str(o.get("id") or o.get("order_id") or ""): o for o in stock_orders if o.get("id") or o.get("order_id")}
+    deal_items: list[dict[str, Any]] = []
+    seen_deals: set[str] = set()
+    for deal in stock_deals:
+        key = deal_key(deal)
+        if not key or key in seen_deals:
+            continue
+        seen_deals.add(key)
+        oid = str(deal.get("order_id") or "")
+        order = orders_by_id.get(oid, {})
+        symbol = str(deal.get("symbol") or order.get("symbol") or "").upper()
+        meta_d = deal_metadata(deal, order)
+        _, rate = quote_and_rate(meta_d)
+        fee = abs(dec(deal.get("fee")))
+        fee_usd = (fee * rate) if rate is not None else Decimal("0")
+        ts_ms = norm_ms(deal.get("time") or deal.get("create_time")) or norm_ms(order.get("time_done"))
+        if symbol and ts_ms and fee_usd > 0:
+            flow_id = json.dumps(["gate_stock_deal", symbol, key], ensure_ascii=False, separators=(",", ":"))
+            deal_items.append({"flow_id": flow_id, "time_ms": ts_ms, "fee_usd": fee_usd})
+
+    stock_total = Decimal("0")
+    stock_count = 0
+    used_deals: set[str] = set()
+    for rec in stock_receipts:
+        stock_total += rec["amount_usd"]
+        stock_count += 1
+        win_lo, win_hi = rec["commission_time_ms"] - 24 * 3600 * 1000, rec["commission_time_ms"] - 20_000
+        cands = [
+            d for d in deal_items
+            if d["flow_id"] not in used_deals
+            and win_lo <= d["time_ms"] <= win_hi
+            and Decimal("0.10") <= (rec["amount_usd"] / d["fee_usd"]) <= Decimal("0.90")
+        ]
+        if len(cands) == 1:
+            d = cands[0]
+            used_deals.add(d["flow_id"])
+            ratio = rec["amount_usd"] / d["fee_usd"]
+            matched_flow_rebates[d["flow_id"]] = {
+                "rebate_usd": f2(rec["amount_usd"], 6),
+                "rebate_pct": f2(ratio * Decimal("100"), 1),
+                "rebate_status": "SETTLED",
+                "rebate_time_str": fmt_bj(rec["time_ms"] / 1000, "%m-%d %H:%M"),
+            }
+
+    # Per-symbol token fee & rebate summary
+    by_symbol: dict[str, dict[str, Any]] = {}
+    for item in unique_fills.values():
+        sym = item["symbol"]
+        entry = by_symbol.setdefault(sym, {"gross": Decimal("0"), "rebate": Decimal("0"), "count": 0, "pending": False})
+        entry["gross"] += item["fee_usd"]
+        info = matched_flow_rebates.get(item["flow_id"])
+        if info and info.get("rebate_status") == "SETTLED":
+            entry["rebate"] += dec(info.get("rebate_usd"))
+            entry["count"] += 1
+        elif info and info.get("rebate_status") == "PENDING":
+            entry["pending"] = True
+
+    symbol_summary: dict[str, dict[str, Any]] = {}
+    for sym, entry in by_symbol.items():
+        status = "SETTLED" if entry["rebate"] > 0 else ("PENDING" if entry["pending"] else ("ZERO_FEE" if entry["gross"] == 0 else "NONE"))
+        symbol_summary[sym] = {
+            "gross_fee_usd": f2(entry["gross"], 6),
+            "rebate_usd": f2(entry["rebate"], 6),
+            "rebate_count": entry["count"],
+            "rebate_status": status,
+        }
+
+    return {
+        "total_rebates_usd": matched_spot_total + stock_total,
+        "rebate_count": matched_spot_count + stock_count,
+        "by_flow_id": matched_flow_rebates,
+        "by_symbol": symbol_summary,
+    }
+
+
+def token_cash_rows(
+    meta,
+    fills: Iterable[Mapping[str, Any]],
+    rebates_by_flow: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict]:
     result = {}
     for row in fills:
         pair = token_pair(row)
@@ -216,6 +485,8 @@ def token_cash_rows(meta, fills: Iterable[Mapping[str, Any]]) -> list[dict]:
             fee=fee, fee_asset=fee_asset or "",
         )
         if flow:
+            if rebates_by_flow and flow["flow_id"] in rebates_by_flow:
+                flow.update(rebates_by_flow[flow["flow_id"]])
             result[flow["flow_id"]] = flow
     return list(result.values())
 

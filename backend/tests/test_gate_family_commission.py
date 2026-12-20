@@ -415,3 +415,122 @@ def test_gate_other_products_reconcile_wallet_but_cannot_credit_futures(tmp_path
     row, = audit_rebates([(adapter, payer), (adapter, after)], PARENT)
     amount, = row["amounts"]
     assert amount["other_products"] == "0.3" and amount["unassigned"] == "0" and not amount["review"]
+
+
+def test_child_grouped_equal_fills_attribute_to_child_and_reconcile_parent_audit(tmp_path):
+    from opentradeledger.core.rebate_audit import audit_rebates
+
+    store = seed(tmp_path)
+    p, c = store.venue_scope(PARENT), store.venue_scope(CHILD)
+    ts = T + 86400 * 2
+    put(c, "futures_trades", dict(id="en", order_id="en", contract="BTC_USDT", size=-10, close_size=0,
+                                  price="50000", create_time=ts, fee="0", role="maker"), ts)
+    for i in range(3):
+        put(c, "futures_trades", dict(id=f"ex{i}", order_id="exit-order", contract="BTC_USDT", size=2 if i < 2 else 6,
+                                      close_size=2 if i < 2 else 6, price="49000", create_time=ts + 60,
+                                      fee=".01" if i < 2 else ".03", role="taker"), ts + 60)
+    put(c, "futures_closes", dict(id="pos2", contract="BTC_USDT", side="short", first_open_time=ts,
+                                  time=ts + 60, accum_size=10, pnl_fee="-.05", pnl="1.95"), ts + 60)
+    for i, amt in enumerate([".0072", ".0072", ".0216"]):
+        receipt(p, f"gr{i}", ts + 7200, amt)
+
+    parent, child = build(store, [PARENT, CHILD])
+    trade = next(t for t in child.trades if t["symbol"] == "BTC_USDT")
+    assert trade["settled_rebate_usd"] == pytest.approx(0.036)
+    assert trade["exit_leg"]["rebate_usd"] == pytest.approx(0.036)
+    assert len(trade["rebate_attributions"]) == 3
+    assert all(r["recipient_account_id"] == PARENT and r["recipient_label"] == "Gate 主账户"
+               for r in trade["rebate_attributions"])
+    assert sum(1 for r in trade["rebate_attributions"] if r["source_basis"] == "order_matched") == 2
+
+    adapter = build_default_registry().get("gate")
+    child.venue_id = CHILD
+    row, = audit_rebates([(adapter, parent), (adapter, child)], PARENT)
+    amount, = row["amounts"]
+    assert amount["unassigned"] == "0" and amount["outside_closed"] == "1.728" and not amount["review"]
+
+
+def test_child_single_fill_corroborated_after_prior_own_and_split_proof(tmp_path):
+    store = seed(tmp_path)
+    p, c = store.venue_scope(PARENT), store.venue_scope(CHILD)
+    # 1st proof: own-account unique anchor at 75.2%
+    prior = T - 86400 * 5
+    fill(p, "own752", prior, ".31415925", role="taker")
+    receipt(p, "own752", prior + 3600, "0.2362477560")
+    # 2nd proof: earlier child split-order fill at 75.2%
+    split_ts = T + 86400 * 2
+    for key, fee in [("tiny72", ".00081315"), ("rest752", ".05230425")]:
+        put(c, "futures_trades", dict(id=key, order_id="split-ord", contract="ETH_USDT", size=1, close_size=0,
+                                      create_time=split_ts, fee=fee, price="110", role="taker"), split_ts)
+    receipt(p, "tiny72", split_ts + 7200, "0.0005854680")
+    receipt(p, "rest752", split_ts + 7200, "0.0393327960")
+    # Later standalone child fill at 75.2%
+    later_ts = T + 86400 * 3
+    put(c, "futures_trades", dict(id="solo752", order_id="solo-ord", contract="ETH_USDT", size=-1, close_size=-1,
+                                  create_time=later_ts, fee=".0780225", price="115", role="taker"), later_ts)
+    receipt(p, "solo752", later_ts + 7200, "0.0586729200")
+
+    adapter = build_default_registry().get("gate")
+    contexts = adapter.prepare_family_rebate_context(store, [PARENT, CHILD])
+    assert "solo752" in contexts[CHILD]["paired"]
+    assert contexts[CHILD]["paired"]["solo752"]["rebate_usd"] == Decimal("0.0586729200")
+    assert contexts[CHILD]["paired"]["solo752"]["attribution"]["match_method"] == "corroborated_rate"
+    assert not any(Decimal(r["amount"]) == Decimal("0.0586729200") for r in contexts[PARENT]["unassigned_rebate_receipts"])
+
+
+def test_gate_stock_token_and_equity_rebates_match_wallet_once(tmp_path):
+    store = LedgerStore(tmp_path)
+    p = store.venue_scope(PARENT)
+    p.set_kv("account_uid", UID)
+    p.set_kv("live_bundle", {
+        "unified": {"balances": {
+            "QQQG": {"equity": "0.015", "available": "0.015", "funding": "0"},
+            "USDT": {"equity": "100", "available": "100", "funding": "0"},
+        }},
+        "spot_stock_bundle": {"tickers": {"QQQG": {"last": "660"}}, "trades": {}},
+    })
+    fill_ts = T
+    put(p, "stock_token_fills", dict(
+        id="f1", currency_pair="QQQG_USDT", side="buy", amount="0.015", price="660",
+        fee="0.0000147", fee_currency="QQQG", create_time=fill_ts,
+    ), fill_ts)
+    # Matching SPOT wallet rebate + duplicate commission_time=0 partner row (must count only once)
+    reb_ts = T + 7800
+    put(p, "partner_rebates", dict(id="pr_zero", source="SPOT", commission_asset="USDT",
+                                   commission_amount="0.0044800000", commission_time=0, user_id=UID), 0)
+    put(p, "partner_rebates", dict(id="pr_spot", source="SPOT", commission_asset="USDT",
+                                   commission_amount="0.0044800000", commission_time=reb_ts, user_id=UID), reb_ts)
+    put(p, "spot_account_book", dict(id="w_spot", type="pu_rebate", currency="USDT",
+                                     change="0.0044800000", time=(reb_ts - 2) * 1000), reb_ts)
+    # Recent fill within 4h window without rebate yet -> PENDING
+    pending_ts = T + 86400 - 1800
+    put(p, "stock_token_fills", dict(
+        id="f2", currency_pair="QQQG_USDT", side="buy", amount="0.010", price="665",
+        fee="0.0000098", fee_currency="QQQG", create_time=pending_ts,
+    ), pending_ts)
+    # Ordinary stock deal + STOCKS rebate (50%)
+    deal_ts = T - 86400
+    put(p, "stock_deals", dict(
+        id="d1", deal_id="d1", order_id="o1", symbol="ANT", side="1", quantity="1", price="70",
+        value="70", fee="0.06835843", quote_currency="USD", time=deal_ts * 1000,
+    ), deal_ts)
+    put(p, "stock_orders", dict(id="o1", symbol="ANT", side="1", time_done=deal_ts * 1000, fill_volume="1"), deal_ts)
+    put(p, "partner_rebates", dict(id="pr_stk", source="STOCKS", commission_asset="USDT",
+                                   commission_amount="0.0341792150", commission_time=deal_ts + 3600, user_id=UID), deal_ts + 3600)
+    put(p, "spot_account_book", dict(id="w_stk", type="pu_rebate", currency="USDT",
+                                     change="0.0341792150", time=(deal_ts + 3598) * 1000), deal_ts + 3600)
+
+    bundle, = build(store, [PARENT])
+    st = bundle.stocks
+    assert st.stock_rebates_usd == pytest.approx(0.038659, abs=1e-6)
+    assert st.stock_rebate_count == 2
+    qqq = next(h for h in st.holdings if h["symbol"] == "QQQG")
+    assert qqq["rebate_usd"] == pytest.approx(0.00448)
+    assert qqq["rebate_count"] == 1
+    flows = {r["flow_id"]: r for r in st.cash_ledger}
+    f1_row = next(r for r in flows.values() if r["symbol"] == "QQQG" and r.get("rebate_status") == "SETTLED")
+    f2_row = next(r for r in flows.values() if r["symbol"] == "QQQG" and r.get("rebate_status") == "PENDING")
+    ant_row = next(r for r in flows.values() if r["symbol"] == "ANT" and r.get("rebate_status") == "SETTLED")
+    assert f1_row["rebate_usd"] == pytest.approx(0.00448)
+    assert f2_row["rebate_status"] == "PENDING"
+    assert ant_row["rebate_usd"] == pytest.approx(0.034179) and ant_row["rebate_pct"] == 50.0

@@ -162,13 +162,15 @@ def build_gate_venue_ledger(
     has_gate_copy = pool.has_gate_copy
 
     # Gate Stocks & Perpetuals
-    stock_bundle, gate_spot_stk_val, gate_spot_stk_net = _build_gate_stock_section(
+    stock_bundle, gate_spot_stk_val, gate_spot_stk_net, stock_rebates_by_flow = _build_gate_stock_section(
         live_bundle, scope.load_records("stock_orders"), stock_deals, list(stock_transactions.values()), partner_rebates, meta,
         archived_fills=archived_stock_fills,
+        spot_account_book=spot_account_book,
+        now_s=now_s,
     )
     stock_bundle.cash_ledger.extend(token_cash_rows(meta, [
         *archived_stock_fills, *stock_fills(live_bundle),
-    ]))
+    ], rebates_by_flow=stock_rebates_by_flow))
     stock_bundle.cash_ledger.extend(token_movements(meta, spot_account_book))
     stock_bundle.perpetuals = build_venue_stock_perpetuals(
         public_trades,
@@ -307,13 +309,16 @@ def build_gate_venue_ledger(
             )
 
     gate_manual_book_usd = sum((dec(r["gate_book_pnl_usd"]) for r in internal_records), Decimal("0")) + gate_open_upl
-    booked_wallets = {c.wallet_index for group in booked_groups for c in group.credits}
+    booked_wallets = {
+        c.wallet_index for group in booked_groups for c in group.credits
+        if c.recipient == recipient_account
+    }
     wallet_receipts = [dict(r, own_fill=True) if r.get("wallet_index") in booked_wallets else r
                        for r in rebate_context.get("cash", [])]
     unassigned_receipts = list(rebate_context.get("unassigned_rebate_receipts", []))
     for group in rebate_context.get("order_groups", []):
-        if group not in booked_groups:
-            unassigned_receipts.extend({**_group_receipt(rebate_context, c, "unknown"), "source_type": "pu_rebate",
+        if group not in booked_groups and (not group.recipient or group.recipient == recipient_account):
+            unassigned_receipts.extend({**_group_receipt(rebate_context, c, "unknown", group.recipient_label), "source_type": "pu_rebate",
                                         "source_id": c.source_id} for c in group.credits)
     # A new deposit after a redemption starts a new observed funding period.
     # Keep the gap between sessions and all cash after a settled wallet out.
@@ -574,7 +579,8 @@ def build_gate_venue_ledger(
             "_other_rebate_cash": rebate_context.get("other_products", {}),
             "_rebate_conflicts": rebate_context.get("conflicts", False),
             "_linked_cash": {"USDT": rebate_context.get("linked_cash", Decimal(0))
-                             + sum((c.amount for group in booked_groups for c in group.credits), Decimal(0))},
+                             + sum((c.amount for group in booked_groups for c in group.credits
+                                    if c.recipient == recipient_account), Decimal(0))},
             "_rebate_cash": rebate_context.get("cash_totals", {}),
             "unassigned_rebate_receipts": unassigned_receipts,
             "maker_reb_rate": maker_reb_rate,

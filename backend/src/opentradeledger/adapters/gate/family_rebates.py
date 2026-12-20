@@ -282,6 +282,46 @@ def _split_order_matches(edges, established):
     return extra
 
 
+def _corroborated_single_matches(edges, established, split_extra):
+    """Allow a unique child fill once the rate has >=2 prior independent family proofs (incl. >=1 own)."""
+    uses = Counter(f for candidates in edges.values() for f, _ in candidates)
+    own_anchors = defaultdict(list)
+    family_anchors = defaultdict(list)
+    for credit, candidates in edges.items():
+        if len(candidates) != 1 or not credit.source_id:
+            continue
+        f, rate = candidates[0]
+        if uses[f] != 1 or not f.order or not f.contract or f.role not in ("maker", "taker"):
+            continue
+        if f.account == credit.recipient:
+            own_anchors[credit.recipient, f.role, rate].append((credit, f))
+            family_anchors[credit.recipient, f.role, rate].append((credit, f))
+    for credit, (f, rate) in split_extra.items():
+        family_anchors[credit.recipient, f.role, rate].append((credit, f))
+
+    corroborated = {}
+    for c, candidates in edges.items():
+        if c in established or c in split_extra or len(candidates) != 1 or not c.source_id:
+            continue
+        f, rate = candidates[0]
+        if uses[f] != 1 or not f.order or not f.contract or f.role not in ("maker", "taker"):
+            continue
+        key = (c.recipient, f.role, rate)
+        prior_own = [
+            (prev, pf) for prev, pf in own_anchors[key]
+            if max(prev.receipt_time, prev.time) < f.time and pf.fee != f.fee and pf.order != f.order
+        ]
+        if not prior_own:
+            continue
+        prior_distinct = {
+            (pf.order, pf.fee) for prev, pf in family_anchors[key]
+            if max(prev.receipt_time, prev.time) < f.time and pf.fee != f.fee and pf.order != f.order
+        }
+        if len(prior_distinct) >= 2:
+            corroborated[c] = (f, rate)
+    return corroborated
+
+
 @dataclass(frozen=True)
 class OrderRebateGroup:
     order: str
@@ -289,27 +329,31 @@ class OrderRebateGroup:
     fills: frozenset[str]
     possible_fills: frozenset[str]
     credits: tuple[Credit, ...]
+    account: str = ""
+    recipient: str = ""
+    recipient_label: str = ""
 
 
-def _order_groups(edges, supported, reverse):
+def _order_groups(edges, supported, reverse, labels=None):
     by_fills = defaultdict(list)
     for credit, candidates in supported.items():
         fills = frozenset(f for f, _ in candidates)
-        if len(fills) < 2 or any(f.account != credit.recipient for f in fills):
+        if len(fills) < 2:
             continue
         first = next(iter(fills))
         if not first.order or not first.contract or first.role not in ("maker", "taker"):
             continue
-        if any((f.order, f.contract, f.role) != (first.order, first.contract, first.role) for f in fills):
+        if any((f.account, f.order, f.contract, f.role) != (first.account, first.order, first.contract, first.role)
+               for f in fills):
             continue
         # An alternative raw fee at another order must not be silently discarded
         # to manufacture an order-level proof.
         if any((f.account, f.order, f.contract, f.role) != (first.account, first.order, first.contract, first.role)
                for f, _ in edges[credit]):
             continue
-        by_fills[fills].append(credit)
+        by_fills[credit.recipient, fills].append(credit)
     groups = []
-    for fills, credits in by_fills.items():
+    for (recipient, fills), credits in by_fills.items():
         members = set(credits)
         # Every receipt permits every fill in this order subset, and no other
         # eligible receipt (even from another account) can claim any member.
@@ -317,8 +361,11 @@ def _order_groups(edges, supported, reverse):
             continue
         first = next(iter(fills))
         possible_fills = frozenset(f.key for c in credits for f, _ in edges[c])
-        groups.append(OrderRebateGroup(first.order, first.role, frozenset(f.key for f in fills), possible_fills,
-                                       tuple(sorted(credits, key=lambda c: (c.time, c.wallet_index)))))
+        groups.append(OrderRebateGroup(
+            first.order, first.role, frozenset(f.key for f in fills), possible_fills,
+            tuple(sorted(credits, key=lambda c: (c.time, c.wallet_index))),
+            account=first.account, recipient=recipient, recipient_label=(labels or {}).get(recipient, ""),
+        ))
     return groups
 
 
@@ -350,12 +397,11 @@ def prepare_gate_family_rebate_context(store, account_ids):
         all_edges.update(edges)
         all_supported.update(supported)
     extra = _split_order_matches(all_edges, proposals)
-    for credit, (f, rate) in extra.items():
+    corroborated = _corroborated_single_matches(all_edges, proposals, extra)
+    for credit, (f, rate) in {**extra, **corroborated}.items():
         proposals[credit] = (f, rate)
         all_supported[credit] = [(f, rate)]
         reverse[f].add(credit)
-    groups = _order_groups(all_edges, all_supported, reverse)
-    grouped = {credit for group in groups for credit in group.credits}
 
     # A directly corroborated own-wallet receipt has priority over remote claims.
     # Only one remaining receipt across the entire family may claim a source fill.
@@ -363,6 +409,7 @@ def prepare_gate_family_rebate_context(store, account_ids):
     claims = Counter(f for c, (f, _) in proposals.items() if f.account == c.recipient or f not in local)
     contexts = {}
     participants = set(families).union(*families.values())
+    labels = {}
     for account, cash in credits.items():
         if not totals[account] and account not in participants and not conflicts[account]:
             continue
@@ -370,8 +417,11 @@ def prepare_gate_family_rebate_context(store, account_ids):
         label = "Gate 主账户" if account in families or role == "master" else (
             "Gate 子账户" if role == "subaccount" else "Gate"
         )
+        labels[account] = label
         contexts[account] = dict(paired={}, cash=[], cash_totals=totals[account], other_products=other[account],
                                  conflicts=conflicts[account], unassigned_rebate_receipts=[], recipient_label=label)
+    groups = _order_groups(all_edges, all_supported, reverse, labels)
+    grouped = {credit for group in groups for credit in group.credits}
     for parent, children in families.items():
         family = {parent, *children}
         for member in family:
@@ -379,7 +429,13 @@ def prepare_gate_family_rebate_context(store, account_ids):
                 (c.receipt_time, c.amount) for other in family - {member} for c in credits[other] if c.receipt_time
             }
     for group in groups:
-        contexts[group.credits[0].recipient].setdefault("order_groups", []).append(group)
+        owner = group.account or group.recipient
+        contexts[owner].setdefault("order_groups", []).append(group)
+        if group.recipient and group.recipient != owner:
+            contexts[group.recipient]["linked_cash"] = (
+                contexts[group.recipient].get("linked_cash", Decimal(0))
+                + sum((c.amount for c in group.credits), Decimal(0))
+            )
     for account, cash in credits.items():
         for c in cash:
             ctx = contexts[account]
@@ -396,6 +452,8 @@ def prepare_gate_family_rebate_context(store, account_ids):
                 ctx["linked_cash"] = ctx.get("linked_cash", Decimal(0)) + c.amount
                 if c in extra:
                     receipt["match_method"] = "split_order"
+                elif c in corroborated:
+                    receipt["match_method"] = "corroborated_rate"
                 contexts[f.account]["paired"][f.key] = dict(
                     rebate_usd=c.amount, ratio=rate, commission_time=c.time // 1000,
                     role=f.role, fee=f.fee, attribution={**receipt, "source_basis": "matched", "time_ms": c.time},

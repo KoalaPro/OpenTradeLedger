@@ -271,6 +271,7 @@ class VenueStockBundle:
     unrealized_pnl_usd: float = 0.0
     non_perp_fees_usd: float = 0.0
     stock_rebates_usd: float = 0.0
+    stock_rebate_count: int = 0
     non_perp_fee_unconverted: dict[str, float] = field(default_factory=dict)
     maker_fee_pct: float = 0.0
     taker_fee_pct: float = 0.0

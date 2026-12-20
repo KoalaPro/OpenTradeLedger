@@ -14,8 +14,11 @@ export function StockActivityTime({ tx }: { tx: Activity }) {
 
 export function StockActivityChange({ tx }: { tx: Activity }) {
   const { locale } = useI18n()
-  const { convertText } = useCurrency()
+  const { convertText, signedMoney } = useCurrency()
+  const en = locale === 'en'
   const settlement = tx.settlement_detail || (tx.settlement_currency !== tx.quote_currency && tx.settlement_currency)
+  const zeroFee = Boolean(tx.fee_detail && /^0(?:\.0+)?\s+/.test(tx.fee_detail.trim()))
+  const rebateUsd = tx.rebate_usd ?? 0
   return <>
     {convertText(tx.change).split(' / ').map((leg, index) => (
       <Fragment key={index}>
@@ -23,10 +26,18 @@ export function StockActivityChange({ tx }: { tx: Activity }) {
       </Fragment>
     ))}
     {settlement && <div className="text-xs font-normal text-[var(--fg-2)]">
-      {locale === 'en' ? 'Settlement' : '结算'} {settlement}
+      {en ? 'Settlement' : '结算'} {settlement}
     </div>}
     {tx.fee_detail && <div className="text-xs font-normal text-[var(--fg-2)]">
-      {locale === 'en' ? 'Fee' : '手续费'} {tx.fee_detail}
+      {en ? 'Fee' : '手续费'} {tx.fee_detail}
+      {zeroFee && <> · {en ? 'Zero-fee' : '0 费率免佣'}</>}
+    </div>}
+    {tx.rebate_status === 'SETTLED' && rebateUsd > 0 && <div className="text-xs font-normal txt-pos">
+      {en ? 'Rebate' : '返佣'} {signedMoney(rebateUsd, 6)}
+      {tx.rebate_pct != null && <> ({tx.rebate_pct.toFixed(1)}%)</>}
+    </div>}
+    {tx.rebate_status === 'PENDING' && <div className="text-xs font-normal text-[var(--fg-3)]">
+      {en ? 'Rebate pending' : '返佣待结算'}
     </div>}
   </>
 }

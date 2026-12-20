@@ -398,7 +398,19 @@ export function StockLedger({ st }: { st: Stocks }) {
           <div>
             {zh ? '累计手续费' : 'Total fees'}
             <b className="sensitive">{cur.money(st.non_perp_fees_usd, 4)}</b>
-            <small>{zh ? '不含永续合约' : 'Excludes perps'}</small>
+            {(st.stock_rebates_usd ?? 0) > 0 ? (
+              <>
+                <small className={'sensitive ' + pnlTone(1)}>
+                  {zh ? '已返佣' : 'Rebates'} {cur.signedMoney(st.stock_rebates_usd ?? 0, 4)}
+                  {st.non_perp_fees_usd > 0 && ` (${(((st.stock_rebates_usd ?? 0) / st.non_perp_fees_usd) * 100).toFixed(1)}%)`}
+                </small>
+                <small className="sensitive">
+                  {zh ? '实付净费' : 'Net fees'} {cur.money(Math.max(0, st.non_perp_fees_usd - (st.stock_rebates_usd ?? 0)), 4)}
+                </small>
+              </>
+            ) : (
+              <small>{zh ? '不含永续合约' : 'Excludes perps'}</small>
+            )}
             {Object.entries(st.non_perp_fee_unconverted ?? {}).map(([code, value]) => (
               <small key={code} className="sensitive">
                 {zh ? '未折算' : 'Unconverted'} {value} {code}
@@ -482,12 +494,18 @@ export function StockLedger({ st }: { st: Stocks }) {
                   const amount = h.pnl_usd ?? h.pnl_native
                   return (
                     <Fragment key={key}>
-                      <tr>
+                      <tr
+                        className={'ext-holding-row' + (expanded ? ' ext-holding-open' : '')}
+                        onClick={() => setOpen(expanded ? '' : key)}
+                      >
                         <td>
                           <button
                             className="lead-symbol"
                             type="button"
-                            onClick={() => setOpen(expanded ? '' : key)}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setOpen(expanded ? '' : key)
+                            }}
                             aria-expanded={expanded}
                           >
                             <StockMark holding={h} />
@@ -531,9 +549,12 @@ export function StockLedger({ st }: { st: Stocks }) {
                             type="button"
                             aria-label={(zh ? '明细 ' : 'Details ') + h.symbol}
                             aria-expanded={expanded}
-                            onClick={() => setOpen(expanded ? '' : key)}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setOpen(expanded ? '' : key)
+                            }}
                           >
-                            <ChevronDown size={15} />
+                            <ChevronDown size={15} className={expanded ? 'ext-chevron-open' : undefined} />
                           </button>
                         </td>
                       </tr>
@@ -547,6 +568,26 @@ export function StockLedger({ st }: { st: Stocks }) {
                                 {t('th_qty')} {h.shares} · {stockPrice(h, 'avg_cost', fmtUsd)} /{' '}
                                 {stockPrice(h, 'current_price', fmtUsd)}
                               </span>
+                              {(h.rebate_usd ?? 0) > 0 && (h.gross_fee_usd ?? 0) > 0 ? (
+                                <span className="sensitive">
+                                  {zh ? '手续费' : 'Fees'} {cur.money(h.gross_fee_usd ?? 0, 4)} ·{' '}
+                                  <b className={pnlTone(1)}>
+                                    {zh ? '返佣' : 'Rebates'} {cur.signedMoney(h.rebate_usd ?? 0, 4)} (
+                                    {(((h.rebate_usd ?? 0) / (h.gross_fee_usd ?? 1)) * 100).toFixed(1)}%)
+                                  </b>{' '}
+                                  · {zh ? '净费' : 'Net'} {cur.money(Math.max(0, (h.gross_fee_usd ?? 0) - (h.rebate_usd ?? 0)), 4)}
+                                </span>
+                              ) : h.rebate_status === 'ZERO_FEE' ? (
+                                <span>{zh ? '0 手续费免佣' : 'Zero-fee (no rebate)'}</span>
+                              ) : h.rebate_status === 'PENDING' && (h.gross_fee_usd ?? 0) > 0 ? (
+                                <span className="sensitive">
+                                  {zh ? '手续费' : 'Fees'} {cur.money(h.gross_fee_usd ?? 0, 4)} · {zh ? '返佣待结算' : 'Rebate pending'}
+                                </span>
+                              ) : (h.gross_fee_usd ?? 0) > 0 ? (
+                                <span className="sensitive">
+                                  {zh ? '手续费' : 'Fees'} {cur.money(h.gross_fee_usd ?? 0, 4)} · {zh ? '暂无返佣记录' : 'No rebate on record'}
+                                </span>
+                              ) : null}
                               {rates
                                 .filter((r) => feeRateApplies(r, h))
                                 .map((r, i) => (

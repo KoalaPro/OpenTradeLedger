@@ -537,6 +537,8 @@ export interface DashboardData {
       unrealized_pnl_usd: number
       non_perp_fee_unconverted?: Record<string, number>
       non_perp_fees_usd: number
+      stock_rebates_usd?: number
+      stock_rebate_count?: number
       fee_rate_range: string
       venue_fee_rates: Array<{
         venue_id: string
@@ -570,11 +572,19 @@ export interface DashboardData {
         market_value_usd: number | null
         pnl_usd: number | null
         pnl_pct: number | null
+        gross_fee_usd?: number
+        rebate_usd?: number
+        rebate_count?: number
+        rebate_status?: string
       }>
       cash_ledger: Array<{
         flow_id?: string
         time_ms?: number
         fee_detail?: string
+        rebate_usd?: number
+        rebate_pct?: number
+        rebate_status?: string
+        rebate_time_str?: string
         stock_market?: string
         time_basis?: string
         settlement_detail?: string
