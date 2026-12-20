@@ -572,7 +572,8 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
   expect(view.textContent).toContain('46.3%')
   expect(view.textContent).toContain('实付净费')
   expect(view.textContent).toContain('返佣 +0.004525 U (46.2%)')
-  expect(view.textContent).toContain('成交价 680.22 USDT')
+  expect(view.textContent).toContain('成交价')
+  expect(view.textContent).toContain('680.22 USDT')
   expect(view.textContent).toContain('0 费率免佣')
 
   // Clicking the quantity cell (not the chevron button) expands holding details

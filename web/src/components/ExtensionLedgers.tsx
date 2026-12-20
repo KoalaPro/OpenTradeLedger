@@ -344,8 +344,9 @@ export function StockLedger({ st }: { st: Stocks }) {
         {tx.symbol} <small>{marketLabel(tx.stock_market, locale)}</small>
       </td>
       <td>{label(tx.type, tx.type_zh)}</td>
+      <td className="sensitive">{tx.price_detail ? cur.convertText(tx.price_detail) : '—'}</td>
       <td className="sensitive">
-        <StockActivityChange tx={tx} />
+        <StockActivityChange tx={tx} showPrice={false} />
       </td>
     </tr>
   )
@@ -356,6 +357,7 @@ export function StockLedger({ st }: { st: Stocks }) {
         <th>{t('th_venue')}</th>
         <th>{t('th_symbol')}</th>
         <th>{zh ? '类型' : 'Type'}</th>
+        <th>{zh ? '成交价' : 'Price'}</th>
         <th>{t('th_change')}</th>
       </tr>
     </thead>

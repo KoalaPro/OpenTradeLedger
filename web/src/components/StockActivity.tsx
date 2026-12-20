@@ -12,7 +12,7 @@ export function StockActivityTime({ tx }: { tx: Activity }) {
   )}</>
 }
 
-export function StockActivityChange({ tx }: { tx: Activity }) {
+export function StockActivityChange({ tx, showPrice = true }: { tx: Activity; showPrice?: boolean }) {
   const { locale } = useI18n()
   const { convertText, signedMoney } = useCurrency()
   const en = locale === 'en'
@@ -25,7 +25,7 @@ export function StockActivityChange({ tx }: { tx: Activity }) {
         {index > 0 && ' / '}<span className="inline-block max-w-full">{leg}</span>
       </Fragment>
     ))}
-    {tx.price_detail && <div className="text-xs font-normal text-[var(--fg-2)]">
+    {showPrice && tx.price_detail && <div className="text-xs font-normal text-[var(--fg-2)]">
       {en ? 'Price' : '成交价'} {convertText(tx.price_detail)}
     </div>}
     {settlement && <div className="text-xs font-normal text-[var(--fg-2)]">
