@@ -118,6 +118,16 @@ async def sync_okx_venue(
                     ]
     # Public instrument lists cover both current rows and trades retained
     # outside the API history window. Keep only relevant specifications on disk.
+    from opentradeledger.core.perp_catalog import (
+        PERP_CATALOG_KV_KEY,
+        PERP_CATALOG_SYNCED_KV_KEY,
+        parse_okx_perp_catalog,
+    )
+    okx_perp_cat = parse_okx_perp_catalog(raw_snap.get("instruments"))
+    if okx_perp_cat:
+        okx_scope = store.venue_scope("okx")
+        okx_scope.set_kv(PERP_CATALOG_KV_KEY, okx_perp_cat)
+        okx_scope.set_kv(PERP_CATALOG_SYNCED_KV_KEY, int(now_s))
     used_instruments = {row.get("instId") for snapshot in (existing_snap, raw_snap)
                         for field in ("positions", "positions_history", "fills")
                         for row in snapshot.get(field) or []}

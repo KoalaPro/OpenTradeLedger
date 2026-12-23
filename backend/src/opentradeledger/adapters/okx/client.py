@@ -541,7 +541,7 @@ class OkxReadOnlyClient:
         tickers = await _opt("tickers", self.get_spot_tickers(), {})
 
         instruments = await contracts("instruments", self.get_instruments)
-        instrument_fields = ("instType", "instId", "ctVal", "ctValCcy", "ctType", "settleCcy", "listTime")
+        instrument_fields = ("instType", "instId", "instCategory", "ctVal", "ctValCcy", "ctType", "settleCcy", "listTime")
         instruments = [
             {k: row[k] for k in instrument_fields if k in row}
             for row in instruments if row.get("instId") and positive_number(row.get("ctVal")) and row.get("ctValCcy")

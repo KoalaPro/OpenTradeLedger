@@ -522,3 +522,15 @@ class BitgetReadOnlyClient(BitgetHistory):
             previous = rows
             page += 1
         return result
+
+    async def fetch_perp_catalog(self) -> dict[str, str]:
+        """Fetch public USDT-FUTURES contracts and extract `isRwa=YES` stock/commodity perps."""
+        from opentradeledger.core.perp_catalog import parse_bitget_perp_catalog
+
+        rows = await self._safe_get(
+            "/api/v2/mix/market/contracts",
+            [("productType", "USDT-FUTURES")],
+            signed=False,
+            default=[],
+        )
+        return parse_bitget_perp_catalog(rows)

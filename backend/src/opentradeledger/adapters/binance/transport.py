@@ -124,6 +124,7 @@ _ALLOWED_GET_PATHS = frozenset(
         "/papi/v1/um/order/asyn/id",
         # Classic USD-M Futures fallback
         "/fapi/v1/time",
+        "/fapi/v1/exchangeInfo",
         "/fapi/v2/account",
         "/fapi/v2/balance",
         "/fapi/v2/positionRisk",

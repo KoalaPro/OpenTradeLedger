@@ -389,3 +389,16 @@ class MexcReadOnlyClient(MexcHistory):
                     raise
                 logger.warning("MEXC contract detail failed for %s: %s", sym, exc)
         return out
+
+    async def fetch_perp_catalog(self) -> dict[str, str]:
+        """Fetch public `/api/v1/contract/detail` and extract stock/HK/JP/TW/Pre-IPO/commodity plates."""
+        from opentradeledger.core.perp_catalog import parse_mexc_perp_catalog
+
+        try:
+            res = await self.futures_request("GET", "/api/v1/contract/detail", (), signed=False)
+            return parse_mexc_perp_catalog(res)
+        except Exception as exc:
+            if _is_fatal_mexc_error(exc):
+                raise
+            logger.warning("MEXC perp catalog fetch failed: %s", exc)
+            return {}

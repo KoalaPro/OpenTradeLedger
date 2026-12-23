@@ -16,6 +16,11 @@ from opentradeledger.core.account_partition import (
     scope_journals_for_account,
     stamp_bundle_for_account,
 )
+from opentradeledger.core.perp_catalog import (
+    collect_venue_perp_catalog,
+    enrich_bundle_stock_perpetuals,
+    merge_shared_perp_catalog,
+)
 from opentradeledger.core.rebate_evidence import annotate_rebate_recipients
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.subaccounts import consolidate_family_equity, owner_uid, verified_family_peers
@@ -207,16 +212,24 @@ class AccountLedgerBuilder:
         ]
 
         global_spot_prices: dict[str, float] = {}
+        venue_perp_catalogs: dict[str, dict[str, str]] = {}
         for adapter, acct_id in account_targets:
             scoped_store = self.store.for_account(acct_id, adapter.meta.venue_id)
             try:
                 spot_map = adapter.extract_spot_prices(scoped_store)
             except Exception as exc:
                 logger.warning("Isolated spot price extraction error for %s: %s", acct_id, exc)
-                continue
+                spot_map = {}
             for sym, px in spot_map.items():
                 if px > 0:
                     global_spot_prices.setdefault(sym, px)
+            try:
+                v_cat = collect_venue_perp_catalog(self.store.venue_scope(acct_id), adapter.meta.venue_id)
+                if v_cat:
+                    venue_perp_catalogs[acct_id] = v_cat
+            except Exception as exc:
+                logger.warning("Isolated perp catalog extraction error for %s: %s", acct_id, exc)
+        shared_perp_catalog = merge_shared_perp_catalog(list(venue_perp_catalogs.values()))
 
         # 2. Compute each active account's self-contained ledger bundle independently
         family_peers = verified_family_peers(self.store, account_targets, creds_by_acct)
@@ -316,6 +329,13 @@ class AccountLedgerBuilder:
                 logger.warning("Incomplete rebate evidence for %s: %s", acct_id, type(exc).__name__)
                 evidence_warnings.add(acct_id)
             promote_spot_stock_tokens_from_wallets(bundle, adapter_id=ad_id)
+            enrich_bundle_stock_perpetuals(
+                bundle,
+                venue_name_en=adapter.meta.display_name,
+                venue_name_zh=adapter.meta.display_name_zh or adapter.meta.display_name,
+                venue_catalog=venue_perp_catalogs.get(acct_id),
+                shared_catalog=shared_perp_catalog,
+            )
             stamp_bundle_for_account(
                 bundle,
                 account_id=acct_id,

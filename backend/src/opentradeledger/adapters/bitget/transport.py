@@ -53,6 +53,7 @@ _ALLOWED_GET_PATHS = frozenset(
         "/api/v2/spot/market/tickers",
         "/api/v3/market/history-candles",
         "/api/v2/mix/market/tickers",
+        "/api/v2/mix/market/contracts",
         # Unified Account (UTA v3)
         "/api/v3/account/assets",
         "/api/v3/account/funding-assets",

@@ -133,6 +133,8 @@ async def sync_bitget_venue(
         scope.set_kv("financial_history_v2", not transfer_warnings)
     if trade_history_backfill and bg_mode == "UTA" and not history_warnings:
         scope.set_kv("trade_history_90d_v1", True)
+    from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
+    await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
     scope.set_kv("backfill_completed", True)
 
     eq_val = float(bitget_classic_equity(live) if bg_mode == "CLASSIC" else bitget_uta_equity(live.get("uta_assets")))

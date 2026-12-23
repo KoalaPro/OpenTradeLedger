@@ -698,14 +698,18 @@ def build_venue_stock_perpetuals(
     venue_name_zh: str,
     extra_rebate_by_sym: Mapping[str, Decimal] | None = None,
     contract_specs: Mapping[str, Mapping[str, Any]] | None = None,
+    classifier: Any = None,
 ) -> list[dict[str, Any]]:
     by_sym: dict[str, dict[str, Any]] = {}
     specs_map = contract_specs or {}
     for tr in trades:
         sym = str(tr.get("symbol") or tr.get("contract") or "")
-        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
-            sym, venue_name, venue_name_zh, contract_spec=specs_map.get(sym),
-        )
+        if classifier is not None:
+            is_sc, cat_en, cat_zh = classifier(sym, venue_name, venue_name_zh)
+        else:
+            is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
+                sym, venue_name, venue_name_zh, contract_spec=specs_map.get(sym),
+            )
         if not is_sc:
             continue
         b = by_sym.setdefault(
@@ -756,9 +760,12 @@ def build_venue_stock_perpetuals(
         if reb_v <= 0:
             continue
         c_norm = normalize_contract_symbol(raw_sym)
-        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
-            c_norm, venue_name, venue_name_zh, contract_spec=specs_map.get(c_norm),
-        )
+        if classifier is not None:
+            is_sc, cat_en, cat_zh = classifier(c_norm, venue_name, venue_name_zh)
+        else:
+            is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
+                c_norm, venue_name, venue_name_zh, contract_spec=specs_map.get(c_norm),
+            )
         if not is_sc:
             continue
         b = by_sym.setdefault(

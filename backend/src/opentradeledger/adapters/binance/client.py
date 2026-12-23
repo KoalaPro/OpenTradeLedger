@@ -577,3 +577,10 @@ class BinanceReadOnlyClient(BinanceHistory):
             "spot_stock_trades": spot_stock_trades,
             "spot_commission_rates": dict(spot_comm_rates or {}),
         }
+
+    async def fetch_perp_catalog(self) -> dict[str, str]:
+        """Fetch public USD-M `/fapi/v1/exchangeInfo` and extract official stock/HK/Pre-IPO/commodity tags."""
+        from opentradeledger.core.perp_catalog import parse_binance_perp_catalog
+
+        payload = await self._safe_get("/fapi/v1/exchangeInfo", signed=False, default={})
+        return parse_binance_perp_catalog(payload)

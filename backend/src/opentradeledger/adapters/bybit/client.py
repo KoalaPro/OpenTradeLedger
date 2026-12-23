@@ -638,3 +638,24 @@ class BybitReadOnlyClient:
         if failed_fields:
             out_snap["_failed_fields"] = failed_fields
         return out_snap
+
+    async def fetch_perp_catalog(self) -> dict[str, str]:
+        """Fetch public linear instruments and extract `symbolType` (`stock`/`commodity`) tags."""
+        from opentradeledger.core.perp_catalog import parse_bybit_perp_catalog
+
+        rows: list[dict[str, Any]] = []
+        cursor = ""
+        for _ in range(5):
+            params: dict[str, Any] = {"category": "linear", "limit": 1000}
+            if cursor:
+                params["cursor"] = cursor
+            try:
+                data = await self.request_readonly("GET", "/v5/market/instruments-info", params, signed=False)
+            except Exception:
+                break
+            batch = (data.get("list") or []) if isinstance(data, dict) else []
+            rows.extend(r for r in batch if isinstance(r, dict))
+            cursor = str((data.get("nextPageCursor") or "") if isinstance(data, dict) else "").strip()
+            if not cursor or not batch:
+                break
+        return parse_bybit_perp_catalog(rows)

@@ -250,6 +250,8 @@ async def sync_binance_venue(
         scope.set_kv("non_c2c_cashflows_backfilled", capital_verified)
     if legacy_cf_done is not c2c_done:
         scope.set_kv("copy_cf_v1", c2c_done)
+    from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
+    await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
     scope.set_kv("backfill_completed", True)
 
     eq_val = sum(float(wb.get("balance") or 0.0) for wb in (live.get("wallet_balances") or []))
