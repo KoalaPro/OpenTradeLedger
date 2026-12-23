@@ -12,6 +12,11 @@ from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.okx.client import (
     CONTRACT_TYPES, bill_key, contract_type, fill_key, funding_bill_key, valid_funding_balances, validate_snapshot_funding,
 )
+from opentradeledger.core.perp_catalog import (
+    PERP_CATALOG_KV_KEY,
+    PERP_CATALOG_SYNCED_KV_KEY,
+    parse_okx_perp_catalog,
+)
 from opentradeledger.core.venue_primitives import STABLECOINS
 
 if TYPE_CHECKING:
@@ -118,11 +123,6 @@ async def sync_okx_venue(
                     ]
     # Public instrument lists cover both current rows and trades retained
     # outside the API history window. Keep only relevant specifications on disk.
-    from opentradeledger.core.perp_catalog import (
-        PERP_CATALOG_KV_KEY,
-        PERP_CATALOG_SYNCED_KV_KEY,
-        parse_okx_perp_catalog,
-    )
     okx_perp_cat = parse_okx_perp_catalog(raw_snap.get("instruments"))
     if okx_perp_cat:
         okx_scope = store.venue_scope("okx")

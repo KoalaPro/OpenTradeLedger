@@ -46,153 +46,29 @@ DEFAULT_CONTRACTS_MULTIPLIER: dict[str, Decimal] = {
 }
 
 PRE_IPO_BASES: frozenset[str] = frozenset(
-    {
-        "SPCX",
-        "SPCXSTOCK",
-        "ANT",
-        "ANTH",
-        "ANTSTOCK",
-        "OPENAI",
-        "OAI",
-        "XAI",
-        "STRIPE",
-        "DATABRICKS",
-        "BYTEDANCE",
-    }
+    "SPCX SPCXSTOCK ANT ANTH ANTSTOCK OPENAI OAI XAI STRIPE DATABRICKS BYTEDANCE".split()
 )
 
 HK_EQUITY_BASES: frozenset[str] = frozenset(
-    {
-        "TENCENT",
-        "XIAOMI",
-        "MEITUAN",
-        "BYD",
-        "BYDDY",
-        "MINIMAX",
-        "ZHIPU",
-        "POPMART",
-        "SMIC",
-        "KUAISHOU",
-        "BILI",
-        "XPEV",
-        "NIO",
-        "NTES",
-        "PDD",
-        "JD",
-        "BIDU",
-    }
-)
-
-STOCK_COMMODITY_BASES: frozenset[str] = frozenset(
-    {
-        "SNDK",
-        "SKHYNIX",
-        "SKHY",
-        "DELL",
-        "SNDKSTOCK",
-        "DELLSTOCK",
-        "AAPL",
-        "NVDA",
-        "TSLA",
-        "MSFT",
-        "AMZN",
-        "GOOG",
-        "GOOGL",
-        "META",
-        "COIN",
-        "MSTR",
-        "HOOD",
-        "CRCL",
-        "AMD",
-        "NFLX",
-        "PLTR",
-        "BABA",
-        "INTC",
-        "ORCL",
-        "CRM",
-        "UBER",
-        "DIS",
-        "PYPL",
-        "SQ",
-        "SHOP",
-        "SMCI",
-        "ARM",
-        "AVGO",
-        "TSM",
-        "ASML",
-        "MU",
-        "QCOM",
-        "SPY",
-        "QQQ",
-        "DIA",
-        "IWM",
-        "TQQQ",
-        "SQQQ",
-        "SOXL",
-        "SOXS",
-        "SMH",
-        "TLT",
-        "EWY",
-        "GLD",
-        "SLV",
-        "IAU",
-        "APP",
-        "HIMS",
-        "GEV",
-        "RKLB",
-        "VST",
-        "CEG",
-        "OKLO",
-        "IONQ",
-        "SOFI",
-        "MRVL",
-        "LRCX",
-        "KLAC",
-        "AMAT",
-        "ANET",
-        "CRWD",
-        "PANW",
-        "NET",
-        "DDOG",
-        "SNOW",
-        "RDDT",
-        "COST",
-        "WMT",
-        "JPM",
-        "GS",
-        "LLY",
-        "NVO",
-        "UNH",
-        "BRKB",
-        "FUTU",
-        "VRT",
-        "ALAB",
-        "COHR",
-        "LITE",
-        "WDC",
-        "STX",
-        "NBIS",
-        "CRWV",
-        "XAU",
-        "XAG",
-        "XAUT",
-        "XCU",
-        "PAXG",
-        "USO",
-        "UKO",
-        "WTI",
-        "BRENT",
-        "NATGAS",
-        "NG",
-        "BZ",
-        "CL",
-    }
-    | PRE_IPO_BASES
-    | HK_EQUITY_BASES
+    "TENCENT XIAOMI MEITUAN BYD BYDDY MINIMAX ZHIPU POPMART SMIC KUAISHOU BILI XPEV NIO NTES PDD JD BIDU".split()
 )
 
 COMMODITY_BASES: frozenset[str] = frozenset(
-    {"XAU", "XAG", "XAUT", "XCU", "PAXG", "GLD", "SLV", "IAU", "USO", "UKO", "WTI", "BRENT", "NATGAS", "NG", "BZ", "CL"}
+    "XAU XAG XAUT XCU PAXG GLD SLV IAU USO UKO WTI BRENT NATGAS NG BZ CL".split()
+)
+
+# Compact offline/demo fallback bases; live venues use dynamic exchange perp catalogs.
+STOCK_COMMODITY_BASES: frozenset[str] = (
+    frozenset(
+        (
+            "SNDK SKHYNIX SKHY DELL SNDKSTOCK DELLSTOCK AAPL NVDA TSLA MSFT AMZN GOOG GOOGL META "
+            "COIN MSTR HOOD CRCL AMD NFLX PLTR BABA INTC ORCL CRM UBER DIS PYPL SQ SHOP SMCI ARM "
+            "AVGO TSM ASML MU QCOM SPY QQQ DIA IWM TQQQ SQQQ SOXL SOXS SMH TLT EWY"
+        ).split()
+    )
+    | PRE_IPO_BASES
+    | HK_EQUITY_BASES
+    | COMMODITY_BASES
 )
 
 
@@ -344,6 +220,30 @@ def is_stock_or_commodity_base(base: str) -> bool:
     return False
 
 
+_PERP_KIND_LABELS: dict[str, tuple[str, str]] = {
+    "COMMODITY": ("Commodity Perp", "大宗商品合约"),
+    "INDEX": ("Index Perp", "股指永续"),
+    "PRE_IPO": ("Pre-IPO Perp", "独角兽股权永续"),
+    "HK_EQUITY": ("HK Equity Perp", "港股永续"),
+    "KR_EQUITY": ("KR Equity Perp", "韩股永续"),
+    "JP_EQUITY": ("JP Equity Perp", "日股永续"),
+    "TW_EQUITY": ("TW Equity Perp", "台股永续"),
+    "CN_EQUITY": ("CN Equity Perp", "中概/A股永续"),
+}
+
+
+def perp_category_labels(kind: str, venue_name_en: str = "", venue_name_zh: str = "") -> tuple[bool, str, str]:
+    k = (kind or "").strip().upper()
+    if not k:
+        return False, "", ""
+    if k in _PERP_KIND_LABELS:
+        en, zh = _PERP_KIND_LABELS[k]
+        return True, en, zh
+    if venue_name_zh in ("Gate", "MEXC", "易币"):
+        return True, f"{venue_name_en or venue_name_zh} US Perp", f"{venue_name_zh}美股永续"
+    return True, "US Equity Perp", "美股永续"
+
+
 def classify_perp_stock_or_commodity(
     symbol: str,
     venue_name_en: str = "",
@@ -355,22 +255,20 @@ def classify_perp_stock_or_commodity(
     if not base:
         return False, "", ""
     if spec_type in ("metals", "commodities") or base in COMMODITY_BASES:
-        return True, "Commodity Perp", "大宗商品合约"
-    if spec_type == "indices":
-        return True, "Index Perp", "股指永续"
-    is_stock_spec = spec_type == "stocks"
-    if not is_stock_spec and not is_stock_or_commodity_base(base):
+        kind = "COMMODITY"
+    elif spec_type == "indices":
+        kind = "INDEX"
+    elif spec_type != "stocks" and not is_stock_or_commodity_base(base):
         return False, "", ""
-    if base in ("SKHYNIX", "SKHY"):
-        return True, "KR Equity Perp", "韩股永续"
-    if base in PRE_IPO_BASES:
-        return True, "Pre-IPO Perp", "独角兽股权永续"
-    if _is_hk_equity_base(base):
-        return True, "HK Equity Perp", "港股永续"
-    if venue_name_zh and venue_name_zh in ("Gate", "MEXC", "易币"):
-        en_lbl = f"{venue_name_en or venue_name_zh} US Perp"
-        return True, en_lbl, f"{venue_name_zh}美股永续"
-    return True, "US Equity Perp", "美股永续"
+    elif base in ("SKHYNIX", "SKHY"):
+        kind = "KR_EQUITY"
+    elif base in PRE_IPO_BASES:
+        kind = "PRE_IPO"
+    elif _is_hk_equity_base(base):
+        kind = "HK_EQUITY"
+    else:
+        kind = "US_EQUITY"
+    return perp_category_labels(kind, venue_name_en, venue_name_zh)
 
 
 def fmt_pct_clean(v: Decimal) -> str:
@@ -697,19 +595,13 @@ def build_venue_stock_perpetuals(
     venue_name: str,
     venue_name_zh: str,
     extra_rebate_by_sym: Mapping[str, Decimal] | None = None,
-    contract_specs: Mapping[str, Mapping[str, Any]] | None = None,
     classifier: Any = None,
 ) -> list[dict[str, Any]]:
     by_sym: dict[str, dict[str, Any]] = {}
-    specs_map = contract_specs or {}
+    classify = classifier or classify_perp_stock_or_commodity
     for tr in trades:
         sym = str(tr.get("symbol") or tr.get("contract") or "")
-        if classifier is not None:
-            is_sc, cat_en, cat_zh = classifier(sym, venue_name, venue_name_zh)
-        else:
-            is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
-                sym, venue_name, venue_name_zh, contract_spec=specs_map.get(sym),
-            )
+        is_sc, cat_en, cat_zh = classify(sym, venue_name, venue_name_zh)
         if not is_sc:
             continue
         b = by_sym.setdefault(
@@ -760,12 +652,7 @@ def build_venue_stock_perpetuals(
         if reb_v <= 0:
             continue
         c_norm = normalize_contract_symbol(raw_sym)
-        if classifier is not None:
-            is_sc, cat_en, cat_zh = classifier(c_norm, venue_name, venue_name_zh)
-        else:
-            is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
-                c_norm, venue_name, venue_name_zh, contract_spec=specs_map.get(c_norm),
-            )
+        is_sc, cat_en, cat_zh = classify(c_norm, venue_name, venue_name_zh)
         if not is_sc:
             continue
         b = by_sym.setdefault(

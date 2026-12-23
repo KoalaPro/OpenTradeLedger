@@ -11,6 +11,7 @@ from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_
 from opentradeledger.adapters.bybit.accounting import TRANSFER_FIELDS, TRANSFER_MARKERS, bybit_principal_flows
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bybit.client import valid_funding_balance, validate_snapshot_funding
+from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
 from opentradeledger.core.venue_primitives import STABLECOINS
 
 if TYPE_CHECKING:
@@ -128,7 +129,6 @@ async def sync_bybit_venue(
         store.venue_scope("bybit"), ((coin, ts) for coin, _, ts in bybit_principal_flows(snap)),
         lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s,
     )
-    from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
     await sync_venue_perp_catalog(store.venue_scope("bybit"), client, now_s=now_s, force=force_full)
     eq_usd, has_open, fp_after = extract_bybit_snapshot_activity(snap)
     return VenueSyncOutcome(

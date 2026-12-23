@@ -11,6 +11,7 @@ from opentradeledger.adapters.bitget.stock_flows import archive_stock_history
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bitget.accounting import bitget_classic_equity, bitget_principal_flows, bitget_uta_equity
 from opentradeledger.adapters.bitget.client import valid_funding_assets
+from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -133,7 +134,6 @@ async def sync_bitget_venue(
         scope.set_kv("financial_history_v2", not transfer_warnings)
     if trade_history_backfill and bg_mode == "UTA" and not history_warnings:
         scope.set_kv("trade_history_90d_v1", True)
-    from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
     await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
     scope.set_kv("backfill_completed", True)
 

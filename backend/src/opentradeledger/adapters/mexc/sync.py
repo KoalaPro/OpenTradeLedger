@@ -10,6 +10,7 @@ from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.mexc.accounting import mexc_principal_flow
 from opentradeledger.adapters.mexc.client import MexcReadOnlyClient, SPOT_HISTORY_DAYS, valid_futures_assets, valid_spot_balances
+from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -129,7 +130,6 @@ async def sync_mexc_venue(
             cached_specs.update(fresh_specs)
             scope.set_kv("contract_specs", cached_specs)
 
-    from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
     await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
     scope.set_kv("backfill_completed", True)
 
