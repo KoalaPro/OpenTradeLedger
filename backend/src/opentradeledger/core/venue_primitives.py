@@ -50,8 +50,11 @@ STOCK_COMMODITY_BASES: frozenset[str] = frozenset(
         "SNDK",
         "SKHYNIX",
         "SPCX",
+        "ANT",
+        "ANTH",
         "DELL",
         "SPCXSTOCK",
+        "ANTSTOCK",
         "SNDKSTOCK",
         "DELLSTOCK",
         "AAPL",
@@ -249,7 +252,7 @@ def classify_perp_stock_or_commodity(symbol: str, venue_name_en: str = "", venue
         return True, "Commodity Perp", "大宗商品合约"
     if base == "SKHYNIX":
         return True, "KR Equity Perp", "韩股永续"
-    if base in ("SPCX", "SPCXSTOCK"):
+    if base in ("SPCX", "SPCXSTOCK", "ANT", "ANTH", "ANTSTOCK"):
         return True, "Pre-IPO Perp", "独角兽股权永续"
     if venue_name_zh and venue_name_zh in ("Gate", "MEXC", "易币"):
         en_lbl = f"{venue_name_en or venue_name_zh} US Perp"

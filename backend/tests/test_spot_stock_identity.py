@@ -237,3 +237,14 @@ async def test_bitget_classic_fetch_preserves_asset_rows():
         bundle = await client.fetch_live_overview_bundle()
     assert bundle["spot_assets"] == spot_rows
     assert bundle["classic_balances"] == [{"accountType": "spot", "usdtBalance": "25"}]
+
+
+def test_pre_ipo_perp_classification_includes_anthropic():
+    from opentradeledger.core.venue_primitives import classify_perp_stock_or_commodity
+
+    for sym in ("ANT_USDT", "ANTH_USDT", "ANTSTOCK_USDT", "SPCX_USDT"):
+        assert classify_perp_stock_or_commodity(sym, "Gate", "Gate") == (
+            True,
+            "Pre-IPO Perp",
+            "独角兽股权永续",
+        )

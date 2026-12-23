@@ -87,6 +87,8 @@ US_EQUITY_TICKERS: dict[str, str] = {
     "SOUN": "SoundHound AI",
     "TEM": "Tempus AI",
     "SPCX": "SpaceX 指数/份额",
+    "ANT": "Anthropic 指数/份额",
+    "ANTH": "Anthropic 指数/份额",
     "SQ": "Block",
     "XYZ": "Block",
     "PYPL": "PayPal",
