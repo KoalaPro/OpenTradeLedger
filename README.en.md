@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.46** · Stock tokens now display the logo of the underlying US stock, ETF or Hong Kong stock while keeping the original token symbol. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.46)
+**v1.4.47** · Dynamic cross-venue recognition for US/HK/KR/JP/TW/Pre-IPO/commodity perpetuals via official exchange catalogs, scrollable full stock holding activity with execution price column, 11-exchange rebate reconciliation, and multi-venue earn holdings. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.47)
 
 ---
 

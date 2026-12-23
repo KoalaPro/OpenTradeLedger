@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.46** · 股票代币自动匹配美股、ETF 和港股标的图标，保留交易所原始代币代码。[查看发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.46)
+**v1.4.47** · 全平台接入官方合约分类目录自动识别美股/港股/韩股/日股/台股/独角兽/商品永续，股票持仓展开支持滚动查看全部流水并新增成交价列，完善 11 家交易所返佣核对与多平台理财持仓。[查看发行说明](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.47)
 
 ---
 
