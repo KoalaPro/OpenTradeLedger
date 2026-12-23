@@ -129,7 +129,8 @@ async def sync_bybit_venue(
         store.venue_scope("bybit"), ((coin, ts) for coin, _, ts in bybit_principal_flows(snap)),
         lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s,
     )
-    await sync_venue_perp_catalog(store.venue_scope("bybit"), client, now_s=now_s, force=force_full)
+    if snap.get("positions") or snap.get("closed_pnl") or snap.get("executions"):
+        await sync_venue_perp_catalog(store.venue_scope("bybit"), client, now_s=now_s, force=force_full)
     eq_usd, has_open, fp_after = extract_bybit_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,

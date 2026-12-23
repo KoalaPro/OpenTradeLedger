@@ -130,7 +130,8 @@ async def sync_mexc_venue(
             cached_specs.update(fresh_specs)
             scope.set_kv("contract_specs", cached_specs)
 
-    await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
+    if syms or scope.count_records("positions_history") > 0 or scope.count_records("deals") > 0:
+        await sync_venue_perp_catalog(scope, client, now_s=now_s, force=do_full)
     scope.set_kv("backfill_completed", True)
 
     eq_val = 0.0
