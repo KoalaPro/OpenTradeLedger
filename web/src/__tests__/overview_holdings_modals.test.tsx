@@ -551,6 +551,27 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
     ],
     cash_ledger: [
       {
+        flow_id: 'gate-qqqg-4', time_ms: 1797960000000, time_str: '2026-12-23 00:00:07',
+        venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
+        type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0149 QQQG / -9.9378 USDT',
+        price_detail: '666.97 USDT',
+        fee_detail: '0.000014602 QQQG', rebate_usd: 0.004497, rebate_pct: 46.2, rebate_status: 'SETTLED',
+      },
+      {
+        flow_id: 'gate-qqqg-3', time_ms: 1797873600000, time_str: '2026-12-22 00:00:06',
+        venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
+        type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0147 QQQG / -9.9486 USDT',
+        price_detail: '676.78 USDT',
+        fee_detail: '0.000014406 QQQG', rebate_usd: 0.004502, rebate_pct: 46.2, rebate_status: 'SETTLED',
+      },
+      {
+        flow_id: 'gate-qqqg-2', time_ms: 1797787200000, time_str: '2026-12-21 00:00:08',
+        venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
+        type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0147 QQQG / -9.9560 USDT',
+        price_detail: '677.28 USDT',
+        fee_detail: '0.000014406 QQQG', rebate_usd: 0.004505, rebate_pct: 46.2, rebate_status: 'SETTLED',
+      },
+      {
         flow_id: 'gate-qqqg-1', time_ms: 1797700000000, time_str: '2026-12-20 00:00:07',
         venue_id: 'gate', venue_name: 'Gate #1', venue_name_zh: 'Gate #1',
         type: 'Buy', type_zh: '买入', symbol: 'QQQG', change: '+0.0147 QQQG / -9.9992 USDT',
@@ -580,6 +601,11 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
   fireEvent.click(within(view).getByText('0.0445'))
   expect(view.textContent).toContain('Invesco QQQ')
   expect(view.textContent).toContain('净费')
+  expect(view.textContent).toContain('相关流水（共 4 条）')
+  const relatedScroll = view.querySelector('.ext-related-scroll')
+  expect(relatedScroll).toBeTruthy()
+  expect(relatedScroll?.querySelector('tbody')?.children.length).toBe(4)
+  expect(relatedScroll?.textContent).toContain('2026-12-20 00:00:07')
 
   // Clicking MEXC row quantity expands zero-fee detail
   fireEvent.click(within(view).getByText('0.025'))

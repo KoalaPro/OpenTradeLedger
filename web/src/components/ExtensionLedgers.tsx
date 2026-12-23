@@ -486,13 +486,9 @@ export function StockLedger({ st }: { st: Stocks }) {
                 {holdings.map((h) => {
                   const key = holdingKey(h)
                   const expanded = key === open
-                  const related: Stocks['cash_ledger'] = []
-                  if (expanded) {
-                    for (const tx of st.cash_ledger) {
-                      if (tx.symbol === h.symbol && belongsToHolding(tx, h, st.holdings)) related.push(tx)
-                      if (related.length === 3) break
-                    }
-                  }
+                  const related = expanded
+                    ? st.cash_ledger.filter((tx) => tx.symbol === h.symbol && belongsToHolding(tx, h, st.holdings))
+                    : []
                   const amount = h.pnl_usd ?? h.pnl_native
                   return (
                     <Fragment key={key}>
@@ -598,11 +594,15 @@ export function StockLedger({ st }: { st: Stocks }) {
                             </div>
                             {related.length > 0 && (
                               <>
-                                <small>{zh ? '最近相关流水' : 'Recent related activity'}</small>
-                                <table className="ext-table ext-flow">
-                                  {header}
-                                  <tbody>{related.map(activity)}</tbody>
-                                </table>
+                                <small className="ext-related-head">
+                                  {zh ? `相关流水（共 ${related.length} 条）` : `Related activity (${related.length})`}
+                                </small>
+                                <div className="ext-related-scroll">
+                                  <table className="ext-table ext-flow">
+                                    {header}
+                                    <tbody>{related.map(activity)}</tbody>
+                                  </table>
+                                </div>
                               </>
                             )}
                           </td>

@@ -249,6 +249,24 @@
 .ext-extra b:not(.txt-pos, .txt-neg) {
   color: var(--fg);
 }
+.ext-related-head {
+  display: block;
+  margin-top: 10px;
+  color: var(--fg-2);
+}
+.ext-related-scroll {
+  max-height: 276px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 4px;
+  scrollbar-gutter: stable;
+}
+.ext-related-scroll .ext-flow thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
+}
 .lead-choices {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
