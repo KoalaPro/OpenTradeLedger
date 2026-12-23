@@ -58,8 +58,9 @@ async def sync_gate_venue(
 
     live_bundle = await client.fetch_live_overview_bundle()
     specs = scope.get_kv("contract_specs", {})
+    specs_synced_sec = int(scope.get_kv("contract_specs_synced_sec") or 0)
     fetched_specs = None
-    if not specs or do_full:
+    if not specs or do_full or (now_s - specs_synced_sec >= 86400):
         fetched_specs = await client.fetch_contract_specs()
 
     closes = await client.fetch_futures_closes(since_sec=since_sec)
@@ -153,6 +154,7 @@ async def sync_gate_venue(
         scope.set_kv("stock_receipts_checked_sec", now_s)
     if fetched_specs:
         scope.set_kv("contract_specs", fetched_specs)
+        scope.set_kv("contract_specs_synced_sec", now_s)
     prev_live = scope.get_kv("live_bundle")
     live_bundle = dict(live_bundle) if isinstance(live_bundle, dict) else {}
     failed_fields = [str(x) for x in (live_bundle.pop("_failed_fields", None) or ()) if x]

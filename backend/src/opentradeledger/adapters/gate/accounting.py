@@ -177,6 +177,7 @@ def build_gate_venue_ledger(
         venue_id="gate",
         venue_name=meta.display_name,
         venue_name_zh=meta.display_name_zh,
+        contract_specs=contract_specs,
     )
 
     # Gate Whole-Account Conservation Law

@@ -45,16 +45,50 @@ DEFAULT_CONTRACTS_MULTIPLIER: dict[str, Decimal] = {
     "ETH_USDT": Decimal("0.01"),
 }
 
+PRE_IPO_BASES: frozenset[str] = frozenset(
+    {
+        "SPCX",
+        "SPCXSTOCK",
+        "ANT",
+        "ANTH",
+        "ANTSTOCK",
+        "OPENAI",
+        "OAI",
+        "XAI",
+        "STRIPE",
+        "DATABRICKS",
+        "BYTEDANCE",
+    }
+)
+
+HK_EQUITY_BASES: frozenset[str] = frozenset(
+    {
+        "TENCENT",
+        "XIAOMI",
+        "MEITUAN",
+        "BYD",
+        "BYDDY",
+        "MINIMAX",
+        "ZHIPU",
+        "POPMART",
+        "SMIC",
+        "KUAISHOU",
+        "BILI",
+        "XPEV",
+        "NIO",
+        "NTES",
+        "PDD",
+        "JD",
+        "BIDU",
+    }
+)
+
 STOCK_COMMODITY_BASES: frozenset[str] = frozenset(
     {
         "SNDK",
         "SKHYNIX",
-        "SPCX",
-        "ANT",
-        "ANTH",
+        "SKHY",
         "DELL",
-        "SPCXSTOCK",
-        "ANTSTOCK",
         "SNDKSTOCK",
         "DELLSTOCK",
         "AAPL",
@@ -92,20 +126,73 @@ STOCK_COMMODITY_BASES: frozenset[str] = frozenset(
         "QQQ",
         "DIA",
         "IWM",
+        "TQQQ",
+        "SQQQ",
+        "SOXL",
+        "SOXS",
+        "SMH",
+        "TLT",
+        "EWY",
+        "GLD",
+        "SLV",
+        "IAU",
+        "APP",
+        "HIMS",
+        "GEV",
+        "RKLB",
+        "VST",
+        "CEG",
+        "OKLO",
+        "IONQ",
+        "SOFI",
+        "MRVL",
+        "LRCX",
+        "KLAC",
+        "AMAT",
+        "ANET",
+        "CRWD",
+        "PANW",
+        "NET",
+        "DDOG",
+        "SNOW",
+        "RDDT",
+        "COST",
+        "WMT",
+        "JPM",
+        "GS",
+        "LLY",
+        "NVO",
+        "UNH",
+        "BRKB",
+        "FUTU",
+        "VRT",
+        "ALAB",
+        "COHR",
+        "LITE",
+        "WDC",
+        "STX",
+        "NBIS",
+        "CRWV",
         "XAU",
         "XAG",
+        "XAUT",
+        "XCU",
         "PAXG",
         "USO",
         "UKO",
         "WTI",
         "BRENT",
         "NATGAS",
+        "NG",
+        "BZ",
         "CL",
     }
+    | PRE_IPO_BASES
+    | HK_EQUITY_BASES
 )
 
 COMMODITY_BASES: frozenset[str] = frozenset(
-    {"XAU", "XAG", "PAXG", "USO", "UKO", "WTI", "BRENT", "NATGAS", "CL"}
+    {"XAU", "XAG", "XAUT", "XCU", "PAXG", "GLD", "SLV", "IAU", "USO", "UKO", "WTI", "BRENT", "NATGAS", "NG", "BZ", "CL"}
 )
 
 
@@ -231,11 +318,24 @@ def normalize_contract_symbol(raw_symbol: str) -> str:
     return sym
 
 
+def _is_hk_equity_base(base: str) -> bool:
+    bu = (base or "").strip().upper()
+    if not bu:
+        return False
+    if bu in HK_EQUITY_BASES:
+        return True
+    if len(bu) == 5 and bu.isdigit():
+        return True
+    if len(bu) == 6 and bu.endswith("B") and bu[:-1] in HK_EQUITY_BASES:
+        return True
+    return False
+
+
 def is_stock_or_commodity_base(base: str) -> bool:
     bu = (base or "").strip().upper()
     if not bu:
         return False
-    if bu in STOCK_COMMODITY_BASES or (len(bu) > 5 and bu.endswith("STOCK")):
+    if bu in STOCK_COMMODITY_BASES or _is_hk_equity_base(bu) or (len(bu) > 5 and bu.endswith("STOCK")):
         return True
     if len(bu) >= 3 and bu.endswith("X") and bu[:-1] in STOCK_COMMODITY_BASES:
         return True
@@ -244,16 +344,29 @@ def is_stock_or_commodity_base(base: str) -> bool:
     return False
 
 
-def classify_perp_stock_or_commodity(symbol: str, venue_name_en: str = "", venue_name_zh: str = "") -> tuple[bool, str, str]:
+def classify_perp_stock_or_commodity(
+    symbol: str,
+    venue_name_en: str = "",
+    venue_name_zh: str = "",
+    contract_spec: Mapping[str, Any] | None = None,
+) -> tuple[bool, str, str]:
     base = (symbol or "").split("_")[0].strip().upper()
-    if not base or not is_stock_or_commodity_base(base):
+    spec_type = str((contract_spec or {}).get("contract_type") or "").strip().lower()
+    if not base:
         return False, "", ""
-    if base in COMMODITY_BASES:
+    if spec_type in ("metals", "commodities") or base in COMMODITY_BASES:
         return True, "Commodity Perp", "大宗商品合约"
-    if base == "SKHYNIX":
+    if spec_type == "indices":
+        return True, "Index Perp", "股指永续"
+    is_stock_spec = spec_type == "stocks"
+    if not is_stock_spec and not is_stock_or_commodity_base(base):
+        return False, "", ""
+    if base in ("SKHYNIX", "SKHY"):
         return True, "KR Equity Perp", "韩股永续"
-    if base in ("SPCX", "SPCXSTOCK", "ANT", "ANTH", "ANTSTOCK"):
+    if base in PRE_IPO_BASES:
         return True, "Pre-IPO Perp", "独角兽股权永续"
+    if _is_hk_equity_base(base):
+        return True, "HK Equity Perp", "港股永续"
     if venue_name_zh and venue_name_zh in ("Gate", "MEXC", "易币"):
         en_lbl = f"{venue_name_en or venue_name_zh} US Perp"
         return True, en_lbl, f"{venue_name_zh}美股永续"
@@ -584,11 +697,15 @@ def build_venue_stock_perpetuals(
     venue_name: str,
     venue_name_zh: str,
     extra_rebate_by_sym: Mapping[str, Decimal] | None = None,
+    contract_specs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     by_sym: dict[str, dict[str, Any]] = {}
+    specs_map = contract_specs or {}
     for tr in trades:
         sym = str(tr.get("symbol") or tr.get("contract") or "")
-        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(sym, venue_name, venue_name_zh)
+        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
+            sym, venue_name, venue_name_zh, contract_spec=specs_map.get(sym),
+        )
         if not is_sc:
             continue
         b = by_sym.setdefault(
@@ -639,7 +756,9 @@ def build_venue_stock_perpetuals(
         if reb_v <= 0:
             continue
         c_norm = normalize_contract_symbol(raw_sym)
-        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(c_norm, venue_name, venue_name_zh)
+        is_sc, cat_en, cat_zh = classify_perp_stock_or_commodity(
+            c_norm, venue_name, venue_name_zh, contract_spec=specs_map.get(c_norm),
+        )
         if not is_sc:
             continue
         b = by_sym.setdefault(

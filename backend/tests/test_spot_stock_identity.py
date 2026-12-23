@@ -248,3 +248,27 @@ def test_pre_ipo_perp_classification_includes_anthropic():
             "Pre-IPO Perp",
             "独角兽股权永续",
         )
+    # HK equity perps (named & 5-digit codes)
+    for sym in ("TENCENT_USDT", "XIAOMI_USDT", "MINIMAX_USDT", "00700_USDT"):
+        assert classify_perp_stock_or_commodity(sym, "Gate", "Gate") == (
+            True,
+            "HK Equity Perp",
+            "港股永续",
+        )
+    # Dynamic contract_specs classification catches any unlisted stock/metal/index perp
+    assert classify_perp_stock_or_commodity(
+        "NEWIPO_USDT", "Gate", "Gate", contract_spec={"contract_type": "stocks"},
+    ) == (True, "Gate US Perp", "Gate美股永续")
+    assert classify_perp_stock_or_commodity(
+        "HK50_USDT", "Gate", "Gate", contract_spec={"contract_type": "indices"},
+    ) == (True, "Index Perp", "股指永续")
+    assert classify_perp_stock_or_commodity(
+        "XPT_USDT", "Gate", "Gate", contract_spec={"contract_type": "metals"},
+    ) == (True, "Commodity Perp", "大宗商品合约")
+    # Crypto perps remain excluded
+    for sym in ("BTC_USDT", "ETH_USDT", "SOL_USDT", "OP_USDT", "ON_USDT"):
+        assert classify_perp_stock_or_commodity(sym, "Gate", "Gate", contract_spec={"contract_type": ""}) == (
+            False,
+            "",
+            "",
+        )

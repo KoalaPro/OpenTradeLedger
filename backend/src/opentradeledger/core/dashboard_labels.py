@@ -126,6 +126,8 @@ def _translate_zh_phrases(text: str) -> str:
         ("1:1美股代币", "1:1 Stock Token"),
         ("1:1 美股代币", "1:1 Stock Token"),
         ("大宗商品合约", "Commodity Perp"),
+        ("股指永续", "Index Perp"),
+        ("港股永续", "HK Equity Perp"),
         ("韩股永续", "KR Equity Perp"),
         ("独角兽股权永续", "Pre-IPO Perp"),
         ("美股永续", "US Equity Perp"),
