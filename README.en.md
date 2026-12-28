@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.47** · Dynamic cross-venue recognition for US/HK/KR/JP/TW/Pre-IPO/commodity perpetuals via official exchange catalogs, scrollable full stock holding activity with execution price column, 11-exchange rebate reconciliation, and multi-venue earn holdings. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.47)
+**v1.4.48** · Architectural 4:8 Settings redesign with two-way scroll-spy navigation, keyless account renaming synchronized across all pages, dawn-shimmer equity goal milestone animations, periodic tab-visible update checks, and SQLite-fingerprinted read caching for faster multi-account dashboards. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.48)
 
 ---
 
