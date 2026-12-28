@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from opentradeledger.adapters.registry import AdapterRegistry
 from opentradeledger.api.routes_accounts import register_account_list
 from opentradeledger.api.routes_imports import register_import_routes
-from opentradeledger.api.schemas import ExchangeUpsertRequest
+from opentradeledger.api.schemas import ExchangeRenameRequest, ExchangeUpsertRequest
 from opentradeledger.core.account_partition import (
     AccountIdentityError,
     PreWriteIdentityError,
@@ -478,6 +478,35 @@ def register_exchange_routes(
                 else health_tracker.resolve_state(acct_id, configured=True, enabled=False)
             )
             return JSONResponse(content={"ok": True, "account_id": acct_id, "credential": masked, "health": health_state})
+
+    @app.patch("/api/v1/exchanges/{venue_id}/label")
+    async def rename_exchange(venue_id: str, body: ExchangeRenameRequest) -> Response:
+        vid = venue_id.strip().lower()
+        adapter_id = parse_adapter_id(vid)
+        adapter = reg.get(adapter_id)
+        if adapter is None:
+            raise HTTPException(status_code=404, detail="Exchange adapter not found")
+        new_label = body.label.strip()[:60]
+        scoped_store = store.for_account(vid, adapter_id)
+        async with sync_manager.credential_change(vid, body.expected_revision):
+            existing_c = vault.get_decrypted(vid)
+            has_archived = bool(adapter.has_venue_data(scoped_store))
+            if existing_c is None and not has_archived:
+                raise HTTPException(status_code=404, detail="Exchange account not found")
+            masked: dict[str, Any] | None = None
+            if existing_c is not None:
+                masked = vault.upsert(existing_c.model_copy(update={"label": new_label}))
+            raw_sc = store.venue_scope(vid)
+            raw_sc.set_kv("account_label", new_label)
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "venue_id": vid,
+                    "account_id": vid,
+                    "label": new_label,
+                    "credential": masked,
+                }
+            )
 
     @app.delete("/api/v1/exchanges/{venue_id}")
     async def delete_exchange(

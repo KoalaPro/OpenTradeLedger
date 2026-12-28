@@ -245,6 +245,7 @@ export interface DashboardWarningItem {
 export interface OpenPosition {
   venue_id: string
   venue_name: string
+  venue_name_zh?: string
   color_token: string
   symbol: string
   side: 'LONG' | 'SHORT'
@@ -302,6 +303,7 @@ export interface SpotHolding {
   spot_market?: SpotMarket
   venue_id: string
   venue_name: string
+  venue_name_zh?: string
   color_token: string
   asset: string
   qty: number

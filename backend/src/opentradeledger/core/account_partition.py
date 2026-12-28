@@ -394,11 +394,13 @@ def stamp_bundle_for_account(
     for sh in bundle.spot_holdings:
         sh["venue_id"] = acct_id
         sh["venue_name"] = disp_en
+        sh["venue_name_zh"] = disp_zh
         sh["color_token"] = meta.color_token
 
     for sw in bundle.spot_wallet_balances:
         sw["venue_id"] = acct_id
         sw["venue_name"] = disp_en
+        sw["venue_name_zh"] = disp_zh
         sw["color_token"] = meta.color_token
 
     for rs in bundle.reconcile_streams:

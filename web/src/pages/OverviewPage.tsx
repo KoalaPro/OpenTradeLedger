@@ -56,7 +56,7 @@ export const OverviewPage = memo(function OverviewPage({
       <ul className="mt-1 space-y-1">
         {affected.map(ex => (
           <li key={ex.venue_id}>
-            <strong>{ex.account_label || (locale === 'en' ? ex.display_name : ex.display_name_zh || ex.display_name)}</strong>
+            <strong>{locale === 'en' ? ex.display_name : ex.display_name_zh || ex.display_name}</strong>
             {' · '}<span className="sensitive">{cur.money(ex.net_principal_usd)}</span>
             <div>
               {ex.net_principal_basis === 'internal_transfer_estimate' && t('principal_internal_help')}
@@ -340,7 +340,10 @@ export const OverviewPage = memo(function OverviewPage({
             <ul className="space-y-3 mt-2">
               {(showAllLowLiquidity ? lowLiquidityRows : lowLiquidityRows.slice(0, 3)).map(row => (
                 <li key={`${row.venue_id}-${row.asset}-${row.spot_token_index ?? ''}`}>
-                  <div>{row.venue_name} · <span className="sensitive">{cur.money(row.market_value_usd ?? 0)}</span></div>
+                  <div>
+                    {locale === 'en' ? row.venue_name : row.venue_name_zh || row.venue_name} ·{' '}
+                    <span className="sensitive">{cur.money(row.market_value_usd ?? 0)}</span>
+                  </div>
                   <SpotMarketDetail asset={row.asset} market={row.spot_market!} />
                 </li>
               ))}

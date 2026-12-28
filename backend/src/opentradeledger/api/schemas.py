@@ -27,6 +27,11 @@ class ExchangeUpsertRequest(BaseModel):
     include_subaccounts: list[dict[str, str | bool]] = Field(default_factory=list)
 
 
+class ExchangeRenameRequest(BaseModel):
+    label: str = ""
+    expected_revision: str | None = None
+
+
 class DemoToggleRequest(BaseModel):
     enabled: bool
 
@@ -103,6 +108,7 @@ __all__ = [
     "AuthLoginRequest",
     "AuthSetupRequest",
     "DemoToggleRequest",
+    "ExchangeRenameRequest",
     "ExchangeUpsertRequest",
     "JournalUpdateRequest",
     "SyncRequest",

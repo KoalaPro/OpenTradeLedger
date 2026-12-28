@@ -400,6 +400,12 @@ export function VersionUpgradeCard({
         </button>
       </div>
 
+      <p className="m-0 text-[12px] text-[var(--fg-3)]">
+        {isZh
+          ? '开启后将在打开页面、切回标签页及常驻每 6 小时自动检测新版本，仅在左侧边栏提示。'
+          : 'When enabled, checks automatically on load, tab return, and every 6 hours, showing a sidebar badge.'}
+      </p>
+
       {/* Optional Collapsible NAS GUI / CLI Manual Upgrade Reference */}
       <div>
         <button

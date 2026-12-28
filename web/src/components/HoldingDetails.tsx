@@ -185,7 +185,14 @@ export function HoldingDetails({
         subtitle={
           selectedSpot ? (
             <span className="inline-flex items-center gap-2 flex-wrap">
-              <VenueBadge venueId={selectedSpot.venue_id} name={selectedSpot.venue_name} />
+              <VenueBadge
+                venueId={selectedSpot.venue_id}
+                name={
+                  locale === 'en'
+                    ? selectedSpot.venue_name
+                    : selectedSpot.venue_name_zh || selectedSpot.venue_name
+                }
+              />
               <span className="text-[12px] text-[var(--fg-3)]">
                 · {formatWalletType(selectedSpot.wallet_type, locale === 'en')}
               </span>

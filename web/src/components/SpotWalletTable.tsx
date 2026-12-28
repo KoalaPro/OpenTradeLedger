@@ -76,7 +76,12 @@ export function SpotWalletTable({ stocks, balances, spotTotal, selected }: {
                       {b.wallet_type === 'EARN_VALUE' ? '—' : <>{walletMark(b)}<span>{b.asset}</span></>}
                     </span>
                   </td>
-                  <td><VenueBadge venueId={b.venue_id} name={b.venue_name} /></td>
+                  <td>
+                    <VenueBadge
+                      venueId={b.venue_id}
+                      name={en ? b.venue_name : b.venue_name_zh || b.venue_name}
+                    />
+                  </td>
                   <td className="text-[var(--fg-2)]">
                     {formatWalletType(b.wallet_type, en)}
                     {(b.supplied ?? 0) > 0 && <div className="sensitive text-xs">{en ? 'Supplied' : '出借'} {number(b.supplied!)}</div>}

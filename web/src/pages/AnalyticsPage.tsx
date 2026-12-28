@@ -356,7 +356,13 @@ export const AnalyticsPage = memo(function AnalyticsPage({
                   <tr
                     key={`${row.venue_id}-${row.symbol}`}
                     className={onInspectSymbol ? 'clickable' : undefined}
-                    onClick={() => onInspectSymbol?.(row.venue_id, row.symbol, row.venue_name)}
+                    onClick={() =>
+                      onInspectSymbol?.(
+                        row.venue_id,
+                        row.symbol,
+                        locale === 'en' ? row.venue_name : row.venue_name_zh || row.venue_name,
+                      )
+                    }
                   >
                     <td className="whitespace-nowrap">
                       <SymbolAction

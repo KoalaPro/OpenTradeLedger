@@ -39,7 +39,7 @@ export function PreferencesAndGoalSection({
   }, [settings.goal_label, settings.goal_target_usd])
 
   return (
-    <section className="xl:col-span-5 py-6 px-5 xl:pl-8 xl:pr-5 border-t xl:border-t-0 border-[var(--border)] space-y-3.5">
+    <section className="py-6 space-y-3.5">
       <h2 className="t-h2">{t('set_pref_title')}</h2>
 
       {/* Language */}

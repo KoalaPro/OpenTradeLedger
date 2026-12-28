@@ -7,7 +7,7 @@ import type { SettingsPage } from '../pages/SettingsPage'
 import type { ComponentProps } from 'react'
 
 type ExchangeActions = Pick<ComponentProps<typeof SettingsPage>,
-  'onUpsertExchange' | 'onDeleteExchange' | 'onImportChanged' | 'onTestExchange' | 'onToggleDemo'
+  'onUpsertExchange' | 'onRenameExchange' | 'onDeleteExchange' | 'onImportChanged' | 'onTestExchange' | 'onToggleDemo'
 >
 
 export function exchangeActions({
@@ -64,6 +64,10 @@ export function exchangeActions({
       if (syncRes.failed_subaccounts && syncRes.failed_subaccounts.length > 0) {
         return { failedSubaccounts: syncRes.failed_subaccounts }
       }
+    },
+    onRenameExchange: async (vid, label, expectedRevision) => {
+      await api.renameExchange(vid, label, expectedRevision)
+      await loadAll()
     },
     onDeleteExchange: async (vid, keepData = false, expectedRevision) => {
       await api.deleteExchange(vid, keepData, expectedRevision)

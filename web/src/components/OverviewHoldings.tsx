@@ -108,7 +108,13 @@ export const OverviewHoldings = memo(function OverviewHoldings({
                     <tr
                       key={`fut-${pos.venue_id}-${pos.symbol}-${pos.side}`}
                       className={onInspectSymbol ? 'clickable' : undefined}
-                      onClick={() => onInspectSymbol?.(pos.venue_id, pos.symbol, pos.venue_name)}
+                      onClick={() =>
+                        onInspectSymbol?.(
+                          pos.venue_id,
+                          pos.symbol,
+                          locale === 'en' ? pos.venue_name : pos.venue_name_zh || pos.venue_name,
+                        )
+                      }
                     >
                       <td className="whitespace-nowrap">
                         <SymbolAction
@@ -120,7 +126,10 @@ export const OverviewHoldings = memo(function OverviewHoldings({
                         </SymbolAction>
                       </td>
                       <td>
-                        <VenueBadge venueId={pos.venue_id} name={pos.venue_name} />
+                        <VenueBadge
+                          venueId={pos.venue_id}
+                          name={locale === 'en' ? pos.venue_name : pos.venue_name_zh || pos.venue_name}
+                        />
                       </td>
                       <td className="whitespace-nowrap">
                         <span className={`font-semibold ${pos.side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
@@ -153,7 +162,10 @@ export const OverviewHoldings = memo(function OverviewHoldings({
                         </button>
                       </td>
                       <td>
-                        <VenueBadge venueId={h.venue_id} name={h.venue_name} />
+                        <VenueBadge
+                          venueId={h.venue_id}
+                          name={locale === 'en' ? h.venue_name : h.venue_name_zh || h.venue_name}
+                        />
                       </td>
                       <td className="whitespace-nowrap text-[var(--fg-2)]">
                         {locale === 'en' ? h.channel : h.channel_zh}{h.position_source === 'reconstructed' && (locale === 'en' ? ' · Estimated' : ' · 推算持仓')}
@@ -186,7 +198,10 @@ export const OverviewHoldings = memo(function OverviewHoldings({
                           </button>
                         </td>
                         <td>
-                          <VenueBadge venueId={sp.venue_id} name={sp.venue_name} />
+                          <VenueBadge
+                            venueId={sp.venue_id}
+                            name={locale === 'en' ? sp.venue_name : sp.venue_name_zh || sp.venue_name}
+                          />
                         </td>
                         <td className="whitespace-nowrap text-[var(--fg-2)]">
                           {locale === 'en' ? 'Spot' : '现货'}

@@ -255,6 +255,20 @@ export const api = {
       body: JSON.stringify(body),
     })
   },
+  renameExchange(
+    venueId: string,
+    label: string,
+    expectedRevision?: string,
+  ): Promise<{ ok: boolean; account_id?: string; label: string }> {
+    return req(`/api/v1/exchanges/${encodeURIComponent(venueId)}/label`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+      }),
+    })
+  },
   deleteExchange(
     venueId: string,
     keepData = false,

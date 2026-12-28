@@ -268,6 +268,13 @@ export default function App() {
     })
   }, [authStatus, authChecked, isAuthLocked, accounts, sync, watching, gateSettingsVisible, bootstrapLoading, dashboardLoading, loadAll, loadDashboardOnly])
 
+  const versionCheckedSecRef = useRef<number>(0)
+  useEffect(() => {
+    if (versionStatus?.checked_sec) {
+      versionCheckedSecRef.current = versionStatus.checked_sec
+    }
+  }, [versionStatus?.checked_sec])
+
   useEffect(() => {
     if (!authChecked || isAuthLocked) return
     api
@@ -279,6 +286,29 @@ export default function App() {
       .then(res => setVersionStatus(res))
       .catch(() => {})
   }, [authChecked, isAuthLocked])
+
+  useEffect(() => {
+    if (!authChecked || isAuthLocked || settings.update_check_enabled === false) return
+    const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+    const recheckIfDue = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      const nowSec = Math.floor(Date.now() / 1000)
+      if (nowSec - versionCheckedSecRef.current < 6 * 60 * 60) return
+      api
+        .getVersionCheck(false)
+        .then(res => setVersionStatus(res))
+        .catch(() => {})
+    }
+    const timer = window.setInterval(recheckIfDue, CHECK_INTERVAL_MS)
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') recheckIfDue()
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [authChecked, isAuthLocked, settings.update_check_enabled])
 
   const handleCheckVersion = useCallback(
     async (force = true): Promise<VersionCheckPayload | null> => {
