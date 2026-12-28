@@ -1800,3 +1800,116 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   width: var(--family-indent);
   border-top-width: 2px;
 }
+
+/* Hopeful Dawn-Shimmer Custom Equity Goal Progress Bar */
+@keyframes otlGoalShimmer {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+  }
+  58%, 100% {
+    transform: translate3d(240%, 0, 0);
+  }
+}
+
+@keyframes otlGoalPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    opacity: 0.95;
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent);
+    opacity: 1;
+  }
+}
+
+.otl-goal-track {
+  position: relative;
+  height: 7px;
+  width: 100%;
+  border-radius: 9999px;
+  background: var(--track);
+  overflow: visible;
+}
+
+.otl-goal-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 7px;
+  transform: translate(-50%, -50%);
+  background: var(--bg);
+  opacity: 0.65;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.otl-goal-tick.is-passed {
+  opacity: 0.35;
+}
+
+.otl-goal-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 82%, transparent) 0%,
+    var(--accent) 68%,
+    color-mix(in srgb, var(--accent) 72%, #ffffff) 100%
+  );
+  transition: width 920ms var(--ease-out-quart);
+  overflow: visible;
+}
+
+.otl-goal-fill.is-reached {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ok) 84%, transparent) 0%,
+    var(--ok) 70%,
+    color-mix(in srgb, var(--ok) 74%, #ffffff) 100%
+  );
+}
+
+.otl-goal-shimmer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.otl-goal-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 85%
+  );
+  animation: otlGoalShimmer 3.6s var(--ease-out-quart) infinite;
+}
+
+.otl-goal-tip {
+  position: absolute;
+  right: -1px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  transform: translateY(-50%);
+  background: color-mix(in srgb, var(--accent) 55%, #ffffff);
+  border: 1.5px solid var(--bg);
+  animation: otlGoalPulse 2.4s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otl-goal-shimmer::after,
+  .otl-goal-tip {
+    animation: none !important;
+  }
+}

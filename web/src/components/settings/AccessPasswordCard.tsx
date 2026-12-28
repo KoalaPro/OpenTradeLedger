@@ -6,6 +6,7 @@ import type { AuthStatusPayload } from '../../lib/types'
 
 interface AccessPasswordCardProps {
   authStatus?: AuthStatusPayload
+  compact?: boolean
   onAuthChanged?: (next: AuthStatusPayload, receipt: string) => void
   onLockNow?: () => Promise<void>
   flashOk: (msg: string, ms?: number) => void
@@ -14,6 +15,7 @@ interface AccessPasswordCardProps {
 
 export function AccessPasswordCard({
   authStatus,
+  compact = false,
   onAuthChanged,
   onLockNow,
   flashOk,
@@ -82,9 +84,9 @@ export function AccessPasswordCard({
   }
 
   return (
-    <div data-testid="security-password-card" className="py-6 space-y-3">
+    <div data-testid="security-password-card" className={compact ? 'space-y-3' : 'py-6 space-y-3'}>
       <div className="flex items-baseline justify-between gap-2">
-        <h3 className="t-h2">
+        <h3 className={compact ? 'text-[13px] font-semibold text-[var(--fg)] m-0' : 't-h2'}>
           {isZh ? '安全与本地访问密码' : 'Security & Local Access Password'}
         </h3>
         <span

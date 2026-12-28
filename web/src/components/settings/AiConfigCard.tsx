@@ -6,6 +6,7 @@ import type { UserSettings } from '../../lib/types'
 
 interface AiConfigCardProps {
   settings: UserSettings
+  hideHeading?: boolean
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void | boolean>
   flashOk: (msg: string, ms?: number) => void
   setErrorMsg: (msg: string) => void
@@ -13,6 +14,7 @@ interface AiConfigCardProps {
 
 export function AiConfigCard({
   settings,
+  hideHeading = false,
   onUpdateSettings,
   flashOk,
   setErrorMsg,
@@ -31,11 +33,13 @@ export function AiConfigCard({
   }, [settings.ai_base_url, settings.ai_model])
 
   return (
-    <div className="py-6 space-y-3">
-      <div>
-        <h3 className="t-h2">{t('set_ai_title')}</h3>
-        <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('set_ai_sub')}</p>
-      </div>
+    <div className={hideHeading ? 'space-y-3' : 'py-6 space-y-3'}>
+      {!hideHeading && (
+        <div>
+          <h3 className="t-h2">{t('set_ai_title')}</h3>
+          <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('set_ai_sub')}</p>
+        </div>
+      )}
       <input
         type="text"
         value={aiUrl}

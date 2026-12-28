@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import { EquityChart } from './EquityChart'
+import { GoalProgressBar } from './GoalProgressBar'
 import { VenueBadge } from './VenueBadge'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
@@ -57,22 +58,30 @@ export const OverviewAllocation = memo(function OverviewAllocation({
       {data.goal && data.goal.enabled && (
         <div
           onClick={() => onNavigate('analytics')}
-          className="py-3 px-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px] cursor-pointer hover:bg-[var(--surface-hover)]"
+          className="py-3.5 px-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-[12.5px] cursor-pointer hover:bg-[var(--surface-hover)] transition-colors"
         >
-          <div className="flex items-baseline gap-2.5">
+          <div className="flex flex-wrap items-baseline gap-2.5">
             <span className="font-semibold text-[var(--fg)]">{data.goal.label || t('an_goal_default')}</span>
             <span className="text-[var(--fg-2)] sensitive">
               {cur.plainMoney(data.goal.current_equity_usd)} / {cur.money(data.goal.target_usd)} (
               {((Math.round((Number(data.goal.progress_pct) + Number.EPSILON) * 10) / 10)).toFixed(1)}%)
             </span>
+            {data.goal.is_reached ? (
+              <span className="text-[11.5px] font-semibold text-[var(--ok)]">
+                {locale === 'en' ? '· Goal Reached' : '· 已达成目标'}
+              </span>
+            ) : (
+              <span className="text-[11.5px] text-[var(--fg-3)] hidden md:inline">
+                · {t('an_goal_remaining')}{' '}
+                <span className="text-[var(--fg-2)] sensitive">{cur.money(data.goal.remaining_usd)}</span>
+              </span>
+            )}
           </div>
-          <div className="w-full sm:w-56 h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
-            <div
-              className="otl-bar-fill h-full rounded-full"
-              style={{
-                width: `${barsReady ? Math.min(100, Math.max(0, data.goal.progress_pct)) : 0}%`,
-                background: 'var(--accent)',
-              }}
+          <div className="w-full sm:w-64">
+            <GoalProgressBar
+              progressPct={data.goal.progress_pct}
+              ready={barsReady}
+              reached={data.goal.is_reached}
             />
           </div>
         </div>

@@ -74,6 +74,36 @@ class LedgerStore:
         for suffix in ("", "-wal", "-shm"):
             _chmod_private(Path(f"{self.db_path}{suffix}"))
 
+    def state_revision(self) -> tuple[Any, ...]:
+        """Fast byte-header + stat fingerprint of SQLite main DB & WAL for zero-stale read caching."""
+        db_sig: tuple[int, int, int, bytes] = (0, 0, 0, b"")
+        wal_sig: tuple[int, int, int, bytes, bytes] = (0, 0, 0, b"", b"")
+        try:
+            st = self.db_path.stat()
+            change_hdr = b""
+            if st.st_size >= 40:
+                with self.db_path.open("rb") as fh:
+                    fh.seek(24)
+                    change_hdr = fh.read(16)
+            db_sig = (st.st_ino, st.st_size, st.st_mtime_ns, change_hdr)
+        except OSError:
+            pass
+        wal_path = Path(f"{self.db_path}-wal")
+        try:
+            wst = wal_path.stat()
+            head = b""
+            tail = b""
+            if wst.st_size >= 32:
+                with wal_path.open("rb") as fh:
+                    head = fh.read(32)
+                    if wst.st_size >= 64:
+                        fh.seek(max(32, wst.st_size - 32))
+                        tail = fh.read(32)
+            wal_sig = (wst.st_ino, wst.st_size, wst.st_mtime_ns, head, tail)
+        except OSError:
+            pass
+        return (db_sig, wal_sig)
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row

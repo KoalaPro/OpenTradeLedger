@@ -68,26 +68,43 @@ export function BarkNotificationRules({ policy, standalone = false, onSave, onSa
           {invalid && <span role="alert">{zh ? '请填写两个不同的时间' : 'Choose two different times'}</span>}
         </div>}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {options.map(([kind, cn, en]) => (
-            <label key={kind} className="flex items-center gap-2 text-[13px]">
-              <input type="checkbox" checked={draft.kinds.includes(kind)} onChange={() => toggleKind(kind)} />
-              {zh ? cn : en}
-            </label>
-          ))}
+          {options.map(([kind, cn, en]) => {
+            const active = draft.kinds.includes(kind)
+            return (
+              <label
+                key={kind}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-md border text-[12.5px] cursor-pointer transition-colors ${
+                  active
+                    ? 'border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--fg)]'
+                    : 'border-[var(--border)] bg-transparent text-[var(--fg-2)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={() => toggleKind(kind)}
+                  className="accent-[var(--accent)] shrink-0"
+                />
+                <span className="leading-snug">{zh ? cn : en}</span>
+              </label>
+            )
+          })}
         </div>
-        <p className="m-0 text-[12px] text-[var(--fg-3)]">{zh
-          ? '只推送勾选的类型。时段外的自动提醒会跳过，早上不会集中补发。手动测试可随时发送。'
-          : 'Only selected alerts are sent. Alerts skipped outside the window are not queued. Manual tests work at any time.'}</p>
-        <button type="button" disabled={invalid || saving} className="otl-btn otl-btn-primary" onClick={async () => {
-          setSaving(true)
-          try {
-            if (await onSave(draft) !== false) onSaved()
-          } catch (err) {
-            onError(err instanceof Error ? err.message : (zh ? '保存失败' : 'Save failed'))
-          } finally {
-            setSaving(false)
-          }
-        }}>{zh ? '保存通知规则' : 'Save notification rules'}</button>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <p className="m-0 text-[12px] text-[var(--fg-3)] flex-1 min-w-[200px]">{zh
+            ? '只推送勾选的类型。时段外的自动提醒会跳过，早上不会集中补发。手动测试可随时发送。'
+            : 'Only selected alerts are sent. Alerts skipped outside the window are not queued. Manual tests work at any time.'}</p>
+          <button type="button" disabled={invalid || saving} className="otl-btn otl-btn-primary shrink-0" onClick={async () => {
+            setSaving(true)
+            try {
+              if (await onSave(draft) !== false) onSaved()
+            } catch (err) {
+              onError(err instanceof Error ? err.message : (zh ? '保存失败' : 'Save failed'))
+            } finally {
+              setSaving(false)
+            }
+          }}>{zh ? '保存通知规则' : 'Save notification rules'}</button>
+        </div>
       </fieldset>
     </div>
   )

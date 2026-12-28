@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { EquityChart } from '../components/EquityChart'
+import { GoalProgressBar } from '../components/GoalProgressBar'
 import { InstrumentMark } from '../components/InstrumentMark'
 import { KpiCard } from '../components/KpiCard'
 import { MonthlyCalendar } from '../components/MonthlyCalendar'
@@ -215,16 +216,14 @@ export const AnalyticsPage = memo(function AnalyticsPage({
               </span>
             </div>
 
-            <div className="flex items-center gap-4 flex-1 max-w-[380px] min-w-[220px]">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--track)] overflow-hidden">
-                <div
-                  className="otl-bar-fill h-full rounded-full"
-                  style={{
-                    width: `${barReady ? Math.min(100, Math.max(0, data.goal.progress_pct)) : 0}%`,
-                    background: 'var(--accent)',
-                  }}
-                />
-              </div>
+            <div className="flex items-center gap-4 flex-1 max-w-[420px] min-w-[230px]">
+              <GoalProgressBar
+                progressPct={data.goal.progress_pct}
+                ready={barReady}
+                reached={data.goal.is_reached}
+                showMilestones
+                className="flex-1"
+              />
               {onUpdateSettings && (
                 <button
                   type="button"

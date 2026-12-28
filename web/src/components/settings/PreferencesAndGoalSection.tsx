@@ -8,6 +8,7 @@ import type { CurrencyCode, Locale, Polarity, Theme, UserSettings } from '../../
 interface PreferencesAndGoalSectionProps {
   settings: UserSettings
   demoMode: boolean
+  hideHeading?: boolean
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<boolean>
   onToggleDemo: (enabled: boolean) => Promise<void>
   onClearStatus: () => void
@@ -18,6 +19,7 @@ interface PreferencesAndGoalSectionProps {
 export function PreferencesAndGoalSection({
   settings,
   demoMode,
+  hideHeading = false,
   onUpdateSettings,
   onToggleDemo,
   onClearStatus,
@@ -39,8 +41,8 @@ export function PreferencesAndGoalSection({
   }, [settings.goal_label, settings.goal_target_usd])
 
   return (
-    <section className="py-6 space-y-3.5">
-      <h2 className="t-h2">{t('set_pref_title')}</h2>
+    <section className={hideHeading ? 'space-y-3.5' : 'py-6 space-y-3.5'}>
+      {!hideHeading && <h2 className="t-h2">{t('set_pref_title')}</h2>}
 
       {/* Language */}
       <div className="flex items-center justify-between gap-2 text-[13px]">

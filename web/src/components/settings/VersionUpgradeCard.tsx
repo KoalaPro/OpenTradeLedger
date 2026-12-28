@@ -8,6 +8,7 @@ import { AnimatedCollapse } from '../AnimatedCollapse'
 interface VersionUpgradeCardProps {
   settings: UserSettings
   versionStatus?: VersionCheckPayload | null
+  compact?: boolean
   onCheckVersion?: (force?: boolean) => Promise<VersionCheckPayload | null>
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void | boolean>
   flashOk: (msg: string, ms?: number) => void
@@ -17,6 +18,7 @@ interface VersionUpgradeCardProps {
 export function VersionUpgradeCard({
   settings,
   versionStatus,
+  compact = false,
   onCheckVersion,
   onUpdateSettings,
   flashOk,
@@ -134,11 +136,11 @@ export function VersionUpgradeCard({
   }
 
   return (
-    <div data-testid="version-update-card" className="py-6 space-y-3">
+    <div data-testid="version-update-card" className={compact ? 'space-y-3' : 'py-6 space-y-3'}>
       <div className="flex items-baseline justify-between gap-2">
         <div className="flex items-baseline gap-2 min-w-0">
-          <h3 className="t-h2 truncate">
-            {isZh ? '版本与更新' : 'Version & Updates'}
+          <h3 className={compact ? 'text-[13px] font-semibold text-[var(--fg)] m-0 truncate' : 't-h2 truncate'}>
+            {compact ? (isZh ? '当前版本' : 'Current Version') : isZh ? '版本与更新' : 'Version & Updates'}
           </h3>
           <span className="font-mono text-[12px] text-[var(--fg-2)]">
             {versionStatus?.current_version ? `v${versionStatus.current_version}` : '—'}

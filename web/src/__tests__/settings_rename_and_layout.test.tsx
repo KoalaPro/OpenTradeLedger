@@ -251,6 +251,22 @@ describe('Settings Plan B layout, account rename, and periodic version check', (
     fireEvent.click(toggleBtn)
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
     expect(panel.className).toContain('is-open')
+
+    // Clicking a lower section highlights it; scrolling back to top restores Exchanges as active
+    const secNav = screen.getByTestId('settings-nav-sec-security')
+    const exNav = screen.getByTestId('settings-nav-sec-exchanges')
+    fireEvent.click(secNav)
+    expect(secNav.getAttribute('aria-current')).toBe('location')
+
+    // Fast-forward past click scroll-lock and scroll back to top
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      cb(0)
+      return 1
+    })
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    fireEvent.scroll(window)
+    expect(exNav.getAttribute('aria-current')).toBe('location')
   })
 
   it('renames Gate #1 via modal and updates account display names across overview page', async () => {

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import copy
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from decimal import Decimal
 from typing import Any
 
@@ -83,6 +85,9 @@ class LedgerService:
         self.demo_mode = bool(saved_demo) if isinstance(saved_demo, bool) else default_demo_mode
         self.syncing = False
         self.last_sync_ms = 0
+        self._dash_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+        self._dash_cache_lock = threading.Lock()
+        self._dash_cache_max = 16
 
     def set_demo_mode(self, enabled: bool) -> None:
         self.demo_mode = bool(enabled)
@@ -124,8 +129,38 @@ class LedgerService:
         symbol_filter: str = "ALL",
         force_demo: bool | None = None,
     ) -> dict[str, Any]:
-        prefs = self.get_preferences()
         use_demo = force_demo if force_demo is not None else self.is_demo_active()
+        if not use_demo:
+            rk_norm = (range_key or "all").strip().lower()
+            vf_norm = (venue_filter or "ALL").strip().lower()
+            sf_norm = (symbol_filter or "ALL").strip().upper()
+            now_s = time.time()
+            time_bucket = int(now_s // 60) if rk_norm in ("7d", "30d") else fmt_bj(now_s, "%Y-%m-%d")
+            adapter_sig = tuple(
+                (a.meta.venue_id, tuple((k, id(v)) for k, v in vars(a).items()))
+                for a in self.registry.iter_adapters()
+            )
+            cache_key = (
+                self.store.state_revision(),
+                self.vault.accounts_revision(),
+                adapter_sig,
+                bool(self.demo_mode),
+                bool(self.syncing),
+                int(self.last_sync_ms),
+                rk_norm,
+                vf_norm,
+                sf_norm,
+                time_bucket,
+            )
+            with self._dash_cache_lock:
+                cached = self._dash_cache.get(cache_key)
+                if cached is not None:
+                    self._dash_cache.move_to_end(cache_key)
+                    return copy.deepcopy(cached)
+        else:
+            cache_key = None
+
+        prefs = self.get_preferences()
         journals = self.store.load_journals(demo_mode=use_demo)
         latest_ai = self.store.load_latest_ai_review(range_key, demo_mode=use_demo)
         if latest_ai is not None:
@@ -152,6 +187,12 @@ class LedgerService:
                 latest_ai_review=latest_ai,
             )
         live_payload["explicit_demo_mode"] = bool(self.demo_mode)
+        if cache_key is not None:
+            with self._dash_cache_lock:
+                self._dash_cache[cache_key] = copy.deepcopy(live_payload)
+                self._dash_cache.move_to_end(cache_key)
+                while len(self._dash_cache) > self._dash_cache_max:
+                    self._dash_cache.popitem(last=False)
         return live_payload
 
     def _build_live_dashboard(
