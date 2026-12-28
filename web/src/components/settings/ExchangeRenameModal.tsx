@@ -103,7 +103,7 @@ export function ExchangeRenameModal({
         target ? (
           <span className="inline-flex items-center gap-2">
             <VenueBadge venueId={target.adapter.venue_id} name={adName} />
-            <span>{isZh ? '修改账户名称' : 'Rename Account'}</span>
+            <span>{isZh ? '重命名账户' : 'Rename Account'}</span>
           </span>
         ) : (
           ''
@@ -180,7 +180,7 @@ export function ExchangeRenameModal({
                 ? '保存中…'
                 : 'Saving…'
               : isZh
-                ? '保存名称'
+                ? '确认重命名'
                 : 'Save Name'}
           </button>
         </div>

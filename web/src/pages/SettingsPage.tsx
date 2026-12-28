@@ -338,10 +338,10 @@ export function SettingsPage({
               type="button"
               data-testid={`rename-adapter-${aid}`}
               onClick={() => openRenameForm(ad, acct, acctDisplayLabel)}
-              title={isZh ? '仅修改账户名称，无需重填 API 密钥' : 'Rename account without re-entering credentials'}
+              title={isZh ? '仅重命名账户，无需重填 API 密钥' : 'Rename account without re-entering credentials'}
               className="otl-btn"
             >
-              {isZh ? '改名' : 'Rename'}
+              {isZh ? '重命名' : 'Rename'}
             </button>
           )}
 
@@ -414,7 +414,7 @@ export function SettingsPage({
               onClick={() => openRenameForm(ad, acct, acctDisplayLabel)}
               className="otl-btn"
             >
-              {isZh ? '改名' : 'Rename'}
+              {isZh ? '重命名' : 'Rename'}
             </button>
           )}
           <button
@@ -654,78 +654,69 @@ export function SettingsPage({
         renderError={renderMaskedErrorText}
       />
 
-      {/* Plan B: Balanced Full-Height 7:5 Two-Column Settings Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x divide-[var(--border)]">
-        {/* Left 7 Columns: Exchange Connections + Notifications & Proxy */}
-        <div className="lg:col-span-7 px-5 lg:pl-5 lg:pr-8 divide-y divide-[var(--border)]">
-          <section className="py-6">
-            <div className="pb-4 border-b border-[var(--border)] flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h2 className="t-h2">{t('set_ex_title')}</h2>
-                <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('set_ex_sub')}</p>
-              </div>
-              {adapterRows.length > 0 && (
-                <span className="text-[12px] text-[var(--fg-3)] shrink-0">
-                  {isZh
-                    ? `已连接 ${connectedAdapterCount} / 支持 ${adapterRows.length} 家`
-                    : `${connectedAdapterCount} / ${adapterRows.length} connected`}
-                </span>
-              )}
+      {/* Top Balanced 7:5 Split: Exchange Connections (Left) × Preferences, Version, Security, AI (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x divide-[var(--border)] border-b border-[var(--border)]">
+        {/* Left 7 Columns: Exchange Connections */}
+        <section className="lg:col-span-7 py-6 px-5 lg:pl-5 lg:pr-8">
+          <div className="pb-4 border-b border-[var(--border)] flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2 className="t-h2">{t('set_ex_title')}</h2>
+              <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">{t('set_ex_sub')}</p>
             </div>
-
-            {activeAdapterRows.length > 0 && (
-              <div className="divide-y divide-[var(--border)]">
-                {activeAdapterRows.map(renderAdapterRow)}
-              </div>
+            {adapterRows.length > 0 && (
+              <span className="text-[12px] text-[var(--fg-3)] shrink-0">
+                {isZh
+                  ? `已连接 ${connectedAdapterCount} / 支持 ${adapterRows.length} 家`
+                  : `${connectedAdapterCount} / ${adapterRows.length} connected`}
+              </span>
             )}
+          </div>
 
-            {inactiveAdapterRows.length > 0 && (
-              <div className={activeAdapterRows.length > 0 ? 'pt-3.5 border-t border-[var(--border)]' : ''}>
-                {activeAdapterRows.length > 0 && (
-                  <button
-                    type="button"
-                    data-no-press="true"
-                    data-testid="toggle-unconfigured-adapters-btn"
-                    aria-expanded={otherAdaptersExpanded}
-                    onClick={() => setShowOtherAdapters(v => !v)}
-                    className="w-full py-2 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--fg-2)] cursor-pointer text-left"
-                  >
-                    <span className="truncate">
-                      {isZh
-                        ? `其他支持接入的交易所（${inactiveAdapterRows.length} 家：${inactivePreviewNames}${inactiveAdapterRows.length > 4 ? ' …' : ''}）`
-                        : `Other supported exchanges (${inactiveAdapterRows.length}: ${inactivePreviewNames}${inactiveAdapterRows.length > 4 ? ' …' : ''})`}
-                    </span>
-                    <span className="inline-flex items-center gap-1 shrink-0 text-[var(--fg-3)]">
-                      <span>{otherAdaptersExpanded ? (isZh ? '收起' : 'Collapse') : (isZh ? '展开添加' : 'Expand')}</span>
-                      <ChevronDown
-                        size={13}
-                        className={`transition-transform duration-150 ${otherAdaptersExpanded ? 'rotate-180' : ''}`}
-                      />
-                    </span>
-                  </button>
-                )}
+          {activeAdapterRows.length > 0 && (
+            <div className="divide-y divide-[var(--border)]">
+              {activeAdapterRows.map(renderAdapterRow)}
+            </div>
+          )}
 
-                <div
-                  data-testid="unconfigured-adapters-panel"
-                  className={`otl-collapse-grid ${otherAdaptersExpanded ? 'is-open' : ''}`}
+          {inactiveAdapterRows.length > 0 && (
+            <div className={activeAdapterRows.length > 0 ? 'pt-3.5 border-t border-[var(--border)]' : ''}>
+              {activeAdapterRows.length > 0 && (
+                <button
+                  type="button"
+                  data-no-press="true"
+                  data-testid="toggle-unconfigured-adapters-btn"
+                  aria-expanded={otherAdaptersExpanded}
+                  onClick={() => setShowOtherAdapters(v => !v)}
+                  className="w-full py-2 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--fg-2)] cursor-pointer text-left"
                 >
-                  <div className="otl-collapse-inner">
-                    <div className={`divide-y divide-[var(--border)] ${activeAdapterRows.length > 0 ? 'pt-1' : ''}`}>
-                      {inactiveAdapterRows.map(renderAdapterRow)}
-                    </div>
+                  <span className="truncate">
+                    {isZh
+                      ? `其他支持接入的交易所（${inactiveAdapterRows.length} 家：${inactivePreviewNames}${inactiveAdapterRows.length > 4 ? ' …' : ''}）`
+                      : `Other supported exchanges (${inactiveAdapterRows.length}: ${inactivePreviewNames}${inactiveAdapterRows.length > 4 ? ' …' : ''})`}
+                  </span>
+                  <span className="inline-flex items-center gap-1 shrink-0 text-[var(--fg-3)]">
+                    <span>{otherAdaptersExpanded ? (isZh ? '收起' : 'Collapse') : (isZh ? '展开添加' : 'Expand')}</span>
+                    <ChevronDown
+                      size={13}
+                      className={`transition-transform duration-150 ${otherAdaptersExpanded ? 'rotate-180' : ''}`}
+                    />
+                  </span>
+                </button>
+              )}
+
+              <div
+                data-testid="unconfigured-adapters-panel"
+                className={`otl-collapse-grid ${otherAdaptersExpanded ? 'is-open' : ''}`}
+              >
+                <div className="otl-collapse-inner">
+                  <div className={`divide-y divide-[var(--border)] ${activeAdapterRows.length > 0 ? 'pt-1' : ''}`}>
+                    {inactiveAdapterRows.map(renderAdapterRow)}
                   </div>
                 </div>
               </div>
-            )}
-          </section>
-
-          <BarkNotifyCard
-            settings={settings}
-            onUpdateSettings={onUpdateSettings}
-            flashOk={flashOk}
-            setErrorMsg={setErrorMsg}
-          />
-        </div>
+            </div>
+          )}
+        </section>
 
         {/* Right 5 Columns: Preferences + Version Updates + Security + AI */}
         <div className="lg:col-span-5 px-5 lg:pl-8 lg:pr-5 border-t lg:border-t-0 border-[var(--border)] divide-y divide-[var(--border)]">
@@ -766,6 +757,15 @@ export function SettingsPage({
           />
         </div>
       </div>
+
+      {/* Bottom Aligned 7:5 Split: Bark Config & Proxy (Left) × Bark Notification Hours & Types (Right) */}
+      <BarkNotifyCard
+        layout="split-7-5"
+        settings={settings}
+        onUpdateSettings={onUpdateSettings}
+        flashOk={flashOk}
+        setErrorMsg={setErrorMsg}
+      />
 
       <ExchangeConnectModal
         session={connectSession}

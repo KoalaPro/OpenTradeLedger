@@ -14,12 +14,13 @@ const options: [BarkAlertKind, string, string][] = [
 
 interface Props {
   policy?: BarkNotificationPolicy
+  standalone?: boolean
   onSave: (value: BarkNotificationPolicy) => Promise<void | boolean>
   onSaved: () => void
   onError: (message: string) => void
 }
 
-export function BarkNotificationRules({ policy, onSave, onSaved, onError }: Props) {
+export function BarkNotificationRules({ policy, standalone = false, onSave, onSaved, onError }: Props) {
   const zh = useI18n().locale === 'zh-CN'
   const [draft, setDraft] = useState<BarkNotificationPolicy>(policy ?? {
     limit_hours: false, start: '08:00', end: '22:00', kinds: options.map(([kind]) => kind),
@@ -30,10 +31,21 @@ export function BarkNotificationRules({ policy, onSave, onSaved, onError }: Prop
     ...prev, kinds: prev.kinds.includes(kind) ? prev.kinds.filter(k => k !== kind) : [...prev.kinds, kind],
   }))
   return (
-    <div className="border-t border-[var(--border)] pt-4 space-y-3">
-      <div className="text-[13px] font-semibold text-[var(--fg)]">
-        {zh ? 'Bark 通知时段与类型' : 'Bark notification hours & types'}
-      </div>
+    <div className={standalone ? 'space-y-3' : 'border-t border-[var(--border)] pt-4 space-y-3'}>
+      {standalone ? (
+        <div>
+          <h3 className="t-h2">{zh ? 'Bark 通知时段与类型' : 'Bark Notification Hours & Types'}</h3>
+          <p className="m-0 text-[12px] text-[var(--fg-3)] mt-0.5">
+            {zh
+              ? '按北京时间控制静默时段并勾选需要推送的事件类型。'
+              : 'Control quiet hours (UTC+8) and choose which alert types are pushed.'}
+          </p>
+        </div>
+      ) : (
+        <div className="text-[13px] font-semibold text-[var(--fg)]">
+          {zh ? 'Bark 通知时段与类型' : 'Bark notification hours & types'}
+        </div>
+      )}
       <fieldset disabled={saving} className="border-0 p-0 m-0 min-w-0 space-y-3">
         <legend className="sr-only">
           {zh ? 'Bark 通知时段与类型' : 'Bark notification hours & types'}
