@@ -72,3 +72,77 @@ def test_dashboard_omits_transfer_candidates_and_api_has_no_confirmation_route(t
     assert not any("rebate-transfers" in getattr(route, "path", "") for route in app.routes)
     with TestClient(app) as client:
         assert client.put("/api/v1/easicoin/easicoin/rebate-transfers/example?confirmed=true").status_code in {404, 405}
+
+
+def test_fresh_closed_trade_does_not_dilute_observed_rebate_rate_with_residual_funding():
+    from opentradeledger.adapters.easicoin.reconciliation import (
+        EC_PENDING_REBATE_WINDOW_SEC,
+        _reconcile_easicoin_rebates_and_principal,
+    )
+
+    def make_rec(key: str, open_s: int, close_s: int, fee: Decimal, closed_pnl: Decimal):
+        half = fee / Decimal("2")
+        return {
+            "record_key": key,
+            "open_time_sec": open_s,
+            "close_time_sec": close_s,
+            "close_time_ms": close_s * 1000,
+            "gate_book_pnl_usd": float(closed_pnl),
+            "total_fee_usd": float(fee),
+            "_raw_closed_pnl": closed_pnl,
+            "_raw_total_fee": fee,
+            "_raw_entry_fee": half,
+            "_raw_exit_fee": fee - half,
+            "_raw_entry_maker_fee": Decimal("0"),
+            "_raw_exit_maker_fee": Decimal("0"),
+            "entry_leg": {"gross_fee_usd": float(half), "maker_fee_usd": 0.0},
+            "exit_leg": {"gross_fee_usd": float(fee - half), "maker_fee_usd": 0.0},
+        }
+
+    t_old = 1795000000
+    t_tx = 1795193043
+    t_new = 1798528898
+    now_fresh = float(t_new + 3600)
+    transfers = [
+        {"time": 1791294587000, "coin": "USDT", "amount": "1161.87", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+        {"time": t_tx * 1000, "coin": "USDT", "amount": "22.95", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+    ]
+    confirmed = [{"key": "k1", "time_ms": t_tx * 1000, "amount": "22.95", "confirmed": True}]
+
+    # Within 36h settlement window, small residual funding balance (0.34 U) must NOT dilute 70% to 57.1%
+    recs_fresh = [
+        make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10")),
+        make_rec("new", t_new - 3600, t_new, Decimal("7.9770"), Decimal("36.3348")),
+    ]
+    _, rate_fresh, _ = _reconcile_easicoin_rebates_and_principal(
+        ec_closed_records=recs_fresh,
+        easicoin_transfers=transfers,
+        ec_funding_usdt_usd=Decimal("0.3389"),
+        ec_spot_usdt_usd=Decimal("0"),
+        ec_futures_equity_usd=Decimal("1200"),
+        ec_unrealized_usd=Decimal("0"),
+        now_f=now_fresh,
+        confirmed_transfers=confirmed,
+    )
+    assert abs(rate_fresh - Decimal("0.70")) < Decimal("0.001")
+    assert recs_fresh[1]["rebate_state"] == "PENDING"
+    assert abs(recs_fresh[1]["effective_rebate_pct"] - 70.0) < 0.1
+    assert abs(recs_fresh[1]["pending_rebate_usd"] - 5.5839) < 0.01
+
+    # Once past the 36h settlement window with no rebate arriving, rate converges to observed total pool
+    recs_expired = [
+        make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10")),
+        make_rec("new", t_new - 3600, t_new, Decimal("7.9770"), Decimal("36.3348")),
+    ]
+    _, rate_expired, _ = _reconcile_easicoin_rebates_and_principal(
+        ec_closed_records=recs_expired,
+        easicoin_transfers=transfers,
+        ec_funding_usdt_usd=Decimal("0.3389"),
+        ec_spot_usdt_usd=Decimal("0"),
+        ec_futures_equity_usd=Decimal("1200"),
+        ec_unrealized_usd=Decimal("0"),
+        now_f=float(t_new + EC_PENDING_REBATE_WINDOW_SEC + 600),
+        confirmed_transfers=confirmed,
+    )
+    assert rate_expired < Decimal("0.60")
+

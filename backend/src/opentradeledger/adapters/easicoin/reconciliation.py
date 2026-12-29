@@ -128,12 +128,38 @@ def _reconcile_easicoin_rebates_and_principal(
         )
         ec_principal_usd = max(Decimal("0"), trading_principal + ec_funding_usdt_usd - untransferred_rebate)
 
+    fresh_post_tx_fees = Decimal("0")
+    settled_window_fees = Decimal("0")
+    for rec in ec_closed_records:
+        rec_fee = dec(rec.get("_raw_entry_fee")) + dec(rec.get("_raw_exit_fee"))
+        t_c = float(rec["close_time_sec"])
+        is_post_tx = latest_rebate_tx_sec > 0 and t_c > (latest_rebate_tx_sec + 60.0)
+        if is_post_tx and (now_f - t_c) <= EC_PENDING_REBATE_WINDOW_SEC:
+            fresh_post_tx_fees += rec_fee
+        else:
+            settled_window_fees += rec_fee
+
     observed_fee_denom = (
         fees_at_latest_rebate_tx
         if (fees_at_latest_rebate_tx > 0 and ec_funding_usdt_usd <= Decimal("0.05"))
         else total_ec_fees
     )
-    if observed_fee_denom > 0 and estimated_rebate_pool > 0:
+    if (
+        running_observed_rate > 0
+        and fresh_post_tx_fees > 0
+        and estimated_rebate_pool < (total_ec_fees * running_observed_rate * Decimal("0.92"))
+    ):
+        # Freshly closed trades within the 36h rebate settlement window should not
+        # dilute the historically observed rebate rate simply because the funding
+        # wallet holds a small residual balance (e.g., from an open position's entry fee).
+        if settled_window_fees <= fees_at_latest_rebate_tx:
+            ec_live_rebate_rate = running_observed_rate
+        else:
+            ec_live_rebate_rate = min(
+                running_observed_rate,
+                estimated_rebate_pool / settled_window_fees,
+            )
+    elif observed_fee_denom > 0 and estimated_rebate_pool > 0:
         ec_live_rebate_rate = min(Decimal("0.95"), estimated_rebate_pool / observed_fee_denom)
     else:
         ec_live_rebate_rate = Decimal("0")
