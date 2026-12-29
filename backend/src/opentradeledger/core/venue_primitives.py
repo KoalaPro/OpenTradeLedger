@@ -433,6 +433,85 @@ def normalize_exit_batch_to_public(
     }
 
 
+def trade_roi_fields(
+    *,
+    book_pnl: Decimal | float | None,
+    entry_notional: Decimal | float | None,
+    leverage: Decimal | float | str | None = None,
+    reported_ratio: Decimal | float | str | None = None,
+    exchange_margin: Decimal | float | str | None = None,
+    net_pnl: Decimal | float | None = None,
+    basis_override: str | None = None,
+) -> dict[str, Any]:
+    """Compute exchange-native ROI metadata dict strictly following each venue's formula."""
+    out: dict[str, Any] = {}
+    lev_d = dec(leverage) if leverage not in (None, "") else Decimal("0")
+    if lev_d > 0:
+        out["leverage"] = round(float(lev_d), 2)
+
+    notional_d = dec(entry_notional) if entry_notional not in (None, "") else Decimal("0")
+    roi_pct: float | None = None
+    roi_basis: str | None = None
+    margin_d = Decimal("0")
+
+    if reported_ratio not in (None, ""):
+        ratio_d = dec(reported_ratio)
+        roi_pct = round(float(ratio_d * Decimal("100")), 2)
+        roi_basis = basis_override or "exchange_reported"
+        if book_pnl not in (None, "") and ratio_d != 0:
+            pnl_d = dec(book_pnl)
+            if pnl_d != 0 and (pnl_d * ratio_d) > 0:
+                margin_d = abs(pnl_d / ratio_d)
+        if margin_d <= 0 and lev_d > 0 and notional_d > 0:
+            margin_d = notional_d / lev_d
+    elif book_pnl not in (None, ""):
+        pnl_d = dec(book_pnl)
+        ex_margin_d = dec(exchange_margin) if exchange_margin not in (None, "") else Decimal("0")
+        if ex_margin_d > 0:
+            margin_d = ex_margin_d
+            roi_pct = round(float(pnl_d / margin_d * Decimal("100")), 2)
+            roi_basis = basis_override or "exchange_margin"
+        elif lev_d > 0 and notional_d > 0:
+            margin_d = notional_d / lev_d
+            if margin_d > 0:
+                roi_pct = round(float(pnl_d / margin_d * Decimal("100")), 2)
+                roi_basis = basis_override or "entry_leverage"
+
+    if roi_pct is not None:
+        out["roi_pct"] = roi_pct
+        if roi_basis:
+            out["roi_basis"] = roi_basis
+    if margin_d > 0:
+        out["roi_margin_usd"] = round(float(margin_d), 4)
+    if roi_pct is not None and net_pnl not in (None, ""):
+        net_d = dec(net_pnl)
+        book_d = dec(book_pnl) if book_pnl not in (None, "") else None
+        if book_d is not None and abs(net_d - book_d) <= Decimal("1e-6"):
+            out["net_roi_pct"] = roi_pct
+        elif margin_d > 0:
+            out["net_roi_pct"] = round(float(net_d / margin_d * Decimal("100")), 2)
+    return out
+
+
+def compute_trade_roi(
+    *,
+    book_pnl: Decimal | float | None,
+    entry_notional: Decimal | float | None,
+    leverage: Decimal | float | str | None = None,
+    reported_ratio: Decimal | float | str | None = None,
+    exchange_margin: Decimal | float | str | None = None,
+) -> tuple[float | None, float | None, str | None]:
+    """Compute (leverage, roi_pct, roi_basis) strictly following exchange-native conventions."""
+    fields = trade_roi_fields(
+        book_pnl=book_pnl,
+        entry_notional=entry_notional,
+        leverage=leverage,
+        reported_ratio=reported_ratio,
+        exchange_margin=exchange_margin,
+    )
+    return fields.get("leverage"), fields.get("roi_pct"), fields.get("roi_basis")
+
+
 def normalize_internal_record_to_public_trade(
     r: Mapping[str, Any],
     *,
@@ -471,6 +550,22 @@ def normalize_internal_record_to_public_trade(
     relief = round(((total_reb + total_disc) / base_fee) * 100.0, 1) if base_fee > 0 else 0.0
     reb_state = str(r.get("rebate_state") or r.get("rebate_status") or "SETTLED")
     base_qty = r.get("qty") if r.get("qty") is not None else r.get("qty_base")
+    book_pnl_val = round(float(r.get("book_pnl_usd") if r.get("book_pnl_usd") is not None else (r.get("gate_book_pnl_usd") or 0.0)), 4)
+    net_pnl_val = round(float(r.get("expected_net_pnl_usd") if r.get("expected_net_pnl_usd") is not None else (r.get("net_pnl_usd") or 0.0)), 4)
+    roi_pct_val = round(float(r["roi_pct"]), 2) if r.get("roi_pct") is not None else None
+    roi_margin_val = (
+        round(float(r["roi_margin_usd"]), 4)
+        if r.get("roi_margin_usd") is not None and float(r["roi_margin_usd"]) > 0
+        else None
+    )
+    net_roi_pct_val: float | None = None
+    if r.get("net_roi_pct") is not None:
+        net_roi_pct_val = round(float(r["net_roi_pct"]), 2)
+    elif roi_pct_val is not None and r.get("net_pnl_known", True):
+        if abs(net_pnl_val - book_pnl_val) <= 1e-6:
+            net_roi_pct_val = roi_pct_val
+        elif roi_margin_val is not None and roi_margin_val > 0:
+            net_roi_pct_val = round(float(dec(net_pnl_val) / dec(roi_margin_val) * Decimal("100")), 2)
     return {
         "trade_id": str(r.get("trade_id") or r.get("record_key")),
         "venue_id": venue_id,
@@ -494,7 +589,7 @@ def normalize_internal_record_to_public_trade(
         "is_partial_close": bool(r.get("is_partial_close")),
         "gross_pnl_usd": round(float(r.get("gross_pnl_usd") or 0.0), 4),
         "funding_pnl_usd": round(float(r.get("funding_pnl_usd") or 0.0), 4),
-        "book_pnl_usd": round(float(r.get("book_pnl_usd") if r.get("book_pnl_usd") is not None else (r.get("gate_book_pnl_usd") or 0.0)), 4),
+        "book_pnl_usd": book_pnl_val,
         "total_fee_known": r.get("total_fee_known", True),
         "net_pnl_known": r.get("net_pnl_known", True),
         "settlement_adjustment_usd": float(r.get("settlement_adjustment_usd") or 0),
@@ -507,9 +602,14 @@ def normalize_internal_record_to_public_trade(
         "bnb_fee_qty": float(r.get("bnb_fee_qty") or 0.0),
         "net_fee_usd": net_fee,
         "realized_net_pnl_usd": round(float(r.get("realized_net_pnl_usd") if r.get("realized_net_pnl_usd") is not None else (r.get("net_pnl_usd") or 0.0)), 4),
-        "net_pnl_usd": round(float(r.get("expected_net_pnl_usd") if r.get("expected_net_pnl_usd") is not None else (r.get("net_pnl_usd") or 0.0)), 4),
+        "net_pnl_usd": net_pnl_val,
         "effective_relief_pct": relief,
         "rebate_status": reb_state if reb_state in ("SETTLED", "NONE") else "PENDING",
+        **({"leverage": float(r["leverage"])} if r.get("leverage") is not None else {}),
+        **({"roi_pct": roi_pct_val} if roi_pct_val is not None else {}),
+        **({"net_roi_pct": net_roi_pct_val} if net_roi_pct_val is not None else {}),
+        **({"roi_margin_usd": roi_margin_val} if roi_margin_val is not None else {}),
+        **({"roi_basis": str(r["roi_basis"])} if r.get("roi_basis") else {}),
         "entry_leg": entry_leg,
         "exit_leg": exit_leg,
         "position_events": list(r.get("position_events") or ()),

@@ -20,6 +20,7 @@ from opentradeledger.core.venue_primitives import (
     norm_ms,
     norm_sec,
     normalize_contract_symbol,
+    trade_roi_fields,
 )
 
 _NETWORK_SUFFIXES = {
@@ -318,6 +319,13 @@ def _build_mexc_closed_records(
             used_record_keys.add(rk)
             legacy_mx_keys = [f"mx_fut_{sym}_{pid}", *[f"mx_fut_{sym}_{pid}_{oid}" for oid in sorted(distinct_close_oids)]]
             j_entry = merge_legacy_journal_entries(journals, rk, legacy_mx_keys)
+            mx_roi_fields = trade_roi_fields(
+                book_pnl=book_pnl,
+                entry_notional=dec(en_leg.get("notional_usd")),
+                leverage=hp.get("leverage"),
+                reported_ratio=hp.get("profitRatio"),
+                net_pnl=real_net,
+            )
 
             records.append(
                 {
@@ -327,6 +335,7 @@ def _build_mexc_closed_records(
                     "contract": sym,
                     "side": side_str,
                     "is_partial_close": is_partial_pos,
+                    **mx_roi_fields,
                     "qty_base": f2(qty_b, 6),
                     "open_time_sec": int(t_open_s),
                     "close_time_sec": int(t_close_s),
@@ -397,6 +406,13 @@ def _build_mexc_closed_records(
             rk = f"mx_fut_{sym}_{pid or len(records)}"
             used_record_keys.add(rk)
             j_entry = journals.get(rk) or {}
+            mx_roi_fb_fields = trade_roi_fields(
+                book_pnl=book_pnl,
+                entry_notional=en_not,
+                leverage=hp.get("leverage"),
+                reported_ratio=hp.get("profitRatio"),
+                net_pnl=real_net,
+            )
             records.append(
                 {
                     "record_key": rk,
@@ -405,6 +421,7 @@ def _build_mexc_closed_records(
                     "contract": sym,
                     "side": side_str,
                     "is_partial_close": False,
+                    **mx_roi_fb_fields,
                     "qty_base": f2(qty_b, 6),
                     "open_time_sec": int(t_open_s),
                     "close_time_sec": int(t_close_s),

@@ -7,13 +7,13 @@ import { api } from '../lib/api'
 import { useCurrency } from '../lib/currency'
 import { sumAmounts } from '../lib/positionEvents'
 import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
-import { fmtContractQty, fmtLegRate, fmtDuration, fmtPositionRoi, fmtPrice, pnlTone } from '../lib/format'
+import { fmtContractQty, fmtLegRate, fmtDuration, fmtPositionRoi, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { ClosedTrade, OpenPosition, TradeLegFee } from '../lib/types'
 import { AnimatedCollapse } from './AnimatedCollapse'
 import { InstrumentMark } from './InstrumentMark'
 import { isScaleOutTrade, PartialSettlement, PositionTimeline } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
-import { formatRebatePct, hasPendingRebate, realizedNetFee, realizedTradeNet, rebateAmountLabel, settledTradeRebate, tradeNetLabel } from '../lib/tradeRebate'
+import { fmtLeverage, formatRebatePct, hasPendingRebate, realizedNetFee, realizedTradeNet, rebateAmountLabel, roiBasisHint, roiPillTone, settledTradeRebate, tradeNetLabel } from '../lib/tradeRebate'
 import { SettlementRebateRows, TradeRebateDetails } from './TradeRebateDetails'
 
 interface TradeDrilldownDrawerProps {
@@ -351,6 +351,8 @@ export function TradeDrilldownDrawer({
                 const net = realizedTradeNet(tr)
                 const netFee = realizedNetFee(tr)
                 const isExp = expandedId === tr.trade_id
+                const levLabel = fmtLeverage(tr.leverage)
+                const roiHint = roiBasisHint(tr, locale, v => cur.money(v))
                 return (
                   <div key={tr.trade_id}>
                     <button
@@ -364,6 +366,9 @@ export function TradeDrilldownDrawer({
                           <span className={`font-semibold ${tr.side === 'LONG' ? 'txt-pos' : 'txt-neg'}`}>
                             {tr.side === 'LONG' ? t('side_long') : t('side_short')}
                           </span>
+                          {levLabel && (
+                            <span className="otl-lev-pill sensitive">{levLabel}</span>
+                          )}
                           <span className="font-medium text-[var(--fg)] whitespace-nowrap">
                             {tr.close_time_str}
                           </span>
@@ -389,8 +394,18 @@ export function TradeDrilldownDrawer({
                           {tr.total_rebate_usd > 0 && (
                             <div className="text-[12px] text-[var(--fg-3)]">{t(tradeNetLabel(tr, Boolean(tr.position_events?.length && tr.position_events.at(-1)?.action !== 'CLOSE')))}</div>
                           )}
-                          <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
-                            {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
+                          <div className="flex items-center justify-end gap-1.5">
+                            <span className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
+                              {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
+                            </span>
+                            {tr.roi_pct != null && (
+                              <span
+                                className={`otl-roi-pill sensitive ${roiPillTone(tr.roi_pct)}`}
+                                title={roiHint ?? undefined}
+                              >
+                                {fmtSignedPct(tr.roi_pct)}
+                              </span>
+                            )}
                           </div>
                           {hasPendingRebate(tr) ? (
                             <div className="text-[12px] text-[var(--fg-3)]">

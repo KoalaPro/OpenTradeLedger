@@ -2,11 +2,11 @@ import { memo } from 'react'
 import { InstrumentMark } from './InstrumentMark'
 import { lifecycleStatus } from './PositionTimeline'
 import { VenueBadge } from './VenueBadge'
-import { formatRebatePct, hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel } from '../lib/tradeRebate'
+import { fmtLeverage, formatRebatePct, hasPendingRebate, realizedNetFee, realizedReliefPct, realizedTradeNet, rebateAmountLabel, roiBasisHint, roiPillTone } from '../lib/tradeRebate'
 import { useI18n } from '../i18n'
 import { useCurrency } from '../lib/currency'
 import { executionModeLabel, formatExecutionFee } from '../lib/executionFee'
-import { fmtLegRate, fmtDuration, fmtPrice, pnlTone } from '../lib/format'
+import { fmtLegRate, fmtDuration, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { ClosedTrade, TradeLegFee } from '../lib/types'
 
 export function LegFeeCard({
@@ -109,6 +109,10 @@ export const TradeRow = memo(function TradeRow({
   const batches = tr.exit_batches && tr.exit_batches.length > 1 ? tr.exit_batches : []
   const hasBatches = batches.length > 1
   const rowStillHolding = Boolean(tr.position_events?.length && tr.position_events.at(-1)?.action !== 'CLOSE')
+  const levLabel = fmtLeverage(tr.leverage)
+  const roiTitle = roiBasisHint(tr, locale, v => cur.money(v)) ?? undefined
+  const showDistinctNetRoi =
+    tr.net_roi_pct != null && (tr.roi_pct == null || Math.abs(tr.net_roi_pct - tr.roi_pct) >= 0.01)
   return (
     <tr
       ref={el => {
@@ -136,6 +140,9 @@ export const TradeRow = memo(function TradeRow({
           >
             {tr.side === 'LONG' ? t('side_long') : t('side_short')}
           </span>
+          {levLabel && (
+            <span className="otl-lev-pill sensitive">{levLabel}</span>
+          )}
           {rowStillHolding ? (
             <span className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[11px] font-medium text-[var(--accent)] whitespace-nowrap">
               {t(lifecycleStatus(tr.position_events!))}
@@ -185,17 +192,35 @@ export const TradeRow = memo(function TradeRow({
         </td>
       )}
       <td className="text-right whitespace-nowrap">
-        <div className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
-          {net == null ? t('lifecycle_unknown') : cur.signedPlainMoney(net)}
+        <div className="flex items-center justify-end gap-1.5">
+          <span className={`text-[13px] font-semibold sensitive ${pnlTone(net ?? 0)}`}>
+            {net == null ? t('lifecycle_unknown') : cur.signedPlainMoney(net)}
+          </span>
+          {tr.roi_pct != null && (
+            <span
+              data-testid={`trade-roi-${tr.trade_id}`}
+              className={`otl-roi-pill sensitive ${roiPillTone(tr.roi_pct)}`}
+              title={roiTitle}
+            >
+              {fmtSignedPct(tr.roi_pct)}
+            </span>
+          )}
         </div>
         {hasPendingRebate(tr) ? (
           <div className="text-[12px] text-[var(--fg-3)]">
-            {locale === 'en' ? 'Est. ' : '预计 '}<span className="sensitive">{tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}</span>
+            {locale === 'en' ? 'Est. ' : '预计 '}
+            <span className="sensitive">
+              {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.net_pnl_usd)}
+              {tr.net_pnl_known !== false && tr.net_roi_pct != null ? ` (${fmtSignedPct(tr.net_roi_pct)})` : ''}
+            </span>
           </div>
         ) : (tr.total_rebate_usd > 0 || tr.net_pnl_known === false) && (
           <div className="text-[12px] text-[var(--fg-3)] sensitive">
             {t(tr.rebate_basis === 'fee_offset' ? 'pre_offset' : 'pre_rebate')}{' '}
             {tr.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedPlainMoney(tr.book_pnl_usd)}
+            {tr.net_pnl_known !== false && showDistinctNetRoi && tr.net_roi_pct != null
+              ? ` · ${locale === 'en' ? 'Net ' : '返佣后 '}${fmtSignedPct(tr.net_roi_pct)}`
+              : ''}
           </div>
         )}
       </td>

@@ -26,6 +26,7 @@ from opentradeledger.core.venue_primitives import (
     norm_ms,
     norm_sec,
     normalize_contract_symbol,
+    trade_roi_fields,
 )
 
 
@@ -395,6 +396,7 @@ def _build_bitget_closed_records(
                 "reported_gross": next((pos[k] for k in ("cumRealisedPnl", "pnl") if reported_amount(pos.get(k)) is not None), None),
                 "fund_pnl": fund_pnl,
                 "book_pnl": pos_book_target,
+                "leverage": dec(pos.get("leverage") or pos.get("lever")),
             }
         )
 
@@ -507,6 +509,13 @@ def _build_bitget_closed_records(
         tot_bgb_q_rec = dr["en_bgb_q"] + dr["ex_bgb_q"]
         tot_bgb_sav_rec = dr["en_bgb_sav"] + dr["ex_bgb_sav"]
 
+        bg_roi_fields = trade_roi_fields(
+            book_pnl=book_pnl,
+            entry_notional=dr["en_not"],
+            leverage=dr.get("leverage"),
+            net_pnl=exp_net,
+        )
+
         records.append(
             {
                 "record_key": record_key,
@@ -514,6 +523,7 @@ def _build_bitget_closed_records(
                 "exchange_zh": "Bitget",
                 "contract": dr["contract"],
                 "side": dr["side_str"],
+                **bg_roi_fields,
                 "qty_base": f2(dr["qty_closed"], 6),
                 "open_time_sec": int(dr["t_open"]),
                 "close_time_sec": int(dr["t_close"]),

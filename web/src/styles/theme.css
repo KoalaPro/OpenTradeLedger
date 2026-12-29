@@ -323,6 +323,49 @@ button:active:not(:disabled):not(.otl-switch):not([data-no-press]) {
   transition: color 150ms var(--ease-out-quart);
 }
 
+.otl-lev-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--fg-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.otl-roi-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.otl-roi-pill.is-pos {
+  color: var(--pos);
+  background: color-mix(in srgb, var(--pos) 12%, transparent);
+}
+
+.otl-roi-pill.is-neg {
+  color: var(--neg);
+  background: color-mix(in srgb, var(--neg) 12%, transparent);
+}
+
+.otl-roi-pill.is-flat {
+  color: var(--fg-2);
+  background: var(--surface-2);
+}
+
 /* Brand Logo & Instrument Pair Vector Marks */
 .otl-brand-logo {
   width: 28px;

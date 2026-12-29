@@ -16,6 +16,7 @@ from opentradeledger.core.venue_primitives import (
     norm_ms,
     norm_sec,
     normalize_contract_symbol,
+    trade_roi_fields,
 )
 
 
@@ -344,6 +345,12 @@ def _build_easicoin_closed_records(
         record_key = f"ec_fut_{oid}" if oid else f"ec_fut_{contract}_{int(t_close)}"
         j_entry = journals.get(record_key) or {}
         hold_sec = max(0, int(t_close - t_open))
+        ec_lev_raw = dec(c_row.get("leverage"))
+        ec_roi_fields = trade_roi_fields(
+            book_pnl=closed_pnl,
+            entry_notional=cum_entry_val,
+            leverage=ec_lev_raw,
+        )
 
         out.append(
             {
@@ -353,6 +360,8 @@ def _build_easicoin_closed_records(
                 "contract": contract,
                 "side": pos_side.upper(),
                 "is_partial_close": False,
+                **ec_roi_fields,
+                "_raw_leverage": ec_lev_raw,
                 "_funding_link": pz_id,
                 "_statement_has_funding": c_row.get("funding_fee") not in (None, ""),
                 "_cycle": cycle,
@@ -448,7 +457,7 @@ def _build_easicoin_closed_records(
                 single["note"] = str(saved.get("note") or "")
             single["position_events"] = events
             single["is_partial_close"] = bool(events and events[-1]["remaining_qty"] > 0)
-            for tmp_k in ("_raw_qty", "_raw_entry_val", "_raw_exit_val", "_raw_gross_pnl", "_raw_funding_pnl"):
+            for tmp_k in ("_raw_qty", "_raw_entry_val", "_raw_exit_val", "_raw_gross_pnl", "_raw_funding_pnl", "_raw_leverage"):
                 single.pop(tmp_k, None)
             consolidated.append(single)
             continue
@@ -461,8 +470,10 @@ def _build_easicoin_closed_records(
             legacy_rks.append(open_reduction_key("easicoin", last_rec["contract"], last_rec["side"], events))
         j_merged = merge_legacy_journal_entries(journals, primary_rk, legacy_rks)
 
+        grp_levs = [dec(x.pop("_raw_leverage", 0)) for x in grp]
+        grp_en_vals = [dec(x.pop("_raw_entry_val", x["entry_leg"]["notional_usd"])) for x in grp]
         tot_q = sum((dec(x.pop("_raw_qty", x["qty_base"])) for x in grp), Decimal("0"))
-        tot_en_val = sum((dec(x.pop("_raw_entry_val", x["entry_leg"]["notional_usd"])) for x in grp), Decimal("0"))
+        tot_en_val = sum(grp_en_vals, Decimal("0"))
         tot_ex_val = sum((dec(x.pop("_raw_exit_val", x["exit_leg"]["notional_usd"])) for x in grp), Decimal("0"))
         tot_gpnl = sum((dec(x.pop("_raw_gross_pnl", x["gross_pnl_usd"])) for x in grp), Decimal("0"))
         tot_fpnl = sum((dec(x.pop("_raw_funding_pnl", x["funding_pnl_usd"])) for x in grp), Decimal("0"))
@@ -542,13 +553,26 @@ def _build_easicoin_closed_records(
                     "gross_pnl_usd": sub_r["gross_pnl_usd"],
                 }
             )
+        pos_levs = [lv for lv in grp_levs if lv > 0]
+        eff_grp_lev = pos_levs[-1] if pos_levs else Decimal("0")
+        grp_margin = sum(
+            (ev / lv for ev, lv in zip(grp_en_vals, grp_levs, strict=True) if ev > 0 and lv > 0),
+            Decimal("0"),
+        )
+        m_roi_fields = trade_roi_fields(
+            book_pnl=tot_cpnl,
+            entry_notional=tot_en_val,
+            leverage=eff_grp_lev,
+            exchange_margin=grp_margin if (len(set(pos_levs)) > 1 and grp_margin > 0) else None,
+        )
         consolidated.append(
             {
-                **last_rec,
+                **{k: v for k, v in last_rec.items() if k not in ("leverage", "roi_pct", "roi_basis", "roi_margin_usd", "net_roi_pct")},
                 "_funding_link": last_rec["_funding_link"] if len({r["_funding_link"] for r in grp}) == 1 else "",
                 "_statement_has_funding": any(r["_statement_has_funding"] for r in grp),
                 "record_key": primary_rk,
                 "is_partial_close": True,
+                **m_roi_fields,
                 "qty_base": f2(tot_q, 6),
                 "open_time_sec": open_s,
                 "close_time_sec": close_s,

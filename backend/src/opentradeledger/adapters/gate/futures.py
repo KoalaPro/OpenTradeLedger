@@ -24,6 +24,7 @@ from opentradeledger.core.venue_primitives import (
     norm_ms,
     norm_sec,
     normalize_internal_record_to_public_trade,
+    trade_roi_fields,
 )
 
 
@@ -98,6 +99,8 @@ def _build_gate_futures_records(
         override_leg_qty: Decimal | None = None,
         entry_groups: Sequence[OrderRebateGroup] = (),
         exit_groups: Sequence[OrderRebateGroup] = (),
+        raw_leverage: Decimal = Decimal("0"),
+        raw_pnl_margin: Decimal = Decimal("0"),
     ) -> None:
         entry_leg = _summarize_leg(
             en_fills_w,
@@ -179,6 +182,13 @@ def _build_gate_futures_records(
                 dated_rebates.append((receipt.get("time_ms") or norm_ms(match["commission_time"]), amount))
 
         j_entry = merge_legacy_journal_entries(journals, rec_key, [base_rec_key, *legacy_keys])
+        roi_fields = trade_roi_fields(
+            book_pnl=b_pnl,
+            entry_notional=dec(entry_leg.get("notional_usd")),
+            leverage=raw_leverage,
+            exchange_margin=raw_pnl_margin,
+            net_pnl=expected_net,
+        )
         internal_records.append(
             {
                 "record_key": rec_key,
@@ -187,6 +197,7 @@ def _build_gate_futures_records(
                 "contract": contract_name,
                 "side": pos_side.upper(),
                 "is_partial_close": is_partial,
+                **roi_fields,
                 "qty_base": f2(qty_b, 6),
                 "open_time_sec": int(open_s),
                 "close_time_sec": int(close_s),
@@ -383,6 +394,19 @@ def _build_gate_futures_records(
             if is_partial
             else []
         )
+        gate_exit_oids = distinct_exit_oids or ([str(c_row.get("order_id"))] if c_row.get("order_id") else [])
+        raw_lever = dec(c_row.get("lever"))
+        if raw_lever <= 0:
+            raw_lever = dec(c_row.get("leverage"))
+        pnl_margin_sum = Decimal("0")
+        for g_oid in gate_exit_oids:
+            ord_obj = order_map.get(g_oid)
+            if ord_obj:
+                pm = dec(ord_obj.get("pnl_margin"))
+                if pm > 0:
+                    pnl_margin_sum += pm
+                if raw_lever <= 0:
+                    raw_lever = dec(ord_obj.get("leverage"))
         _emit_gate_record(
             rec_key=base_record_key,
             base_rec_key=base_record_key,
@@ -407,6 +431,8 @@ def _build_gate_futures_records(
             mult_v=mult,
             is_partial=is_partial,
             override_leg_qty=qty_base_total if qty_base_total > 0 else None,
+            raw_leverage=raw_lever,
+            raw_pnl_margin=pnl_margin_sum,
         )
 
     for pos in live_bundle.get("futures_positions") or []:

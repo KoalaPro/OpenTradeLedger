@@ -18,7 +18,7 @@ from opentradeledger.core.open_reductions import open_reduction_key, open_reduct
 from opentradeledger.core.position_batch_pnl import position_fill_accounting, reported_amount
 from opentradeledger.core.position_lifecycle import dated_cash
 from opentradeledger.core.position_rebate_receipts import RebateWindow, match_receipts, rebate_state
-from opentradeledger.core.venue_primitives import USD_CASH_ASSETS, sum_fees
+from opentradeledger.core.venue_primitives import USD_CASH_ASSETS, sum_fees, trade_roi_fields
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -447,6 +447,13 @@ def normalize_okx_closed_trades(
         live_alias = open_reduction_key("okx", sym, side, events)
         if live_alias:
             legacy_ids.append(live_alias)
+        okx_roi_fields = trade_roi_fields(
+            book_pnl=book_pnl if net_pnl_known else None,
+            entry_notional=entry.get("notional_usd"),
+            leverage=pos.get("lever"),
+            reported_ratio=pos.get("pnlRatio"),
+            net_pnl=net_pnl if net_pnl_known else None,
+        )
         records.append(
             {
                 "trade_id": stable_key,
@@ -457,6 +464,7 @@ def normalize_okx_closed_trades(
                 "side": side,
                 "qty": qty,
                 "contract_count": contracts,
+                **okx_roi_fields,
                 "realized_pnl_usd": realized or 0.0,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,

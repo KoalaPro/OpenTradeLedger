@@ -1,10 +1,10 @@
 import { ChevronDown } from 'lucide-react'
 import { useI18n } from '../i18n'
 import type { ClosedTrade, RebateAttribution } from '../lib/types'
-import { hasPendingRebate, rebateAmountLabel, settledTradeRebate } from '../lib/tradeRebate'
+import { formatRebatePct, hasPendingRebate, rebateAmountLabel, roiPillTone, settledTradeRebate, tradeNetFeeBps, tradePendingRebate } from '../lib/tradeRebate'
 import { formatExecutionFee } from '../lib/executionFee'
 import { useCurrency } from '../lib/currency'
-import { beijingDateTime, rebateRecipientLabel } from '../lib/format'
+import { beijingDateTime, fmtSignedPct, rebateRecipientLabel } from '../lib/format'
 
 const basisLabels = {
   receipt: 'rebate_source_receipt',
@@ -146,17 +146,60 @@ export function TradeRebateDetails({ trade }: { trade: ClosedTrade }) {
 
 
 export function SettlementRebateRows({ trade, decimals }: { trade: ClosedTrade; decimals: number }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const cur = useCurrency()
   const settled = settledTradeRebate(trade)
+  const pending = hasPendingRebate(trade)
+  const pendingAmt = tradePendingRebate(trade)
+  const hasSettled = settled != null && settled > 0
+  const hasAnyRebate = hasSettled || pendingAmt > 0
+  const feeKnown = trade.total_fee_known !== false
+  const netFeeBps = tradeNetFeeBps(trade)
+  const settledPct = hasSettled && feeKnown && trade.total_fee_usd > 0 ? (settled / trade.total_fee_usd) * 100 : null
+  const pendingPct = pendingAmt > 0 && feeKnown && trade.total_fee_usd > 0 ? (pendingAmt / trade.total_fee_usd) * 100 : null
   return <>
-    {settled != null && settled > 0 && <div className="flex justify-between gap-2">
-      <span className="text-[var(--fg-2)]">{t(rebateAmountLabel(trade.rebate_basis, false, true))}</span>
+    {hasSettled && <div className="flex justify-between gap-2">
+      <span className="text-[var(--fg-2)]">
+        {t(rebateAmountLabel(trade.rebate_basis, false, true))}
+        {settledPct != null && <span className="text-[var(--fg-3)] ml-1">({formatRebatePct(settledPct)})</span>}
+      </span>
       <span className="txt-pos sensitive">{formatExecutionFee(cur, settled, decimals, trade.rebate_basis === 'account_allocation')}</span>
     </div>}
-    {hasPendingRebate(trade) && <div className="flex justify-between gap-2">
+    {pending && pendingAmt > 0 && <div data-testid="settlement-pending-rebate-row" className="flex justify-between gap-2">
+      <span className="text-[var(--fg-2)]">
+        {locale === 'en' ? 'Pending est. rebate' : '待结算预估返佣'}
+        {pendingPct != null && <span className="text-[var(--fg-3)] ml-1">({formatRebatePct(pendingPct)})</span>}
+      </span>
+      <span className="txt-pos sensitive">{formatExecutionFee(cur, pendingAmt, decimals, true)}</span>
+    </div>}
+    {feeKnown && trade.total_fee_usd > 0 && hasAnyRebate && <div
+      data-testid="settlement-net-fee-row"
+      className="flex items-center justify-between gap-2 py-1.5 px-2 rounded-[5px] bg-[var(--surface-2)]/70 border border-[var(--border)]"
+    >
+      <span className="font-medium text-[var(--fg)]">
+        {pending
+          ? (locale === 'en' ? 'Est. net fee after rebate' : '返佣后预计实际手续费')
+          : (locale === 'en' ? 'Actual net fee after rebate' : '返佣后实际手续费花费')}
+      </span>
+      <span className="font-semibold text-[var(--fg)] sensitive">
+        {formatExecutionFee(cur, -trade.net_fee_usd, decimals, pending || trade.rebate_basis === 'account_allocation')}
+        {netFeeBps != null && (
+          <span className="font-normal text-[11.5px] text-[var(--fg-3)] ml-1">
+            ({locale === 'en' ? `${netFeeBps.toFixed(2)} bps avg` : `双边均 ${netFeeBps.toFixed(2)} bps`})
+          </span>
+        )}
+      </span>
+    </div>}
+    {pending && <div className="flex items-center justify-between gap-2">
       <span className="text-[var(--fg-2)]">{t('detail_net_pending')}</span>
-      <span className="sensitive">{trade.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedMoney(trade.net_pnl_usd)}</span>
+      <span className="inline-flex items-center gap-1.5">
+        <span className="sensitive">{trade.net_pnl_known === false ? t('lifecycle_unknown') : cur.signedMoney(trade.net_pnl_usd)}</span>
+        {trade.net_pnl_known !== false && trade.net_roi_pct != null && (
+          <span className={`otl-roi-pill sensitive ${roiPillTone(trade.net_roi_pct)}`}>
+            {fmtSignedPct(trade.net_roi_pct)}
+          </span>
+        )}
+      </span>
     </div>}
   </>
 }

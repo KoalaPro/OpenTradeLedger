@@ -23,6 +23,7 @@ from opentradeledger.core.venue_primitives import (
     norm_ms,
     norm_sec,
     normalize_contract_symbol,
+    trade_roi_fields,
 )
 
 
@@ -85,8 +86,35 @@ def _build_binance_closed_records(
     journals: Mapping[str, Mapping[str, Any]],
     now_f: float,
     account_id: str = "binance",
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     px_by_day, dated_bnb = _build_bnb_price_lookup(binance_bnb_prices, binance_cashflows)
+    obs_lev_by_key: dict[tuple[str, str], list[tuple[int, int, float]]] = defaultdict(list)
+    for item in observed_leverages or ():
+        if not isinstance(item, Mapping):
+            continue
+        o_sym = str(item.get("symbol") or "").strip().upper().replace("_", "")
+        o_side = str(item.get("side") or "").strip().upper()
+        o_lev = dec(item.get("leverage"))
+        f_ms = int(float(item.get("first_seen_ms") or item.get("seen_ms") or 0))
+        l_ms = int(float(item.get("last_seen_ms") or f_ms))
+        if o_sym and o_side in ("LONG", "SHORT") and o_lev > 0 and f_ms > 0:
+            obs_lev_by_key[(o_sym, o_side)].append((f_ms, max(f_ms, l_ms), float(o_lev)))
+
+    def _match_observed_leverage(sym_u: str, side_u: str, open_ms: int, close_ms: int) -> float | None:
+        cands = obs_lev_by_key.get((sym_u.replace("_", ""), side_u))
+        if not cands or open_ms <= 0 or close_ms <= 0:
+            return None
+        tol_ms = 2000
+        matched = [
+            (l_ms, lev_v)
+            for f_ms, l_ms, lev_v in cands
+            if f_ms <= close_ms + tol_ms and l_ms >= open_ms - tol_ms
+        ]
+        if not matched:
+            return None
+        matched.sort(key=lambda pair: pair[0])
+        return matched[-1][1]
 
     order_type_by_key: dict[tuple[str, str], str] = {}
     for o in binance_orders:
@@ -380,6 +408,18 @@ def _build_binance_closed_records(
             if ex_oid_i:
                 legacy_bn_keys.append(f"{rk_i}_{ex_oid_i}")
         j_entry = merge_legacy_journal_entries(journals, record_key, legacy_bn_keys)
+        obs_lev = _match_observed_leverage(sym_u, side_str.upper(), t_open_ms, t_close_ms)
+        bn_roi_fields = (
+            trade_roi_fields(
+                book_pnl=book_pnl if net_known else None,
+                entry_notional=dec(en_leg.get("notional_usd")),
+                leverage=obs_lev,
+                net_pnl=exp_net if net_known else None,
+                basis_override="observed_live_leverage",
+            )
+            if obs_lev is not None
+            else {}
+        )
         records.append(
             {
                 "record_key": record_key,
@@ -389,6 +429,7 @@ def _build_binance_closed_records(
                 "contract": contract,
                 "side": side_str.upper(),
                 "is_partial_close": is_partial_close,
+                **bn_roi_fields,
                 "qty_base": f2(qty_closed, 6),
                 "open_time_sec": int(t_open),
                 "close_time_sec": int(t_close),

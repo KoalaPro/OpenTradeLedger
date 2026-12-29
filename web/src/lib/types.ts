@@ -187,6 +187,11 @@ export interface ClosedTrade {
   net_pnl_usd: number
   effective_relief_pct: number
   rebate_status: 'SETTLED' | 'PENDING' | 'NONE'
+  leverage?: number | null
+  roi_pct?: number | null
+  net_roi_pct?: number | null
+  roi_margin_usd?: number | null
+  roi_basis?: 'exchange_reported' | 'exchange_margin' | 'entry_leverage' | 'observed_live_leverage' | null
   funding_by_day?: Record<string, number>
   rebate_basis?: 'fee_offset' | 'account_allocation' | 'estimate'
   settled_rebate_usd?: number

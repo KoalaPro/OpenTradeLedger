@@ -13,7 +13,7 @@ from opentradeledger.adapters.cycle_evidence import (
 )
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.position_rebate_receipts import RebateWindow, match_receipts, rebate_state
-from opentradeledger.core.venue_primitives import normalize_internal_record_to_public_trade, sum_fees
+from opentradeledger.core.venue_primitives import normalize_internal_record_to_public_trade, sum_fees, trade_roi_fields
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -236,6 +236,7 @@ def normalize_bybit_closed_trades(
                 "exit_px": exit_px,
                 "entry_notional": entry_notional,
                 "exit_notional": exit_notional,
+                "leverage": float(row.get("leverage") or 0.0),
                 "open_ms": open_ms,
                 "close_ms": close_ms,
                 "entry_execs": entry_execs,
@@ -429,6 +430,20 @@ def normalize_bybit_closed_trades(
                 )
 
         sym = _normalize_bybit_symbol(raw_sym)
+        bb_levs = [float(d.get("leverage") or 0.0) for d in grp if float(d.get("leverage") or 0.0) > 0]
+        bb_eff_lev = bb_levs[-1] if bb_levs else 0.0
+        bb_margin = sum(
+            float(d["entry_notional"]) / float(d["leverage"])
+            for d in grp
+            if float(d.get("entry_notional") or 0.0) > 0 and float(d.get("leverage") or 0.0) > 0
+        )
+        bb_roi_fields = trade_roi_fields(
+            book_pnl=book_pnl if net_known else None,
+            entry_notional=entry_notional,
+            leverage=bb_eff_lev,
+            exchange_margin=bb_margin if (len(set(bb_levs)) > 1 and bb_margin > 0) else None,
+            net_pnl=net_pnl if net_known else None,
+        )
         records.append(
             {
                 **cycle_journal_keys(
@@ -441,6 +456,7 @@ def normalize_bybit_closed_trades(
                 "symbol": sym,
                 "side": side,
                 "qty": round(qty, 6),
+                **bb_roi_fields,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(gross_pnl, 4),

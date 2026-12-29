@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.binance.earn import spot_units
@@ -19,6 +20,73 @@ if TYPE_CHECKING:
 
 FULL_BACKFILL_LOOKBACK_SEC = 365 * 86400
 INCREMENTAL_LOOKBACK_SEC = 7 * 86400
+MAX_OBSERVED_LEVERAGES = 500
+OBSERVED_LEVERAGE_MERGE_GAP_MS = 3600 * 1000
+
+
+def _record_observed_leverages(
+    scope: Any,
+    positions: Any,
+    *,
+    now_s: int,
+) -> None:
+    if not isinstance(positions, list):
+        return
+    seen_ms = int(now_s) * 1000
+    raw_existing = scope.get_kv("observed_leverages", [])
+    entries: list[dict[str, Any]] = [
+        dict(item) for item in raw_existing if isinstance(item, dict)
+    ] if isinstance(raw_existing, list) else []
+    changed = False
+    for pos in positions:
+        if not isinstance(pos, dict):
+            continue
+        amt = dec(pos.get("positionAmt"))
+        if abs(amt) <= Decimal("1e-9"):
+            continue
+        lev = dec(pos.get("leverage"))
+        if lev <= 0:
+            continue
+        sym = str(pos.get("symbol") or "").strip().upper().replace("_", "")
+        if not sym:
+            continue
+        raw_pside = str(pos.get("positionSide") or "").strip().upper()
+        side = raw_pside if raw_pside in ("LONG", "SHORT") else ("LONG" if amt > 0 else "SHORT")
+        lev_f = round(float(lev), 2)
+        upd_ms = int(float(pos.get("updateTime") or 0))
+        merged = False
+        for existing in reversed(entries):
+            if existing.get("symbol") == sym and existing.get("side") == side:
+                same_lev = abs(float(existing.get("leverage") or 0.0) - lev_f) <= 1e-6
+                prev_last = int(existing.get("last_seen_ms") or 0)
+                prev_upd = int(existing.get("update_ms") or 0)
+                if same_lev and (
+                    (0 <= seen_ms - prev_last <= OBSERVED_LEVERAGE_MERGE_GAP_MS)
+                    or (upd_ms > 0 and prev_upd == upd_ms)
+                ):
+                    if seen_ms > prev_last:
+                        existing["last_seen_ms"] = seen_ms
+                    if upd_ms > prev_upd:
+                        existing["update_ms"] = upd_ms
+                    merged = True
+                    changed = True
+                break
+        if not merged:
+            entries.append(
+                {
+                    "symbol": sym,
+                    "side": side,
+                    "leverage": lev_f,
+                    "first_seen_ms": seen_ms,
+                    "last_seen_ms": seen_ms,
+                    "update_ms": upd_ms,
+                }
+            )
+            changed = True
+    if changed:
+        if len(entries) > MAX_OBSERVED_LEVERAGES:
+            entries = entries[-MAX_OBSERVED_LEVERAGES:]
+        scope.set_kv("observed_leverages", entries)
 
 
 async def sync_binance_venue(
@@ -244,6 +312,8 @@ async def sync_binance_venue(
                 else:
                     live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
+    if "futures_positions" not in failed_fields:
+        _record_observed_leverages(scope, live.get("futures_positions"), now_s=now_s)
     if cf_due:
         scope.set_kv("cashflow_sync_sec", now_s)
         scope.set_kv("wallet_activity_history_v2", not wallet_warnings)

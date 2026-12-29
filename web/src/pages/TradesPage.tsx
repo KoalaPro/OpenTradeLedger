@@ -5,14 +5,14 @@ import { formatDisplayKpiValue } from '../components/KpiCard'
 import { SegmentedPills } from '../components/SegmentedPills'
 import { PositionTimeline, PartialSettlement, isScaleOutTrade, lifecycleStatus } from '../components/PositionTimeline'
 import { VenueBadge } from '../components/VenueBadge'
-import { realizedReliefPct, realizedTradeNet, tradeNetLabel } from '../lib/tradeRebate'
+import { fmtLeverage, hasPendingRebate, realizedReliefPct, realizedTradeNet, roiBasisHint, roiPillTone, tradeNetLabel } from '../lib/tradeRebate'
 import { SettlementRebateRows, TradeRebateDetails } from '../components/TradeRebateDetails'
 import { useTradeJournal } from '../lib/useTradeJournal'
 import { useI18n } from '../i18n'
 import type { MessageKey } from '../i18n/zh-CN'
 import { useCurrency } from '../lib/currency'
 import { formatExecutionFee } from '../lib/executionFee'
-import { collectActiveWarnings, fmtContractQty, fmtDuration, fmtPrice, pnlTone } from '../lib/format'
+import { collectActiveWarnings, fmtContractQty, fmtDuration, fmtPrice, fmtSignedPct, pnlTone } from '../lib/format'
 import type { ClosedTrade, DashboardData, DashboardWarningItem } from '../lib/types'
 import { LegFeeCard, TradeRow } from '../components/TradeRow'
 import { PerpetualFeeHistory } from '../components/PerpetualFeeHistory'
@@ -426,6 +426,11 @@ export const TradesPage = memo(function TradesPage({
               const net = realizedTradeNet(selected)
               const relief = realizedReliefPct(selected)
               const netLabel = tradeNetLabel(selected, stillHolding)
+              const selectedLev = fmtLeverage(selected.leverage)
+              const selectedRoiHint = roiBasisHint(selected, locale, v => cur.money(v))
+              const selectedPending = hasPendingRebate(selected)
+              const selectedHasRebate = selectedPending || selected.total_rebate_usd > 0
+              const finalRoiPct = selectedPending ? selected.roi_pct : (selected.net_roi_pct ?? selected.roi_pct)
               return (
             <>
               <div
@@ -444,6 +449,9 @@ export const TradesPage = memo(function TradesPage({
                       >
                         {selected.side === 'LONG' ? t('side_long') : t('side_short')}
                       </span>
+                      {selectedLev && (
+                        <span className="otl-lev-pill sensitive">{selectedLev}</span>
+                      )}
                       <VenueBadge
                         venueId={selected.venue_id}
                         name={locale === 'en' ? selected.venue_name : selected.venue_name_zh || selected.venue_name}
@@ -479,8 +487,18 @@ export const TradesPage = memo(function TradesPage({
                     <div className={`t-kpi sensitive whitespace-nowrap ${pnlTone(net ?? 0)}`}>
                       {net == null ? t('lifecycle_unknown') : formatDisplayKpiValue(cur.signedMoney(net))}
                     </div>
-                    <div className="text-[12px] text-[var(--fg-3)] mt-0.5">
-                      {t(netLabel)}
+                    <div className="flex items-center justify-end gap-1.5 mt-0.5 flex-wrap">
+                      {selected.roi_pct != null && (
+                        <span
+                          data-testid="detail-header-roi"
+                          className={`otl-roi-pill sensitive ${roiPillTone(selected.roi_pct)}`}
+                          title={selectedRoiHint ?? undefined}
+                        >
+                          {locale === 'en' ? 'Exch ' : '交易所 '}
+                          {fmtSignedPct(selected.roi_pct)}
+                        </span>
+                      )}
+                      <span className="text-[12px] text-[var(--fg-3)]">{t(netLabel)}</span>
                     </div>
                   </div>
                 </div>
@@ -543,12 +561,39 @@ export const TradesPage = memo(function TradesPage({
                       <span className="sensitive">{formatExecutionFee(cur, selected.settlement_adjustment_usd!, 2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between pt-2 border-t border-[var(--border)] text-[13px] font-semibold">
+                  {selected.roi_pct != null && selectedHasRebate && !selectedPending && selected.net_pnl_known !== false && (
+                    <div className="flex justify-between pt-2 border-t border-[var(--border)]">
+                      <span className="text-[var(--fg-2)]">
+                        {locale === 'en' ? 'Exchange book PnL / ROI' : '交易所账面盈亏 / 收益率'}
+                      </span>
+                      <span className="sensitive font-medium">
+                        <span className={pnlTone(selected.book_pnl_usd)}>{cur.signedMoney(selected.book_pnl_usd)}</span>
+                        <span className="mx-1 text-[var(--fg-3)]">·</span>
+                        <span className={pnlTone(selected.roi_pct)}>{fmtSignedPct(selected.roi_pct)}</span>
+                      </span>
+                    </div>
+                  )}
+                  <div className={`flex items-center justify-between gap-2 ${selected.roi_pct != null && selectedHasRebate && !selectedPending && selected.net_pnl_known !== false ? 'pt-1' : 'pt-2 border-t border-[var(--border)]'} text-[13px] font-semibold`}>
                     <span>{t(netLabel)}</span>
-                    <span className={`sensitive ${pnlTone(net ?? 0)}`}>
-                      {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={`sensitive ${pnlTone(net ?? 0)}`}>
+                        {net == null ? t('lifecycle_unknown') : cur.signedMoney(net)}
+                      </span>
+                      {net != null && finalRoiPct != null && (
+                        <span
+                          data-testid="settlement-final-roi"
+                          className={`otl-roi-pill sensitive ${roiPillTone(finalRoiPct)}`}
+                        >
+                          {fmtSignedPct(finalRoiPct)}
+                        </span>
+                      )}
                     </span>
                   </div>
+                  {selectedRoiHint && (
+                    <div className="text-[11.5px] text-[var(--fg-3)]">
+                      {locale === 'en' ? 'ROI basis: ' : '收益率口径：'}{selectedRoiHint}
+                    </div>
+                  )}
                   <PartialSettlement trade={selected} />
                   {selected.total_fee_known !== false && selected.total_discount_saved_usd > 0 && (
                     <div className="flex justify-between text-[12px] text-[var(--fg-3)]">

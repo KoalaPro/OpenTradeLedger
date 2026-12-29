@@ -156,6 +156,7 @@ def build_binance_venue_ledger(
     bn_spot_tickers = bn_lb.get("spot_tickers") or {}
     bn_bnb_prices = scope.get_kv("bnb_prices", {})
     bn_commission_rates = scope.get_kv("commission_rates", {})
+    bn_observed_leverages = scope.get_kv("observed_leverages", [])
 
     account_id = getattr(store, "account_id", "binance")
     family = getattr(store, "family_rebate_context", {})
@@ -173,6 +174,7 @@ def build_binance_venue_ledger(
         binance_cashflows=binance_cashflows,
         binance_bnb_prices=bn_bnb_prices,
         binance_commission_rates=bn_commission_rates,
+        observed_leverages=bn_observed_leverages if isinstance(bn_observed_leverages, list) else (),
         journals=journals,
         now_f=now_s,
     )
