@@ -149,10 +149,12 @@ def build_htx_venue_ledger(
     trade_history_incomplete = bool(missing_financials) or any(w.startswith((
         "matches:", "matches[", "positions:", "swap_accounts:", "isolated_accounts:", "HTX /linear-swap-api/v3/",
     )) for w in warnings)
+    htx_observed_leverages = store.venue_scope("htx").get_kv("observed_leverages", [])
     raw_trades = normalize_htx_closed_trades(
         snap.get("matches") or [],
         snap.get("financials") or [],
         incomplete_financial_accounts=frozenset(missing_financials),
+        observed_leverages=htx_observed_leverages if isinstance(htx_observed_leverages, list) else (),
     )
     trades: list[dict[str, Any]] = []
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)

@@ -11,6 +11,8 @@ from opentradeledger.adapters.hyperliquid.client import (
     standalone_perp_equity,
 )
 from opentradeledger.adapters.hyperliquid.earn import vault_value, wallet_positions
+from opentradeledger.adapters.hyperliquid.records import _norm_hl_symbol
+from opentradeledger.core.venue_primitives import dec, record_observed_leverages
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -109,6 +111,24 @@ async def sync_hyperliquid_venue(
     if historical_pairs:
         raw_snap["stock_pairs"] = {**historical_pairs, **(raw_snap.get("stock_pairs") or {})}
     snap = store.upsert_plugin_snapshot("hyperliquid", raw_snap, merge_specs=HYPERLIQUID_MERGE_SPECS)
+    if "clearinghouse" not in failed_fields:
+        hl_obs = []
+        ch_raw = raw_snap.get("clearinghouse") if isinstance(raw_snap.get("clearinghouse"), dict) else {}
+        for ap in ch_raw.get("assetPositions") or []:
+            pos = ap.get("position") if isinstance(ap, dict) and isinstance(ap.get("position"), dict) else ap
+            if not isinstance(pos, dict):
+                continue
+            szi = dec(pos.get("szi"))
+            if abs(szi) <= 0:
+                continue
+            lev_obj = pos.get("leverage")
+            lev = dec(lev_obj.get("value")) if isinstance(lev_obj, dict) else dec(lev_obj)
+            if lev <= 0:
+                continue
+            sym = _norm_hl_symbol(str(pos.get("coin") or ""))
+            side = "LONG" if szi > 0 else "SHORT"
+            hl_obs.append((sym, side, lev, 0))
+        record_observed_leverages(store.venue_scope("hyperliquid"), hl_obs, now_s=now_s)
     eq_usd, has_open, fp_after = extract_hyperliquid_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,

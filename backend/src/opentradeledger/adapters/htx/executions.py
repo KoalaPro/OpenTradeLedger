@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.adapters.htx.records import (
@@ -15,7 +15,12 @@ from opentradeledger.adapters.htx.records import (
 )
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
-from opentradeledger.core.venue_primitives import sum_fees
+from opentradeledger.core.venue_primitives import (
+    index_observed_leverages,
+    match_observed_leverage,
+    sum_fees,
+    trade_roi_fields,
+)
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -39,8 +44,10 @@ def normalize_htx_closed_trades(
     financials: Optional[list[dict[str, Any]]] = None,
     *,
     incomplete_financial_accounts: frozenset[str] = frozenset(),
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Reconstructs closed USDT-M swap trades on HTX from `swap_cross_matchresults` & `swap_financial_record`."""
+    obs_lev_idx = index_observed_leverages(observed_leverages)
     funding_by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
     rebate_rows_by_account: dict[str, list[dict[str, Any]]] = {}
     consumed_fund: set[str] = set()
@@ -149,6 +156,20 @@ def normalize_htx_closed_trades(
         net_known = fee_known and funding_known
         if not net_known:
             book_pnl = net_pnl = 0.0
+        htx_obs_lev = match_observed_leverage(
+            obs_lev_idx, symbol=sym, side=trade_side, open_ms=open_ms, close_ms=close_ms,
+        )
+        htx_roi_fields = (
+            trade_roi_fields(
+                book_pnl=book_pnl if net_known else None,
+                entry_notional=en_notional,
+                leverage=htx_obs_lev,
+                net_pnl=net_pnl if net_known else None,
+                basis_override="observed_live_leverage",
+            )
+            if htx_obs_lev is not None
+            else {}
+        )
         records.append(
             {
                 **cycle_journal_keys(journal_keys or [f"htx_{mid_id}_{close_ms}"], is_partial),
@@ -160,6 +181,7 @@ def normalize_htx_closed_trades(
                 "side": trade_side,
                 "qty": round(qty, 6),
                 "contract_count": contract_count,
+                **htx_roi_fields,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(offset_pl, 4),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.bitget.balances import funding_units
@@ -12,6 +13,7 @@ from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bitget.accounting import bitget_classic_equity, bitget_principal_flows, bitget_uta_equity
 from opentradeledger.adapters.bitget.client import valid_funding_assets
 from opentradeledger.core.perp_catalog import sync_venue_perp_catalog
+from opentradeledger.core.venue_primitives import dec, norm_ms, normalize_contract_symbol, record_observed_leverages
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -118,6 +120,21 @@ async def sync_bitget_venue(
             if fk in prev_live and prev_live[fk]:
                 live[fk] = prev_live[fk]
     scope.set_kv("live_bundle", live)
+    if "futures_positions" not in failed_fields:
+        bg_obs: list[tuple[str, str, Decimal, int]] = []
+        for pos in live.get("futures_positions") or []:
+            if not isinstance(pos, dict):
+                continue
+            qty = abs(dec(pos.get("total") or pos.get("size") or pos.get("pos")))
+            lev = dec(pos.get("leverage") or pos.get("lever"))
+            if qty <= Decimal("1e-9") or lev <= 0:
+                continue
+            sym = normalize_contract_symbol(str(pos.get("symbol") or ""))
+            h_side = str(pos.get("holdSide") or pos.get("posSide") or "long").lower()
+            side = "SHORT" if "short" in h_side else "LONG"
+            upd = norm_ms(pos.get("uTime") or pos.get("updatedTime") or pos.get("cTime") or 0)
+            bg_obs.append((sym, side, lev, upd))
+        record_observed_leverages(scope, bg_obs, now_s=now_s)
 
     syms = {str(p.get("symbol") or "").strip().upper() for p in pos_hist if p.get("symbol")}
     if syms and (do_full or not scope.get_kv("fee_rates", None)):

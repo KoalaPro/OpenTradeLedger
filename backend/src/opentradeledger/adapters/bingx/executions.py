@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from opentradeledger.adapters.bingx.fill_history import (
     fill_sort_key,
@@ -12,7 +12,12 @@ from opentradeledger.adapters.bingx.records import normalize_bingx_symbol
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
-from opentradeledger.core.venue_primitives import sum_fees
+from opentradeledger.core.venue_primitives import (
+    index_observed_leverages,
+    match_observed_leverage,
+    sum_fees,
+    trade_roi_fields,
+)
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -35,8 +40,11 @@ def _bingx_fee_cost(fill: dict[str, Any]) -> float | None:
 def normalize_bingx_closed_trades(
     fills: list[dict[str, Any]],
     income_rows: Optional[list[dict[str, Any]]] = None,
+    *,
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Reconstructs closed perpetual trades on BingX from `allFillOrders` & `income` ledger."""
+    obs_lev_idx = index_observed_leverages(observed_leverages)
     receipts = snapshot_rebate_receipts("bingx", {"income": income_rows or []})
     rebates_total = sum_fees(float(r.amount) for r in receipts if r.currency in {"USDT", "USD", "USDC"})
     fees_total = sum(max(0.0, _bingx_fee_cost(f) or 0.0) for f in fills if isinstance(f, dict))
@@ -116,6 +124,20 @@ def normalize_bingx_closed_trades(
         fees_known = en_known and ex_known
         if not fees_known:
             book_pnl = net_pnl = 0.0
+        bx_obs_lev = match_observed_leverage(
+            obs_lev_idx, symbol=sym, side=trade_side, open_ms=open_ms, close_ms=close_ms,
+        )
+        bx_roi_fields = (
+            trade_roi_fields(
+                book_pnl=book_pnl if fees_known else None,
+                entry_notional=en_notional,
+                leverage=bx_obs_lev,
+                net_pnl=net_pnl if fees_known else None,
+                basis_override="observed_live_leverage",
+            )
+            if bx_obs_lev is not None
+            else {}
+        )
         records.append(
             {
                 **cycle_journal_keys(journal_keys or [f"bingx_{oid_id}_{close_ms}"], is_partial),
@@ -126,6 +148,7 @@ def normalize_bingx_closed_trades(
                 "symbol": sym,
                 "side": trade_side,
                 "qty": round(qty, 8),
+                **bx_roi_fields,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(realized_pnl, 4),

@@ -167,9 +167,11 @@ def build_bingx_venue_ledger(
             }
         )
 
+    bx_observed_leverages = store.venue_scope("bingx").get_kv("observed_leverages", [])
     raw_trades = normalize_bingx_closed_trades(
         snap.get("fills") or [],
         snap.get("income") or [],
+        observed_leverages=bx_observed_leverages if isinstance(bx_observed_leverages, list) else (),
     )
     trades: list[dict[str, Any]] = []
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)

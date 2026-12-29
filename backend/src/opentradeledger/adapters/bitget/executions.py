@@ -22,6 +22,8 @@ from opentradeledger.core.venue_primitives import (
     f2,
     fmt_bj,
     format_duration_zh,
+    index_observed_leverages,
+    match_observed_leverage,
     merge_legacy_journal_entries,
     norm_ms,
     norm_sec,
@@ -112,7 +114,9 @@ def _build_bitget_closed_records(
     spot_tickers: Mapping[str, Any],
     journals: Mapping[str, Mapping[str, Any]],
     now_f: float,
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    obs_lev_idx = index_observed_leverages(observed_leverages)
     bgb_px = dec(spot_tickers.get("BGB"), "0")
     sym_rates: dict[str, dict[str, Decimal]] = {}
     if isinstance(bitget_fee_rates, Mapping):
@@ -509,11 +513,24 @@ def _build_bitget_closed_records(
         tot_bgb_q_rec = dr["en_bgb_q"] + dr["ex_bgb_q"]
         tot_bgb_sav_rec = dr["en_bgb_sav"] + dr["ex_bgb_sav"]
 
+        bg_native_lev = dr.get("leverage")
+        bg_obs_lev = (
+            match_observed_leverage(
+                obs_lev_idx,
+                symbol=dr["contract"],
+                side=dr["side_str"],
+                open_ms=dr["t_open_ms"],
+                close_ms=dr["t_close_ms"],
+            )
+            if not (bg_native_lev and dec(bg_native_lev) > 0)
+            else None
+        )
         bg_roi_fields = trade_roi_fields(
             book_pnl=book_pnl,
             entry_notional=dr["en_not"],
-            leverage=dr.get("leverage"),
+            leverage=bg_native_lev if (bg_native_lev and dec(bg_native_lev) > 0) else bg_obs_lev,
             net_pnl=exp_net,
+            basis_override="observed_live_leverage" if bg_obs_lev is not None else None,
         )
 
         records.append(

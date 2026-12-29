@@ -151,11 +151,13 @@ def build_kucoin_venue_ledger(
             }
         )
 
+    kc_observed_leverages = store.venue_scope("kucoin").get_kv("observed_leverages", [])
     raw_trades = normalize_kucoin_closed_trades(
         snap.get("history_positions") or [],
         snap.get("fills") or [],
         snap.get("tx_history") or [],
         positions=snap.get("positions") or [],
+        observed_leverages=kc_observed_leverages if isinstance(kc_observed_leverages, list) else (),
     )
     trades: list[dict[str, Any]] = []
     daily_pnl: dict[str, Decimal] = defaultdict(Decimal)

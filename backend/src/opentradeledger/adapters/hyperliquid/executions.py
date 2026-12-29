@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from opentradeledger.adapters.cycle_evidence import cycle_journal_keys, event_fill, usd_fee
 from opentradeledger.adapters.hyperliquid.records import _norm_hl_symbol, funding_record_key
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
-from opentradeledger.core.venue_primitives import sum_fees
+from opentradeledger.core.venue_primitives import (
+    index_observed_leverages,
+    match_observed_leverage,
+    sum_fees,
+    trade_roi_fields,
+)
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -20,8 +25,11 @@ def _fmt_bj_ms(ms: int) -> str:
 def normalize_hyperliquid_closed_trades(
     fills: list[dict[str, Any]],
     funding_rows: Optional[list[dict[str, Any]]] = None,
+    *,
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Reconstructs closed perpetual trades with exact entry/exit fees, Maker rebates (`fee < 0`), and funding."""
+    obs_lev_idx = index_observed_leverages(observed_leverages)
     sorted_fills = sorted(
         (f for f in fills if isinstance(f, dict) and not str(f.get("coin") or "").startswith("@")),
         key=lambda f: (int(f.get("time") or 0), int(f.get("tid") or 0)),
@@ -101,6 +109,20 @@ def normalize_hyperliquid_closed_trades(
 
         if not net_known:
             book_pnl = net_pnl = 0.0
+        hl_obs_lev = match_observed_leverage(
+            obs_lev_idx, symbol=sym, side=trade_side, open_ms=open_ms, close_ms=close_ms,
+        )
+        hl_roi_fields = (
+            trade_roi_fields(
+                book_pnl=book_pnl if net_known else None,
+                entry_notional=entry_notional,
+                leverage=hl_obs_lev,
+                net_pnl=net_pnl if net_known else None,
+                basis_override="observed_live_leverage",
+            )
+            if hl_obs_lev is not None
+            else {}
+        )
         records.append(
             {
                 **cycle_journal_keys(journal_keys or [f"hl_{tid_str}_{close_ms}"], is_partial),
@@ -111,6 +133,7 @@ def normalize_hyperliquid_closed_trades(
                 "symbol": sym,
                 "side": trade_side,
                 "qty": round(qty, 8),
+                **hl_roi_fields,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(closed_pnl, 4),

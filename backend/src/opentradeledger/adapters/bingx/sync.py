@@ -11,7 +11,8 @@ from opentradeledger.adapters.bingx.accounting import principal_movements
 from opentradeledger.adapters.transfer_valuation import update_transfer_prices
 from opentradeledger.adapters.bingx.client import BingxApiError, bingx_spot_quantity
 from opentradeledger.adapters.bingx.fill_history import DAY, fill_key, fill_time, reconcile_fills
-from opentradeledger.core.venue_primitives import STABLECOINS
+from opentradeledger.adapters.bingx.records import normalize_bingx_symbol
+from opentradeledger.core.venue_primitives import STABLECOINS, dec, record_observed_leverages
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -126,6 +127,21 @@ async def sync_bingx_venue(
 
     await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("bingx", raw_snap, merge_specs=BINGX_MERGE_SPECS, validate=reconcile_snapshot)
+    if "positions" not in failed_fields:
+        bx_obs = []
+        for pos in raw_snap.get("positions") or []:
+            if not isinstance(pos, dict):
+                continue
+            raw_amt = dec(pos.get("positionAmt") or pos.get("availableAmt"))
+            lev = dec(pos.get("leverage"))
+            if abs(raw_amt) <= 0 or lev <= 0:
+                continue
+            p_side = str(pos.get("positionSide") or "").upper()
+            side = p_side if p_side in {"LONG", "SHORT"} else ("LONG" if raw_amt > 0 else "SHORT")
+            sym = normalize_bingx_symbol(str(pos.get("symbol") or ""))
+            upd = int(float(pos.get("updateTime") or 0))
+            bx_obs.append((sym, side, lev, upd))
+        record_observed_leverages(store.venue_scope("bingx"), bx_obs, now_s=now_s)
     points = ((coin, timestamp) for coin, amount, timestamp in principal_movements(snap) if amount)
     await update_transfer_prices(
         store.venue_scope("bingx"), points, lambda coin, ts: client.fetch_transfer_close(coin, ts), now_s,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from opentradeledger.adapters.cycle_evidence import (
     cycle_journal_keys,
@@ -18,7 +18,14 @@ from opentradeledger.adapters.kucoin.records import (
 )
 from opentradeledger.core.position_lifecycle import build_position_events, dated_cash
 from opentradeledger.core.rebate_evidence import snapshot_rebate_receipts
-from opentradeledger.core.venue_primitives import dec, normalize_internal_record_to_public_trade, sum_fees
+from opentradeledger.core.venue_primitives import (
+    dec,
+    index_observed_leverages,
+    match_observed_leverage,
+    normalize_internal_record_to_public_trade,
+    sum_fees,
+    trade_roi_fields,
+)
 
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -72,6 +79,10 @@ def _allocate_kucoin_wallet_rebates(records: list[dict[str, Any]], wallet_rebate
                      net_fee_usd=float(dec(trade["total_fee_usd"]) - allocated))
         if trade["net_pnl_known"]:
             trade["net_pnl_usd"] = round(float(dec(trade["book_pnl_usd"]) + allocated), 4)
+            if trade.get("roi_pct") is not None and trade.get("roi_margin_usd") and float(trade["roi_margin_usd"]) > 0:
+                trade["net_roi_pct"] = round(
+                    float(dec(trade["net_pnl_usd"]) / dec(trade["roi_margin_usd"]) * Decimal("100")), 2
+                )
         # A parent-only fee cannot substantiate amounts on its two legs.
         legs = [trade["entry_leg"], trade["exit_leg"]]
         if not all(leg["fee_known"] for leg in legs):
@@ -101,9 +112,12 @@ def normalize_kucoin_closed_trades(
     history_positions: list[dict[str, Any]],
     fills: list[dict[str, Any]],
     tx_history: Optional[list[dict[str, Any]]] = None,
-    *, positions: Optional[list[dict[str, Any]]] = None,
+    *,
+    positions: Optional[list[dict[str, Any]]] = None,
+    observed_leverages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Normalizes KuCoin Futures closed positions with per-leg Maker/Taker fees, funding, and rebates."""
+    obs_lev_idx = index_observed_leverages(observed_leverages)
     fills_by_sym: dict[str, list[dict[str, Any]]] = {}
     fills_by_order: dict[tuple[str, str], list[dict[str, Any]]] = {}
     seen_trade_ids: set[tuple[str, str]] = set()
@@ -234,6 +248,8 @@ def normalize_kucoin_closed_trades(
                 "has_explicit_gross": has_explicit_gross,
                 "position_id": pos_id_raw,
                 "close_id": close_id_raw,
+                "leverage": float(row.get("leverage") or row.get("realLeverage") or 0.0),
+                "roe": row.get("roe"),
             }
         )
 
@@ -429,6 +445,24 @@ def normalize_kucoin_closed_trades(
                     }
                 )
 
+        kc_native_levs = [float(p.get("leverage") or 0.0) for p in grp if float(p.get("leverage") or 0.0) > 0]
+        kc_native_lev = kc_native_levs[-1] if kc_native_levs else 0.0
+        kc_roe = grp[0].get("roe") if len(grp) == 1 else None
+        kc_obs_lev = (
+            match_observed_leverage(
+                obs_lev_idx, symbol=sym, side=side, open_ms=open_ms, close_ms=close_ms,
+            )
+            if kc_native_lev <= 0
+            else None
+        )
+        kc_roi_fields = trade_roi_fields(
+            book_pnl=book_pnl if net_known else None,
+            entry_notional=entry_notional,
+            leverage=kc_native_lev if kc_native_lev > 0 else kc_obs_lev,
+            reported_ratio=kc_roe,
+            net_pnl=book_pnl if net_known else None,
+            basis_override="observed_live_leverage" if (kc_roe in (None, "") and kc_native_lev <= 0 and kc_obs_lev is not None) else None,
+        )
         records.append(
             {
                 **cycle_journal_keys(keys, is_partial_kc),
@@ -440,6 +474,7 @@ def normalize_kucoin_closed_trades(
                 "side": side,
                 "qty": round(eff_coin_qty, 8) if eff_coin_qty else None,
                 "contract_count": qty if qty and mult != 1.0 else None,
+                **kc_roi_fields,
                 "open_time_ms": open_ms,
                 "close_time_ms": close_ms,
                 "gross_pnl_usd": round(gross_pnl, 4),

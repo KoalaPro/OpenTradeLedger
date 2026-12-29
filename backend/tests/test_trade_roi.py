@@ -6,15 +6,20 @@ from pathlib import Path
 from opentradeledger.adapters.base import AdapterMeta
 from opentradeledger.adapters.binance.executions import _build_binance_closed_records
 from opentradeledger.adapters.binance.sync import _record_observed_leverages
+from opentradeledger.adapters.bingx.executions import normalize_bingx_closed_trades
 from opentradeledger.adapters.bitget.executions import _build_bitget_closed_records
 from opentradeledger.adapters.bybit.executions import normalize_bybit_closed_trades
 from opentradeledger.adapters.easicoin.executions import _build_easicoin_closed_records
 from opentradeledger.adapters.gate.futures import _build_gate_futures_records
+from opentradeledger.adapters.htx.executions import normalize_htx_closed_trades
+from opentradeledger.adapters.hyperliquid.executions import normalize_hyperliquid_closed_trades
+from opentradeledger.adapters.kucoin.executions import normalize_kucoin_closed_trades
 from opentradeledger.adapters.mexc.executions import _build_mexc_closed_records
 from opentradeledger.adapters.okx.executions import normalize_okx_closed_trades
 from opentradeledger.core.store import LedgerStore
 from opentradeledger.core.venue_primitives import (
     normalize_internal_record_to_public_trade,
+    record_observed_leverages,
     trade_roi_fields,
 )
 
@@ -388,3 +393,152 @@ def test_binance_option3_live_leverage_capture_and_matching(tmp_path: Path) -> N
     assert eth["roi_basis"] == "observed_live_leverage"
     assert eth["roi_pct"] == 23.0
     assert eth["net_roi_pct"] == 23.0
+
+
+def test_bitget_bingx_htx_hyperliquid_kucoin_roi_and_observed_leverages(tmp_path: Path) -> None:
+    store = LedgerStore(tmp_path / "all_venues.db")
+    t_open_s = 1767000000
+    t_mid_s = t_open_s + 120
+    t_close_s = t_open_s + 600
+    t_open_ms = t_open_s * 1000
+    t_close_ms = t_close_s * 1000
+
+    # 1) Bitget UTA v3 (no historical leverage) matches observed live leverage snapshot
+    bg_scope = store.venue_scope("bitget")
+    record_observed_leverages(bg_scope, [("ETH_USDT", "LONG", 20, t_open_ms)], now_s=t_mid_s)
+    bg_snaps = bg_scope.get_kv("observed_leverages", [])
+    bg_recs, _ = _build_bitget_closed_records(
+        bitget_positions_history=[
+            {
+                "positionId": "bg-uta-1",
+                "symbol": "ETHUSDT",
+                "posSide": "long",
+                "closeTotalPos": "1",
+                "openPriceAvg": "2000",
+                "closePriceAvg": "2040",
+                "cumRealisedPnl": "40",
+                "netProfit": "38",
+                "openFeeTotal": "-1",
+                "closeFeeTotal": "-1",
+                "totalFunding": "0",
+                "createdTime": str(t_open_ms),
+                "updatedTime": str(t_close_ms),
+            }
+        ],
+        bitget_fills=[],
+        bitget_orders=[],
+        bitget_bills=[],
+        bitget_fee_rates={},
+        transfer_prices={},
+        spot_tickers={},
+        observed_leverages=bg_snaps,
+        journals={},
+        now_f=float(t_close_s + 60),
+    )
+    assert bg_recs[0]["leverage"] == 20.0
+    assert bg_recs[0]["roi_basis"] == "observed_live_leverage"
+    # margin = 2000 / 20 = 100; book_pnl = 38 -> 38.0%
+    assert bg_recs[0]["roi_pct"] == 38.0
+
+    # 2) BingX matches observed live leverage snapshot
+    bx_scope = store.venue_scope("bingx")
+    record_observed_leverages(bx_scope, [("ETH_USDT", "LONG", 10, t_open_ms)], now_s=t_mid_s)
+    bx_recs = normalize_bingx_closed_trades(
+        fills=[
+            {"orderId": "o1", "symbol": "ETH-USDT", "side": "BUY", "positionSide": "LONG", "qty": "1", "price": "2000", "quoteQty": "2000", "commission": "-1", "commissionAsset": "USDT", "realizedPnl": "0", "filledTime": t_open_ms},
+            {"orderId": "o2", "symbol": "ETH-USDT", "side": "SELL", "positionSide": "LONG", "qty": "1", "price": "2050", "quoteQty": "2050", "commission": "-1", "commissionAsset": "USDT", "realizedPnl": "50", "filledTime": t_close_ms},
+        ],
+        income_rows=[],
+        observed_leverages=bx_scope.get_kv("observed_leverages", []),
+    )
+    assert bx_recs[0]["leverage"] == 10.0
+    assert bx_recs[0]["roi_basis"] == "observed_live_leverage"
+    # margin = 2000 / 10 = 200; book_pnl = 50 - 2 = 48 -> 24.0%
+    assert bx_recs[0]["roi_pct"] == 24.0
+
+    # 3) HTX matches observed live leverage snapshot
+    htx_scope = store.venue_scope("htx")
+    record_observed_leverages(htx_scope, [("ETH_USDT", "LONG", 20, t_open_ms)], now_s=t_mid_s)
+    htx_recs = normalize_htx_closed_trades(
+        matches=[
+            {"match_id": 1, "order_id": "h1", "contract_code": "ETH-USDT", "direction": "buy", "offset": "open", "trade_volume": 10, "trade_price": 2000, "trade_turnover": 2000, "trade_fee": -1, "fee_asset": "USDT", "role": "taker", "create_date": t_open_ms},
+            {"match_id": 2, "order_id": "h2", "contract_code": "ETH-USDT", "direction": "sell", "offset": "close", "trade_volume": 10, "trade_price": 2050, "trade_turnover": 2050, "trade_fee": -1, "fee_asset": "USDT", "offset_profitloss": 50, "role": "taker", "create_date": t_close_ms},
+        ],
+        financials=[],
+        observed_leverages=htx_scope.get_kv("observed_leverages", []),
+    )
+    assert htx_recs[0]["leverage"] == 20.0
+    assert htx_recs[0]["roi_basis"] == "observed_live_leverage"
+    # margin = 2000 / 20 = 100; book_pnl = 48 -> 48.0%
+    assert htx_recs[0]["roi_pct"] == 48.0
+
+    # 4) Hyperliquid matches observed live leverage snapshot (Hyperliquid perps normalize to *_USDC)
+    hl_scope = store.venue_scope("hyperliquid")
+    record_observed_leverages(hl_scope, [("ETH_USDC", "LONG", 25, t_open_ms)], now_s=t_mid_s)
+    hl_recs = normalize_hyperliquid_closed_trades(
+        fills=[
+            {"tid": 1, "oid": 10, "coin": "ETH", "side": "B", "dir": "Open Long", "sz": "1", "px": "2000", "fee": "1", "feeToken": "USDC", "closedPnl": "0", "crossed": True, "time": t_open_ms},
+            {"tid": 2, "oid": 11, "coin": "ETH", "side": "A", "dir": "Close Long", "sz": "1", "px": "2040", "fee": "1", "feeToken": "USDC", "closedPnl": "40", "crossed": True, "time": t_close_ms},
+        ],
+        funding_rows=[],
+        observed_leverages=hl_scope.get_kv("observed_leverages", []),
+    )
+    assert hl_recs[0]["leverage"] == 25.0
+    assert hl_recs[0]["roi_basis"] == "observed_live_leverage"
+    # margin = 2000 / 25 = 80; book_pnl = 38 -> 47.5%
+    assert hl_recs[0]["roi_pct"] == 47.5
+
+    # 5) KuCoin: native `roe` (plus wallet rebate updating `net_roi_pct`) AND observed leverage fallback
+    kc_scope = store.venue_scope("kucoin")
+    record_observed_leverages(kc_scope, [("BTC_USDT", "SHORT", 10, t_open_ms)], now_s=t_mid_s)
+    kc_recs = normalize_kucoin_closed_trades(
+        history_positions=[
+            {
+                "positionId": "kc1",
+                "symbol": "ETHUSDTM",
+                "side": "long",
+                "openTime": t_open_ms,
+                "closeTime": t_close_ms,
+                "openPrice": "2000",
+                "closePrice": "2050",
+                "closeSize": "1",
+                "multiplier": "1",
+                "openValue": "2000",
+                "closeValue": "2050",
+                "tradeFee": "2",
+                "fundingFee": "0",
+                "pnl": "48",
+                "realisedGrossPnl": "50",
+                "leverage": "20",
+                "roe": "0.48",
+            },
+            {
+                "positionId": "kc2",
+                "symbol": "XBTUSDTM",
+                "side": "short",
+                "openTime": t_open_ms,
+                "closeTime": t_close_ms + 1000,
+                "openPrice": "90000",
+                "closePrice": "89000",
+                "closeSize": "1",
+                "multiplier": "0.01",
+                "openValue": "900",
+                "closeValue": "890",
+                "tradeFee": "1",
+                "fundingFee": "0",
+                "pnl": "9",
+                "realisedGrossPnl": "10",
+            },
+        ],
+        fills=[],
+        tx_history=[],
+        observed_leverages=kc_scope.get_kv("observed_leverages", []),
+    )
+    kc_by_sym = {r["symbol"]: r for r in kc_recs}
+    assert kc_by_sym["ETH_USDT"]["leverage"] == 20.0
+    assert kc_by_sym["ETH_USDT"]["roi_pct"] == 48.0
+    assert kc_by_sym["ETH_USDT"]["roi_basis"] == "exchange_reported"
+    assert kc_by_sym["BTC_USDT"]["leverage"] == 10.0
+    assert kc_by_sym["BTC_USDT"]["roi_basis"] == "observed_live_leverage"
+    # margin = 900 / 10 = 90; book_pnl = 9 -> 10.0%
+    assert kc_by_sym["BTC_USDT"]["roi_pct"] == 10.0

@@ -433,6 +433,115 @@ def normalize_exit_batch_to_public(
     }
 
 
+MAX_OBSERVED_LEVERAGES = 500
+OBSERVED_LEVERAGE_MERGE_GAP_MS = 3600 * 1000
+
+
+def _canonical_lev_symbol(symbol: str) -> str:
+    return normalize_contract_symbol(str(symbol or "").strip().upper()).replace("_", "").upper()
+
+
+def record_observed_leverages(
+    scope: Any,
+    observations: Sequence[tuple[str, str, Decimal | float | str, int]],
+    *,
+    now_s: int,
+    max_entries: int = MAX_OBSERVED_LEVERAGES,
+) -> None:
+    """Persist live open-position leverage snapshots into `scope` KV for future closed-trade ROI."""
+    if not observations:
+        return
+    seen_ms = int(now_s) * 1000
+    raw_existing = scope.get_kv("observed_leverages", [])
+    entries: list[dict[str, Any]] = [
+        dict(item) for item in raw_existing if isinstance(item, dict)
+    ] if isinstance(raw_existing, list) else []
+    changed = False
+    for raw_sym, raw_side, raw_lev, upd_ms in observations:
+        sym = _canonical_lev_symbol(raw_sym)
+        side = str(raw_side or "").strip().upper()
+        lev = dec(raw_lev)
+        if not sym or side not in ("LONG", "SHORT") or lev <= 0:
+            continue
+        lev_f = round(float(lev), 2)
+        upd_i = int(upd_ms or 0)
+        merged = False
+        for existing in reversed(entries):
+            if _canonical_lev_symbol(str(existing.get("symbol") or "")) == sym and existing.get("side") == side:
+                same_lev = abs(float(existing.get("leverage") or 0.0) - lev_f) <= 1e-6
+                prev_last = int(existing.get("last_seen_ms") or 0)
+                prev_upd = int(existing.get("update_ms") or 0)
+                if same_lev and (
+                    (0 <= seen_ms - prev_last <= OBSERVED_LEVERAGE_MERGE_GAP_MS)
+                    or (upd_i > 0 and prev_upd == upd_i)
+                ):
+                    if seen_ms > prev_last:
+                        existing["last_seen_ms"] = seen_ms
+                    if upd_i > prev_upd:
+                        existing["update_ms"] = upd_i
+                    merged = True
+                    changed = True
+                break
+        if not merged:
+            entries.append(
+                {
+                    "symbol": sym,
+                    "side": side,
+                    "leverage": lev_f,
+                    "first_seen_ms": seen_ms,
+                    "last_seen_ms": seen_ms,
+                    "update_ms": upd_i,
+                }
+            )
+            changed = True
+    if changed:
+        if len(entries) > max_entries:
+            entries = entries[-max_entries:]
+        scope.set_kv("observed_leverages", entries)
+
+
+def index_observed_leverages(
+    observed_leverages: Sequence[Mapping[str, Any]] | None,
+) -> dict[tuple[str, str], list[tuple[int, int, float]]]:
+    idx: dict[tuple[str, str], list[tuple[int, int, float]]] = {}
+    for item in observed_leverages or ():
+        if not isinstance(item, Mapping):
+            continue
+        o_sym = _canonical_lev_symbol(str(item.get("symbol") or ""))
+        o_side = str(item.get("side") or "").strip().upper()
+        o_lev = dec(item.get("leverage"))
+        f_ms = int(float(item.get("first_seen_ms") or item.get("seen_ms") or 0))
+        l_ms = int(float(item.get("last_seen_ms") or f_ms))
+        if o_sym and o_side in ("LONG", "SHORT") and o_lev > 0 and f_ms > 0:
+            idx.setdefault((o_sym, o_side), []).append((f_ms, max(f_ms, l_ms), float(o_lev)))
+    return idx
+
+
+def match_observed_leverage(
+    obs_index: Mapping[tuple[str, str], Sequence[tuple[int, int, float]]],
+    *,
+    symbol: str,
+    side: str,
+    open_ms: int,
+    close_ms: int,
+    tol_ms: int = 2000,
+) -> float | None:
+    if not obs_index or open_ms <= 0 or close_ms <= 0:
+        return None
+    cands = obs_index.get((_canonical_lev_symbol(symbol), str(side or "").strip().upper()))
+    if not cands:
+        return None
+    matched = [
+        (l_ms, lev_v)
+        for f_ms, l_ms, lev_v in cands
+        if f_ms <= close_ms + tol_ms and l_ms >= open_ms - tol_ms
+    ]
+    if not matched:
+        return None
+    matched.sort(key=lambda pair: pair[0])
+    return matched[-1][1]
+
+
 def trade_roi_fields(
     *,
     book_pnl: Decimal | float | None,

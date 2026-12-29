@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from opentradeledger.adapters.htx.wallets import wallet_rows
+from opentradeledger.adapters.htx.records import normalize_htx_symbol
+from opentradeledger.core.venue_primitives import dec, record_observed_leverages
 from opentradeledger.adapters.base import VenueSyncOutcome
 from opentradeledger.adapters.stock_fill_sync import collect_stock_fills, stock_fill_key
 from opentradeledger.adapters.fill_history_retry import fill_history_retry
@@ -94,6 +96,19 @@ async def sync_htx_venue(
         extract_htx_snapshot_activity(raw_snap)
     await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("htx", raw_snap, merge_specs=HTX_MERGE_SPECS)
+    if "positions" not in failed_fields:
+        htx_obs = []
+        for pos in raw_snap.get("positions") or []:
+            if not isinstance(pos, dict):
+                continue
+            vol = abs(dec(pos.get("volume")))
+            lev = dec(pos.get("lever_rate"))
+            if vol <= 0 or lev <= 0:
+                continue
+            sym = normalize_htx_symbol(str(pos.get("contract_code") or ""))
+            side = "LONG" if str(pos.get("direction") or "").lower() == "buy" else "SHORT"
+            htx_obs.append((sym, side, lev, 0))
+        record_observed_leverages(store.venue_scope("htx"), htx_obs, now_s=now_s)
     eq_usd, has_open, fp_after = extract_htx_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,

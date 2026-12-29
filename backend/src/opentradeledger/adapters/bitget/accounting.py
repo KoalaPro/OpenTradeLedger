@@ -113,6 +113,7 @@ def build_bitget_venue_ledger(
     bg_uid = str(bg_lb.get("uid") or "")
     bg_spot_tickers = bg_lb.get("spot_tickers") or {}
     bg_fee_rates = scope.get_kv("fee_rates", {})
+    bg_observed_leverages = scope.get_kv("observed_leverages", [])
 
     bg_closed_records, bg_meta = _build_bitget_closed_records(
         bitget_positions_history=pos_hist,
@@ -124,6 +125,7 @@ def build_bitget_venue_ledger(
         transfer_prices=scope.get_kv(PRICE_KEY, {}),
         bitget_fee_rates=bg_fee_rates,
         spot_tickers=bg_spot_tickers,
+        observed_leverages=bg_observed_leverages if isinstance(bg_observed_leverages, list) else (),
         journals=journals,
         now_f=now_s,
     )

@@ -16,7 +16,8 @@ from opentradeledger.adapters.kucoin.client import (
     kucoin_position_unique_key,
     kucoin_spot_balance,
 )
-from opentradeledger.core.venue_primitives import STABLECOINS
+from opentradeledger.adapters.kucoin.records import _kucoin_ts_ms, normalize_kucoin_symbol
+from opentradeledger.core.venue_primitives import STABLECOINS, dec, record_observed_leverages
 
 if TYPE_CHECKING:
     from opentradeledger.core.store import LedgerStore
@@ -112,6 +113,20 @@ async def sync_kucoin_venue(
         extract_kucoin_snapshot_activity(raw_snap)
     await collect_stock_fills(client, raw_snap, existing_snap, now_s, force_full)
     snap = store.upsert_plugin_snapshot("kucoin", raw_snap, merge_specs=KUCOIN_MERGE_SPECS)
+    if "positions" not in failed_fields:
+        kc_obs = []
+        for pos in raw_snap.get("positions") or []:
+            if not isinstance(pos, dict) or not pos.get("isOpen", True):
+                continue
+            raw_qty = dec(pos.get("currentQty"))
+            lev = dec(pos.get("realLeverage") or pos.get("leverage"))
+            if abs(raw_qty) <= 0 or lev <= 0:
+                continue
+            sym = normalize_kucoin_symbol(str(pos.get("symbol") or ""))
+            side = "LONG" if raw_qty > 0 else "SHORT"
+            upd = _kucoin_ts_ms(pos.get("openingTimestamp") or pos.get("currentTimestamp") or 0)
+            kc_obs.append((sym, side, lev, upd))
+        record_observed_leverages(store.venue_scope("kucoin"), kc_obs, now_s=now_s)
     eq_usd, has_open, fp_after = extract_kucoin_snapshot_activity(snap)
     return VenueSyncOutcome(
         equity_usd=eq_usd,
