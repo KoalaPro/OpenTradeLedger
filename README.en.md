@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.48** · Architectural 4:8 Settings redesign with two-way scroll-spy navigation, keyless account renaming synchronized across all pages, dawn-shimmer equity goal milestone animations, periodic tab-visible update checks, and SQLite-fingerprinted read caching for faster multi-account dashboards. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.48)
+**v1.4.49** · Exchange-native order ROI, post-rebate ROI, and leverage badges across all 11 exchanges (with live-position leverage snapshot capture for venues without historical leverage APIs), post-rebate actual net fee breakdown (with blended bps) in trade settlement details, and automatic EasiCoin rebate arrival recognition with small-deposit protection. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.49)
 
 ---
 
