@@ -142,6 +142,26 @@ async def sync_easicoin_venue(
                     live[fk] = prev_live[fk]
 
     scope.set_kv("live_bundle", live)
+    if "funding_balances" not in failed_fields and isinstance(live.get("funding_balances"), list):
+        cur_f_usdt = sum(
+            (
+                float(fnd.get("total_equity") or fnd.get("available_balance") or fnd.get("balance") or 0.0)
+                for fnd in live.get("funding_balances") or []
+                if isinstance(fnd, dict) and str(fnd.get("coin") or fnd.get("token_name") or "").upper() in USD_CASH_ASSETS
+            ),
+            0.0,
+        )
+        prev_f_usdt = scope.get_kv("last_funding_usdt_usd", None)
+        if prev_f_usdt is not None:
+            delta = round(cur_f_usdt - float(prev_f_usdt), 6)
+            if delta > 0.0005:
+                raw_events = scope.get_kv("funding_usdt_events", [])
+                ev_list = [dict(e) for e in raw_events if isinstance(e, dict)] if isinstance(raw_events, list) else []
+                ev_list.append({"ms": int(now_s) * 1000, "delta": delta, "balance": round(cur_f_usdt, 6)})
+                if len(ev_list) > 200:
+                    ev_list = ev_list[-200:]
+                scope.set_kv("funding_usdt_events", ev_list)
+        scope.set_kv("last_funding_usdt_usd", round(cur_f_usdt, 6))
     transfers_complete = not getattr(client, "_transfer_warnings", None)
     scope.set_kv("trade_history_checked_v2", not trade_warnings)
     complete = transfers_complete and not trade_warnings

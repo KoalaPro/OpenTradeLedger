@@ -25,6 +25,7 @@ def _reconcile_easicoin_rebates_and_principal(
     ec_unrealized_usd: Decimal,
     now_f: float,
     confirmed_transfers: Sequence[Mapping[str, Any]] = (),
+    funding_usdt_events: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[Decimal, Decimal, str]:
     leg_fee_events: list[tuple[float, Decimal]] = []
     total_ec_fees = Decimal("0")
@@ -108,7 +109,7 @@ def _reconcile_easicoin_rebates_and_principal(
         est_total_reb = total_ec_fees * running_observed_rate
         untransferred_rebate = min(
             ec_funding_usdt_usd,
-            max(Decimal("0"), est_total_reb - claimed_rebate_transfers_usd + Decimal("0.05")),
+            max(Decimal("0"), est_total_reb - claimed_rebate_transfers_usd + Decimal("0.0005")),
         )
     elif total_ec_fees > 0 and Decimal("0") < ec_funding_usdt_usd <= (total_ec_fees * Decimal("0.98")):
         untransferred_rebate = ec_funding_usdt_usd
@@ -165,8 +166,15 @@ def _reconcile_easicoin_rebates_and_principal(
         ec_live_rebate_rate = Decimal("0")
 
     has_rebate_channel = ec_live_rebate_rate > 0
+    has_confirmed_channel = any(bool(t.get("confirmed")) for t in confirmed_transfers)
     confirmed_legs = allocate_confirmed(ec_closed_records, confirmed_transfers)
     remaining_pool = estimated_rebate_pool
+    funding_jump_ms = [
+        int(ev.get("ms") or 0)
+        for ev in (funding_usdt_events or ())
+        if isinstance(ev, Mapping) and dec(ev.get("delta")) > Decimal("0.0005") and int(ev.get("ms") or 0) > 0
+    ]
+    funding_jump_ms.sort()
 
     for rec in ec_closed_records:
         raw_closed_pnl = dec(rec.pop("_raw_closed_pnl", rec["gate_book_pnl_usd"]))
@@ -176,28 +184,68 @@ def _reconcile_easicoin_rebates_and_principal(
         raw_entry_mf = dec(rec.pop("_raw_entry_maker_fee", rec["entry_leg"]["maker_fee_usd"]))
         raw_exit_mf = dec(rec.pop("_raw_exit_maker_fee", rec["exit_leg"]["maker_fee_usd"]))
         t_close = float(rec["close_time_sec"])
+        t_close_ms = int(rec.get("close_time_ms") or int(t_close * 1000))
         is_fresh = has_rebate_channel and ((now_f - t_close) <= EC_PENDING_REBATE_WINDOW_SEC)
 
-        rec_pending = rec_settled = Decimal("0")
-        dates = []
-        for leg_name, leg_fee, leg_mf in (
+        leg_specs = (
             ("entry_leg", raw_entry_fee, raw_entry_mf),
             ("exit_leg", raw_exit_fee, raw_exit_mf),
-        ):
+        )
+        leg_prep: list[tuple[str, Decimal, Decimal, Decimal, Decimal, Sequence[tuple[int, Decimal]]]] = []
+        rec_target_total = Decimal("0")
+        rec_pool_total = Decimal("0")
+        rec_has_confirmed = False
+        for leg_name, leg_fee, leg_mf in leg_specs:
+            if leg_fee <= 0:
+                leg_prep.append((leg_name, leg_fee, leg_mf, Decimal("0"), Decimal("0"), ()))
+                continue
+            shares = confirmed_legs.get((rec["record_key"], leg_name), ())
+            target_reb = leg_fee * ec_live_rebate_rate
+            if shares:
+                rec_has_confirmed = True
+                conf_sum = sum((v for _, v in shares), Decimal("0"))
+                pool_share = min(conf_sum, remaining_pool)
+                remaining_pool = max(Decimal("0"), remaining_pool - pool_share)
+                leg_prep.append((leg_name, leg_fee, leg_mf, target_reb, conf_sum, shares))
+            else:
+                pool_share = min(target_reb, remaining_pool)
+                remaining_pool = max(Decimal("0"), remaining_pool - pool_share)
+                rec_target_total += target_reb
+                rec_pool_total += pool_share
+                leg_prep.append((leg_name, leg_fee, leg_mf, target_reb, pool_share, ()))
+
+        # Auto-recognize rebate arrival for accounts with a confirmed rebate channel when
+        # real cash in Funding Wallet or rebate-sized FUNDING->TRADING transfers already
+        # covers >=90% of this trade's expected rebate.
+        auto_settled_by_pool = (
+            has_confirmed_channel
+            and (not rec_has_confirmed)
+            and rec_target_total > 0
+            and rec_pool_total >= (rec_target_total * Decimal("0.90"))
+        )
+        auto_settle_ms = next((ms for ms in funding_jump_ms if ms >= t_close_ms), t_close_ms)
+
+        rec_pending = rec_settled = Decimal("0")
+        dates: list[tuple[int, Decimal]] = []
+        for leg_name, leg_fee, leg_mf, target_reb, pool_share, shares in leg_prep:
             leg_obj = rec[leg_name]
             if leg_fee <= 0:
                 leg_obj["rebate_status"] = "NONE"
                 continue
-            target_reb = leg_fee * ec_live_rebate_rate
-            # Internal wallet movements and balances can indicate a rate, but provide no rebate receipt.
-            pool_share = min(target_reb, remaining_pool)
-            remaining_pool -= pool_share
             gap = target_reb - pool_share
             eff_leg_reb = pool_share + (gap if is_fresh and gap > Decimal("0.0005") else Decimal("0"))
-            shares = confirmed_legs.get((rec["record_key"], leg_name), ())
-            settled = sum((v for _, v in shares), Decimal(0))
-            pending = Decimal(0) if shares else eff_leg_reb
-            dates.extend(shares)
+            if shares:
+                settled = sum((v for _, v in shares), Decimal("0"))
+                pending = Decimal("0")
+                dates.extend(shares)
+            elif auto_settled_by_pool:
+                settled = pool_share
+                pending = Decimal("0")
+                if settled > 0 and auto_settle_ms > 0:
+                    dates.append((auto_settle_ms, settled))
+            else:
+                settled = Decimal("0")
+                pending = eff_leg_reb
             eff_leg_reb = settled + pending
             mf_share = (leg_mf / leg_fee) if leg_fee > 0 else Decimal("0")
             l_m_reb = eff_leg_reb * mf_share

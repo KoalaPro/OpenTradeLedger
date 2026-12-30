@@ -255,6 +255,7 @@ def build_easicoin_venue_ledger(
     # Pending, failed, and unverified legacy rows remain archived for later reconciliation.
     transfers = [tr for tr in transfers if _transfer_completed(tr)]
     transfer_options = rebate_transfers(scope, transfers)
+    funding_usdt_events = scope.get_kv("funding_usdt_events") or []
     ec_principal_usd, ec_live_rebate_rate, principal_basis = _reconcile_easicoin_rebates_and_principal(
         ec_closed_records=ec_closed_records,
         easicoin_transfers=transfers,
@@ -264,6 +265,7 @@ def build_easicoin_venue_ledger(
         ec_unrealized_usd=ec_unrealized_usd,
         now_f=now_s,
         confirmed_transfers=transfer_options,
+        funding_usdt_events=funding_usdt_events if isinstance(funding_usdt_events, list) else (),
     )
 
     public_trades = [
@@ -541,8 +543,15 @@ def build_easicoin_venue_ledger(
             cash_ledger=_stock_cash_rows(ec_sb, meta, ec_uid),
             perpetuals=stock_perps,
         ),
-        fee_context={"live_rebate_rate": ec_live_rebate_rate,
-                     "_rebate_cash": {"USDT": sum((dec(r["amount"]) for r in transfer_options if r["confirmed"]), Decimal(0))}},
+        fee_context={
+            "live_rebate_rate": ec_live_rebate_rate,
+            "_rebate_cash": {
+                "USDT": max(
+                    sum((dec(r["amount"]) for r in transfer_options if r["confirmed"]), Decimal(0)),
+                    sum((dec(r.get("settled_rebate_usd")) for r in ec_closed_records), Decimal(0)),
+                ),
+            },
+        },
     )
 
 

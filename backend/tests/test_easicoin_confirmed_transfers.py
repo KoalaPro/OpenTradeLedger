@@ -129,6 +129,30 @@ def test_fresh_closed_trade_does_not_dilute_observed_rebate_rate_with_residual_f
     assert abs(recs_fresh[1]["effective_rebate_pct"] - 70.0) < 0.1
     assert abs(recs_fresh[1]["pending_rebate_usd"] - 5.5839) < 0.01
 
+    # Once EasiCoin credits +5.5839 U into Funding Wallet (0.3389 -> 5.9228 U),
+    # the trade automatically flips from PENDING to SETTLED without manual transfer/click
+    recs_arrived = [
+        make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10")),
+        make_rec("new", t_new - 3600, t_new, Decimal("7.9770"), Decimal("36.3348")),
+    ]
+    _, rate_arrived, _ = _reconcile_easicoin_rebates_and_principal(
+        ec_closed_records=recs_arrived,
+        easicoin_transfers=transfers,
+        ec_funding_usdt_usd=Decimal("5.9228"),
+        ec_spot_usdt_usd=Decimal("0"),
+        ec_futures_equity_usd=Decimal("1200"),
+        ec_unrealized_usd=Decimal("0"),
+        now_f=float(t_new + 21 * 3600),
+        confirmed_transfers=confirmed,
+        funding_usdt_events=[{"ms": (t_new + 20 * 3600) * 1000, "delta": 5.5839, "balance": 5.9228}],
+    )
+    assert abs(rate_arrived - Decimal("0.70")) < Decimal("0.001")
+    assert recs_arrived[1]["rebate_state"] == "SETTLED"
+    assert recs_arrived[1]["rebate_basis"] == "account_allocation"
+    assert abs(recs_arrived[1]["settled_rebate_usd"] - 5.5839) < 0.01
+    assert recs_arrived[1]["pending_rebate_usd"] == 0.0
+    assert abs(recs_arrived[1]["realized_net_pnl_usd"] - (36.3348 + 5.5839)) < 0.01
+
     # Once past the 36h settlement window with no rebate arriving, rate converges to observed total pool
     recs_expired = [
         make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10")),
