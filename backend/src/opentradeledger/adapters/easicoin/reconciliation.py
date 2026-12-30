@@ -71,7 +71,15 @@ def _reconcile_easicoin_rebates_and_principal(
                 )
                 max_plausible_rebate = cum_fees_at_tx * Decimal("0.98")
                 unclaimed_cap = max(Decimal("0"), max_plausible_rebate - claimed_rebate_transfers_usd)
-                if cum_fees_at_tx > 0 and amt_tx <= (unclaimed_cap + Decimal("0.05")):
+                if running_observed_rate > 0:
+                    expected_unclaimed = max(
+                        Decimal("0"),
+                        cum_fees_at_tx * running_observed_rate - claimed_rebate_transfers_usd,
+                    )
+                    pure_rebate_cap = min(unclaimed_cap, expected_unclaimed * Decimal("1.15"))
+                else:
+                    pure_rebate_cap = unclaimed_cap
+                if cum_fees_at_tx > 0 and amt_tx <= (pure_rebate_cap + Decimal("0.05")):
                     claimed_rebate_transfers_usd += amt_tx
                     if ts_tx >= latest_rebate_tx_sec:
                         latest_rebate_tx_sec = ts_tx

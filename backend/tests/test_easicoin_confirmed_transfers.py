@@ -170,3 +170,80 @@ def test_fresh_closed_trade_does_not_dilute_observed_rebate_rate_with_residual_f
     )
     assert rate_expired < Decimal("0.60")
 
+
+def test_small_deposit_transfer_does_not_inflate_observed_rebate_rate():
+    from opentradeledger.adapters.easicoin.reconciliation import (
+        _reconcile_easicoin_rebates_and_principal,
+    )
+
+    def make_rec(key: str, open_s: int, close_s: int, fee: Decimal, closed_pnl: Decimal):
+        half = fee / Decimal("2")
+        return {
+            "record_key": key,
+            "open_time_sec": open_s,
+            "close_time_sec": close_s,
+            "close_time_ms": close_s * 1000,
+            "gate_book_pnl_usd": float(closed_pnl),
+            "total_fee_usd": float(fee),
+            "_raw_closed_pnl": closed_pnl,
+            "_raw_total_fee": fee,
+            "_raw_entry_fee": half,
+            "_raw_exit_fee": fee - half,
+            "_raw_entry_maker_fee": Decimal("0"),
+            "_raw_exit_maker_fee": Decimal("0"),
+            "entry_leg": {"gross_fee_usd": float(half), "maker_fee_usd": 0.0},
+            "exit_leg": {"gross_fee_usd": float(fee - half), "maker_fee_usd": 0.0},
+        }
+
+    t_old = 1795000000
+    t_tx = 1795193043
+    t_new = 1798528898
+    confirmed = [{"key": "k1", "time_ms": t_tx * 1000, "amount": "22.95", "confirmed": True}]
+
+    # Case A: All rebates already settled; user deposits 5 U and transfers 5 U FUNDING->TRADING
+    # Must count 5 U as principal and keep observed rebate rate at 70.0%
+    recs_a = [make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10"))]
+    transfers_a = [
+        {"time": 1791294587000, "coin": "USDT", "amount": "1161.87", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+        {"time": t_tx * 1000, "coin": "USDT", "amount": "22.95", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+        {"time": (t_tx + 3600) * 1000, "coin": "USDT", "amount": "5.00", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+    ]
+    principal_a, rate_a, _ = _reconcile_easicoin_rebates_and_principal(
+        ec_closed_records=recs_a,
+        easicoin_transfers=transfers_a,
+        ec_funding_usdt_usd=Decimal("0"),
+        ec_spot_usdt_usd=Decimal("0"),
+        ec_futures_equity_usd=Decimal("1180"),
+        ec_unrealized_usd=Decimal("0"),
+        now_f=float(t_tx + 7200),
+        confirmed_transfers=confirmed,
+    )
+    assert abs(rate_a - Decimal("0.70")) < Decimal("0.001")
+    assert abs(principal_a - Decimal("1166.87")) < Decimal("0.01")
+
+    # Case B: 5.5839 U rebate earned on new trade; user transfers 10 U (rebate + small deposit)
+    # Must split into ~5.5839 U rebate + ~4.4161 U principal without inflating 70.0% rate
+    recs_b = [
+        make_rec("old", t_old - 3600, t_old, Decimal("32.78571429"), Decimal("-10")),
+        make_rec("new", t_new - 3600, t_new, Decimal("7.9770"), Decimal("36.3348")),
+    ]
+    transfers_b = [
+        {"time": 1791294587000, "coin": "USDT", "amount": "1161.87", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+        {"time": t_tx * 1000, "coin": "USDT", "amount": "22.95", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+        {"time": (t_new + 7200) * 1000, "coin": "USDT", "amount": "10.00", "from_wallet": "FUNDING", "to_wallet": "TRADING", "transfer_status": "1"},
+    ]
+    principal_b, rate_b, _ = _reconcile_easicoin_rebates_and_principal(
+        ec_closed_records=recs_b,
+        easicoin_transfers=transfers_b,
+        ec_funding_usdt_usd=Decimal("0"),
+        ec_spot_usdt_usd=Decimal("0"),
+        ec_futures_equity_usd=Decimal("1225"),
+        ec_unrealized_usd=Decimal("0"),
+        now_f=float(t_new + 10800),
+        confirmed_transfers=confirmed,
+    )
+    assert abs(rate_b - Decimal("0.70")) < Decimal("0.001")
+    assert abs(principal_b - Decimal("1166.2861")) < Decimal("0.01")
+    assert recs_b[1]["rebate_state"] == "SETTLED"
+    assert abs(recs_b[1]["settled_rebate_usd"] - 5.5839) < 0.01
+
