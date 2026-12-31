@@ -536,3 +536,51 @@ def test_gate_stock_token_and_equity_rebates_match_wallet_once(tmp_path):
     assert f2_row["rebate_status"] == "PENDING"
     assert ant_row["rebate_usd"] == pytest.approx(0.034179) and ant_row["rebate_pct"] == 50.0
     assert ant_row["price_detail"] == "70.00 USD"
+
+
+def test_gate_stock_token_rebates_group_hourly_payout_spanning_over_10_seconds(tmp_path):
+    store = LedgerStore(tmp_path)
+    p = store.venue_scope(PARENT)
+    p.set_kv("account_uid", UID)
+    p.set_kv("live_bundle", {
+        "unified": {"balances": {
+            "QQQG": {"equity": "0.0147", "available": "0.0147", "funding": "0"},
+            "GOOGLG": {"equity": "0.0139", "available": "0.0139", "funding": "0"},
+            "KOG": {"equity": "0.063", "available": "0.063", "funding": "0"},
+            "USDT": {"equity": "100", "available": "100", "funding": "0"},
+        }},
+        "spot_stock_bundle": {"tickers": {"QQQG": {"last": "678.36"}, "GOOGLG": {"last": "285.85"}, "KOG": {"last": "94.35"}}, "trades": {}},
+    })
+    fill_ts = T
+    for fid, pair, amt, px, fee, fccy in (
+        ("630480", "QQQG_USDT", "0.0147", "678.36", "0.000014406", "QQQG"),
+        ("459616", "GOOGLG_USDT", "0.0139", "285.85", "0.000013622", "GOOGLG"),
+        ("108585", "KOG_USDT", "0.063", "94.35", "0.00006174", "KOG"),
+    ):
+        put(p, "stock_token_fills", dict(
+            id=fid, currency_pair=pair, side="buy", amount=amt, price=px,
+            fee=fee, fee_currency=fccy, create_time=fill_ts,
+        ), fill_ts)
+
+    # Gate hourly payout run spans 16 seconds (02:10:19 and 02:10:35)
+    reb_ts = T + 7811
+    for rid, amt, offset_s in (
+        ("r1", "0.0045122811", 0),
+        ("r2", "0.0017979250", 0),
+        ("r3", "0.0026896826", 16),
+    ):
+        ts_r = reb_ts + offset_s
+        put(p, "partner_rebates", dict(id=rid, source="SPOT", commission_asset="USDT",
+                                       commission_amount=amt, commission_time=ts_r, user_id=UID), ts_r)
+        put(p, "spot_account_book", dict(id=f"w_{rid}", type="pu_rebate", currency="USDT",
+                                         change=amt, time=(ts_r - 2) * 1000), ts_r)
+
+    bundle, = build(store, [PARENT])
+    st = bundle.stocks
+    assert st.stock_rebate_count == 3
+    assert st.stock_rebates_usd == pytest.approx(0.0089998887, abs=1e-6)
+    by_sym = {r["symbol"]: r for r in st.cash_ledger if r.get("rebate_status") == "SETTLED"}
+    assert set(by_sym) == {"QQQG", "GOOGLG", "KOG"}
+    assert by_sym["QQQG"]["rebate_usd"] == pytest.approx(0.004512, abs=1e-6)
+    assert by_sym["GOOGLG"]["rebate_usd"] == pytest.approx(0.001798, abs=1e-6)
+    assert by_sym["KOG"]["rebate_usd"] == pytest.approx(0.002690, abs=1e-6)

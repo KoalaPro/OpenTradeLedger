@@ -328,10 +328,10 @@ def reconcile_gate_stock_rebates(
         if ts:
             non_stock_fee_times.append(ts)
 
-    # Group SPOT receipts into settlement batches (within 10s)
+    # Group SPOT receipts into hourly settlement batches (Gate's :10 payout run can span 1-2 min)
     batches: list[list[dict[str, Any]]] = []
     for rec in spot_receipts:
-        if batches and abs(rec["commission_time_ms"] - batches[-1][0]["commission_time_ms"]) <= 10_000:
+        if batches and abs(rec["commission_time_ms"] - batches[-1][-1]["commission_time_ms"]) <= 180_000:
             batches[-1].append(rec)
         else:
             batches.append([rec])
