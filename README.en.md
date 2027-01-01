@@ -19,7 +19,7 @@
 
 </div>
 
-**v1.4.49** · Exchange-native order ROI, post-rebate ROI, and leverage badges across all 11 exchanges (with live-position leverage snapshot capture for venues without historical leverage APIs), post-rebate actual net fee breakdown (with blended bps) in trade settlement details, and automatic EasiCoin rebate arrival recognition with small-deposit protection. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.49)
+**v1.4.50** · Redesigned the Wallet Details modal with an account-first stablecoin & sub-wallet layout (supplementing isolated futures USDT margin without double-counting unified accounts, plus By Asset view and dust filtering), fixed Gate emptied-subaccount EOD snapshot updates so internal transfers never appear as daily profit, and widened Gate stock-token rebate batch grouping to prevent split-second payout misses. [Release notes](https://github.com/KoalaPro/OpenTradeLedger/releases/tag/v1.4.50)
 
 ---
 
