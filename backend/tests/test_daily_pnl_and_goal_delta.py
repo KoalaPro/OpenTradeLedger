@@ -307,3 +307,57 @@ async def test_gate_sync_persists_daily_eod_snapshot_and_telescopes_subsequent_d
     cal = {c["date"]: c["net_pnl_usd"] for c in dash_d2["calendar_days"]}
     assert cal["2026-11-26"] == pytest.approx(12.00, abs=0.02)
     assert cal["2026-11-17"] == pytest.approx(-57.47, abs=0.02)
+
+
+def test_gate_emptied_subaccount_transfer_out_not_counted_as_daily_income(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Emptying a Gate subaccount to 0 via subaccount transfer must overwrite today's stale EOD snapshot."""
+    day1_ts = _bj_ts(2026, 12, 31, 23, 59)
+    day2_pre_ts = _bj_ts(2027, 1, 1, 14, 38)
+    day2_tx_ts = _bj_ts(2027, 1, 1, 14, 39)
+    day2_now_ts = _bj_ts(2027, 1, 1, 16, 30)
+    monkeypatch.setattr("opentradeledger.core.ledger_service.time.time", lambda: float(day2_now_ts))
+
+    store = LedgerStore(tmp_path)
+    vault = CredentialVault(tmp_path)
+    reg = build_default_registry()
+
+    sc = store.venue_scope("gate")
+    sc.set_kv("account_role", "subaccount")
+    sc.set_kv("spot_window_backfill_v3", True)
+    sc.upsert_records(
+        "spot_account_book",
+        [
+            {"id": "in1", "time": _bj_ts(2026, 12, 10, 12, 0) * 1000, "type": "unknown", "code": "150215", "currency": "USDT", "change": "210"},
+            {"id": "loss1", "time": _bj_ts(2026, 12, 20, 12, 0) * 1000, "type": "spot_settle_out", "code": "707", "currency": "USDT", "change": "-1.90213942"},
+            {"id": "out1", "time": day2_tx_ts * 1000, "type": "unknown", "code": "150216", "currency": "USDT", "change": "-208.09786058"},
+        ],
+        key_fn=lambda r: r["id"],
+        ts_fn=lambda r: float(r["time"]),
+    )
+    # Stale Day 2 EOD snapshot recorded seconds BEFORE the subaccount was emptied
+    sc.upsert_records(
+        "eod_snapshots",
+        [
+            {"day_bj": "2026-12-31", "ts_sec": day1_ts, "total_equity": 208.09786058, "quant_equity": 0.0, "stock_equity": 0.0},
+            {"day_bj": "2027-01-01", "ts_sec": day2_pre_ts, "total_equity": 208.09786058, "quant_equity": 0.0, "stock_equity": 0.0},
+        ],
+        key_fn=lambda r: r["day_bj"],
+        ts_fn=lambda r: float(r["ts_sec"]),
+    )
+    sc.set_kv(
+        "live_bundle",
+        {
+            "wallet_total": {"total": {"amount": "0", "currency": "USDT"}, "details": {"spot": {"amount": "0"}}},
+            "unified": {"unified_account_total_equity": "0", "balances": {}},
+            "futures_account": {"total": "0", "available": "0", "unrealised_pnl": "0"},
+            "futures_positions": [],
+        },
+    )
+
+    svc = LedgerService(store, vault, reg, default_demo_mode=False)
+    dash = svc.get_dashboard(range_key="all")
+    cal = {c["date"]: c["net_pnl_usd"] for c in dash["calendar_days"]}
+    assert cal.get("2027-01-01", 0.0) == pytest.approx(0.0, abs=0.01)
+    assert dash["exchanges"][0]["net_pnl_usd"] == pytest.approx(-1.90, abs=0.02)

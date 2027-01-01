@@ -219,7 +219,15 @@ async def sync_gate_venue(
         or 0.0
     )
     eq_now = float(wallet_amounts(live_bundle, dec(q_now), dec(s_now)).total)
-    if eq_now > 0:
+    has_verified_zero_eq = (
+        eq_now == 0.0
+        and "wallet_total" not in failed_fields
+        and isinstance(wt_g, dict)
+        and isinstance(wt_g.get("total"), dict)
+        and wt_g["total"].get("amount") is not None
+        and scope.count_records("eod_snapshots") > 0
+    )
+    if eq_now > 0 or has_verified_zero_eq:
         day_bj = fmt_bj(now_s, "%Y-%m-%d")
         scope.upsert_records(
             "eod_snapshots",
@@ -230,6 +238,7 @@ async def sync_gate_venue(
                     "total_equity": eq_now,
                     "quant_equity": q_now,
                     "stock_equity": s_now,
+                    **({"verified_zero": True} if has_verified_zero_eq else {}),
                 }
             ],
             key_fn=lambda r: str(r.get("day_bj") or fmt_bj(float(r.get("ts_sec") or 0), "%Y-%m-%d")),

@@ -33,6 +33,7 @@ class GateDailyTotals:
     earn_all_usd: Decimal
     non_usdt_tokens_usd: Decimal
     copy_book_pnl: Decimal
+    has_valid_total_equity: bool = False
 
 
 def _realized_flows(spot_account_book, wallet_receipts, internal_records, rebate_context):
@@ -119,13 +120,15 @@ def build_gate_daily_pnl(
     for snap in sorted(eod_snapshots, key=lambda s: float(dec(s.get("ts_sec")))):
         ts_sn = float(dec(snap.get("ts_sec")))
         eq_sn = dec(snap.get("total_equity"))
-        if ts_sn > 0 and eq_sn > 0:
+        if ts_sn > 0 and (eq_sn > 0 or (eq_sn == 0 and (bool(snap.get("verified_zero")) or bool(eod_snap_by_day)))):
             eod_snap_by_day[fmt_bj(ts_sn, "%Y-%m-%d")] = {
                 "total": eq_sn,
                 "quant": dec(snap.get("quant_equity")),
                 "stock": dec(snap.get("stock_equity")),
             }
-    if totals.gate_total_equity_usd > 0:
+    if totals.gate_total_equity_usd > 0 or (
+        totals.has_valid_total_equity and (bool(eod_snap_by_day) or any(daily_ext_flow.values()))
+    ):
         eod_snap_by_day[today_bj_str] = {
             "total": totals.gate_total_equity_usd,
             "quant": totals.quant_equity_usd,

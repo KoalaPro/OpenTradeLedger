@@ -482,6 +482,7 @@ def build_gate_venue_ledger(
             earn_all_usd=earn_all_usd,
             non_usdt_tokens_usd=non_usdt_tokens_usd,
             copy_book_pnl=copy_book_pnl,
+            has_valid_total_equity=has_valid_wt_total,
         ),
         today_bj_str=fmt_bj(now_s, "%Y-%m-%d"),
         spot_account_book=spot_account_book, wallet_receipts=wallet_receipts,
