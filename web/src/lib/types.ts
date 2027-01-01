@@ -231,6 +231,7 @@ export interface ExchangeSummary {
   net_principal_basis?: 'observed_transfers' | 'equity_estimate' | 'internal_transfer_estimate'
   net_principal_usd: number
   net_pnl_usd: number
+  futures_equity_usd?: number
   available_margin_usd: number
   trade_count: number
   rebate_rate_pct: number

@@ -611,3 +611,77 @@ it('shows stock token rebates in StockLedger and expands holding details by clic
   fireEvent.click(within(view).getByText('0.025'))
   expect(view.textContent).toContain('0 手续费免佣')
 })
+
+it('groups wallet details by account, supplements isolated futures USDT without double-counting unified accounts, collapses dust, and switches to asset view', async () => {
+  const sample = DASHBOARD_WITH_STOCK_AND_SPOT
+  const data: DashboardData = {
+    ...sample,
+    summary: { ...sample.summary, total_equity_usd: 5877.47 },
+    equity_breakdown: {
+      futures_margin_usd: 5555.43,
+      copy_equity_usd: 0,
+      stocks_equity_usd: 311.01,
+      spot_and_other_usd: 11.03,
+    },
+    exchanges: [
+      {
+        ...sample.exchanges[0],
+        venue_id: 'gate',
+        display_name: 'Gate Main',
+        display_name_zh: 'Gate 主账户',
+        color_token: 'gate',
+        equity_usd: 4783.45,
+        futures_equity_usd: 4488.37,
+      },
+      {
+        ...sample.exchanges[0],
+        venue_id: 'easicoin',
+        display_name: 'EasiCoin',
+        display_name_zh: '易币',
+        color_token: 'easicoin',
+        equity_usd: 1074.8,
+        futures_equity_usd: 1067.04,
+      },
+      {
+        ...sample.exchanges[0],
+        venue_id: 'okx',
+        display_name: 'OKX',
+        display_name_zh: 'OKX',
+        color_token: 'okx',
+        equity_usd: 0,
+        futures_equity_usd: 0,
+      },
+    ],
+    spot_wallet_balances: [
+      { asset: 'USDT', venue_id: 'gate', venue_name: 'Gate Main', venue_name_zh: 'Gate 主账户', color_token: 'gate', wallet_type: 'UNIFIED', qty: 4483.0051779495, market_value_usd: 4483.01 },
+      { asset: 'USDT', venue_id: 'easicoin', venue_name: 'EasiCoin', venue_name_zh: '易币', color_token: 'easicoin', wallet_type: 'FUNDING', qty: 6.26879263, market_value_usd: 6.27 },
+      { asset: 'PEPE', venue_id: 'easicoin', venue_name: 'EasiCoin', venue_name_zh: '易币', color_token: 'easicoin', wallet_type: 'FUNDING', qty: 42850, market_value_usd: 0.41 },
+    ],
+  }
+
+  render(<I18nProvider locale="zh-CN"><OverviewPage data={data} onNavigate={() => {}} /></I18nProvider>)
+  fireEvent.click(screen.getByTestId('kpi-equity'))
+  fireEvent.click(within(await screen.findByTestId('equity-drawer')).getByRole('button', { name: /现货、理财与空投尾仓/ }))
+  const modal = within(await screen.findByTestId('spot-holding-detail-modal'))
+
+  // Top stablecoin total = 4483.01 (Gate unified, NOT doubled) + 1067.04 (EasiCoin futures) + 6.27 (EasiCoin funding) = 5556.32 U
+  expect(modal.getByText('5,556.32 U')).toBeTruthy()
+  // EasiCoin combines futures + funding stablecoins
+  expect(modal.getAllByText('1,073.31 U').length).toBeGreaterThanOrEqual(1)
+  expect(modal.getByText('合约账户')).toBeTruthy()
+  expect(modal.getByText('资金账户')).toBeTruthy()
+
+  // Empty OKX account is collapsed under low-equity accounts bar by default
+  expect(modal.getByTestId('wallet-toggle-low-accounts').textContent).toContain('OKX')
+
+  // Small non-stable PEPE is collapsed into a single dust summary line by default
+  expect(modal.getByText(/其他小额代币.*PEPE/)).toBeTruthy()
+
+  // Switch to By Asset view
+  fireEvent.click(modal.getByTestId('wallet-view-asset'))
+  expect(modal.getByText('分布在 3 个钱包')).toBeTruthy()
+
+  // Uncheck Hide Dust -> reveals PEPE group in By Asset view
+  fireEvent.click(modal.getByTestId('wallet-hide-dust'))
+  expect(modal.getByText('PEPE')).toBeTruthy()
+})

@@ -172,7 +172,7 @@ export function HoldingDetails({
         open={selectedSpot !== null || showWallet}
         onClose={closeSpot}
         testId="spot-holding-detail-modal"
-        maxWidthClass="max-w-[720px]"
+        maxWidthClass={selectedSpot ? 'max-w-[720px]' : 'max-w-[760px]'}
         title={
           selectedSpot
             ? locale === 'en'
@@ -197,7 +197,13 @@ export function HoldingDetails({
                 · {formatWalletType(selectedSpot.wallet_type, locale === 'en')}
               </span>
             </span>
-          ) : undefined
+          ) : (
+            <span>
+              {locale === 'en'
+                ? 'Stablecoin and sub-wallet distribution across connected accounts'
+                : '各交易所稳定币与子钱包分布'}
+            </span>
+          )
         }
       >
         <div className="p-6 space-y-4 text-[12px]">
@@ -228,7 +234,15 @@ export function HoldingDetails({
             </div>
           )}
           {selectedSpot?.spot_market && <SpotMarketDetail asset={selectedSpot.asset} market={selectedSpot.spot_market} />}
-          <SpotWalletTable stocks={stockList} balances={wallets} spotTotal={spotTotalVal} selected={selectedSpot} />
+          <SpotWalletTable
+            stocks={stockList}
+            balances={wallets}
+            spotTotal={spotTotalVal}
+            selected={selectedSpot}
+            exchanges={data.exchanges}
+            equityBreakdown={data.equity_breakdown}
+            totalEquityUsd={s.total_equity_usd}
+          />
         </div>
       </FloatingModal>
     </>
